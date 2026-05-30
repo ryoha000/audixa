@@ -6,7 +6,12 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Audixa.Desktop.Services;
 
-public sealed record CompactDiscDrive(string DriveLetter, string DisplayName, int AudioTrackCount, TimeSpan TotalDuration)
+public sealed record CompactDiscDrive(
+    string DriveLetter,
+    string DisplayName,
+    int AudioTrackCount,
+    TimeSpan TotalDuration,
+    CdTableOfContents TableOfContents)
 {
     public override string ToString() => DisplayName;
 }
@@ -16,7 +21,8 @@ public sealed record CdRipRequest(
     string WorkTitle,
     string ReleaseTitle,
     string CreatorName,
-    string DestinationDirectory);
+    string DestinationDirectory,
+    DiscMetadata? Metadata = null);
 
 public sealed record CdRipProgress(string Message, double Percent);
 
@@ -55,11 +61,13 @@ public sealed class CdRippingService
                 }
 
                 var duration = TimeSpan.FromSeconds(tracks.Sum(track => track.DurationSeconds));
+                var tableOfContents = CreateTableOfContents(tracks);
                 drives.Add(new CompactDiscDrive(
                     NormalizeDriveLetter(drive.Name),
                     $"{NormalizeDriveLetter(drive.Name)} audio CD · {tracks.Count} tracks · {FormatDuration(duration)}",
                     tracks.Count,
-                    duration));
+                    duration,
+                    tableOfContents));
             }
             catch
             {
@@ -97,6 +105,8 @@ public sealed class CdRippingService
             ReleaseTitle = request.ReleaseTitle.Trim(),
             CreatorName = request.CreatorName.Trim(),
             ReleaseKind = "CD",
+            Genre = request.Metadata?.Genre,
+            ReleaseYear = request.Metadata?.ReleaseYear,
             ImportedAt = DateTimeOffset.Now,
             SourceDrive = request.Drive.DriveLetter,
             Tracks = new ObservableCollection<LibraryTrack>()
@@ -109,7 +119,9 @@ public sealed class CdRippingService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var title = $"Track {track.Number:00}";
+            var metadataTrack = request.Metadata?.Tracks.FirstOrDefault(candidate => candidate.TrackNumber == track.Number);
+            var title = NormalizeRequired(metadataTrack?.Title, $"Track {track.Number:00}");
+            var creatorName = NormalizeRequired(metadataTrack?.CreatorName, request.CreatorName.Trim());
             var fileName = $"{track.Number:00} - {SanitizeFileName(title)}.wav";
             var filePath = Path.Combine(request.DestinationDirectory, fileName);
 
@@ -125,8 +137,10 @@ public sealed class CdRippingService
 
             release.Tracks.Add(new LibraryTrack
             {
+                DiscNumber = metadataTrack?.DiscNumber ?? 1,
                 TrackNumber = track.Number,
                 Title = title,
+                CreatorName = creatorName,
                 DurationSeconds = track.DurationSeconds,
                 AssetPath = filePath
             });
@@ -232,6 +246,15 @@ public sealed class CdRippingService
         return tracks;
     }
 
+    private static CdTableOfContents CreateTableOfContents(IReadOnlyList<CdTrackToc> tracks)
+    {
+        return new CdTableOfContents(
+            tracks[0].Number,
+            tracks[^1].Number,
+            tracks[^1].EndLba + 150,
+            tracks.Select(track => track.StartLba + 150).ToList());
+    }
+
     private static int ReadRawSectors(SafeFileHandle handle, int lba, int sectorCount, byte[] buffer)
     {
         var info = new RawReadInfo
@@ -322,6 +345,11 @@ public sealed class CdRippingService
         }
 
         return value;
+    }
+
+    private static string NormalizeRequired(string? value, string fallback)
+    {
+        return string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
     }
 
     private static Win32Exception CreateWin32Exception(string message)

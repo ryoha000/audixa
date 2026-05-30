@@ -2,5 +2,6 @@
   <Folder Name="/apps/" />
   <Folder Name="/apps/desktop/">
     <Project Path="apps/desktop/Audixa.Desktop.csproj" />
+    <Project Path="apps/desktop.tests/Audixa.Desktop.Tests.csproj" />
   </Folder>
 </Solution>

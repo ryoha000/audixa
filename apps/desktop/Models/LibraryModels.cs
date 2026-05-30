@@ -85,6 +85,7 @@ public sealed class LibraryTrack
     public int DiscNumber { get; set; } = 1;
     public int TrackNumber { get; set; }
     public string Title { get; set; } = "";
+    public string CreatorName { get; set; } = "";
     public int DurationSeconds { get; set; }
     public string AssetPath { get; set; } = "";
 

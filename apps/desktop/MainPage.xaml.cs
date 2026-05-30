@@ -13,6 +13,7 @@ public sealed partial class MainPage : Page
 {
     private readonly LibraryStore _libraryStore = new();
     private readonly CdRippingService _cdRippingService = new();
+    private readonly MusicBrainzDiscMetadataService _discMetadataService = new();
     private readonly ObservableCollection<LibraryRelease> _releases = [];
     private readonly ObservableCollection<LibraryTrack> _leftTracks = [];
     private readonly ObservableCollection<LibraryTrack> _rightTracks = [];
@@ -96,6 +97,10 @@ public sealed partial class MainPage : Page
 
         var selectedDrive = drives[0];
         var defaultTitle = $"CDリリース {DateTimeOffset.Now:yyyyMMdd HHmm}";
+        var discMetadata = await LookupDiscMetadataAsync(selectedDrive);
+        var defaultWorkTitle = discMetadata?.WorkTitle ?? defaultTitle;
+        var defaultReleaseTitle = discMetadata?.ReleaseTitle ?? defaultTitle;
+        var defaultCreatorName = discMetadata?.CreatorName ?? "不明なクリエイター";
 
         var driveBox = new ComboBox
         {
@@ -106,19 +111,19 @@ public sealed partial class MainPage : Page
         var workTitleBox = new TextBox
         {
             Header = "ワーク",
-            Text = defaultTitle,
+            Text = defaultWorkTitle,
             PlaceholderText = "ワーク名"
         };
         var releaseTitleBox = new TextBox
         {
             Header = "リリース",
-            Text = defaultTitle,
+            Text = defaultReleaseTitle,
             PlaceholderText = "リリース名"
         };
         var creatorBox = new TextBox
         {
             Header = "クリエイター",
-            Text = "不明なクリエイター",
+            Text = defaultCreatorName,
             PlaceholderText = "クリエイター、サークル、ナレーター、レーベル、出版社"
         };
 
@@ -153,16 +158,21 @@ public sealed partial class MainPage : Page
         if (driveBox.SelectedItem is CompactDiscDrive drive)
         {
             selectedDrive = drive;
+            if (!ReferenceEquals(selectedDrive, drives[0]))
+            {
+                discMetadata = await LookupDiscMetadataAsync(selectedDrive);
+            }
         }
 
         var releaseId = Guid.NewGuid().ToString("n");
         var releaseDirectory = _libraryStore.CreateReleaseDirectory(releaseId);
         var request = new CdRipRequest(
             selectedDrive,
-            NormalizeRequired(workTitleBox.Text, defaultTitle),
-            NormalizeRequired(releaseTitleBox.Text, defaultTitle),
-            NormalizeRequired(creatorBox.Text, "不明なクリエイター"),
-            releaseDirectory);
+            NormalizeRequired(workTitleBox.Text, defaultWorkTitle),
+            NormalizeRequired(releaseTitleBox.Text, defaultReleaseTitle),
+            NormalizeRequired(creatorBox.Text, defaultCreatorName),
+            releaseDirectory,
+            discMetadata);
 
         try
         {
@@ -191,6 +201,23 @@ public sealed partial class MainPage : Page
         finally
         {
             RipProgressBar.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async Task<DiscMetadata?> LookupDiscMetadataAsync(CompactDiscDrive drive)
+    {
+        try
+        {
+            SetStatus("CDメタデータを取得中");
+            return await _discMetadataService.LookupAsync(drive.TableOfContents);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            SetStatus("待機中");
         }
     }
 
