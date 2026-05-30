@@ -1,18 +1,21 @@
+using System.Net;
 using System.Text.Json;
 using Audixa.Desktop.Services;
 
-var tests = new (string Name, Action Body)[]
+var tests = new (string Name, Func<Task> Body)[]
 {
-    ("MusicBrainz Disc ID matches the documented CD-DA example", DiscIdMatchesDocumentedExample),
-    ("MusicBrainz TOC parameter uses sector offsets in API order", TocParameterUsesApiOrder),
-    ("MusicBrainz lookup URIs escape query values", LookupUrisEscapeQueryValues),
-    ("MusicBrainz parser maps release, medium, creator, genre, year, and tracks", ParserMapsMusicBrainzRelease),
-    ("MusicBrainz parser returns null when no release matches the TOC", ParserReturnsNullWithoutMatchingRelease)
+    ("MusicBrainz Disc ID matches the documented CD-DA example", () => RunSync(DiscIdMatchesDocumentedExample)),
+    ("MusicBrainz TOC parameter uses sector offsets in API order", () => RunSync(TocParameterUsesApiOrder)),
+    ("MusicBrainz lookup URIs escape query values", () => RunSync(LookupUrisEscapeQueryValues)),
+    ("MusicBrainz parser maps release, medium, creator, genre, year, and tracks", () => RunSync(ParserMapsMusicBrainzRelease)),
+    ("MusicBrainz parser returns null when no release matches the TOC", () => RunSync(ParserReturnsNullWithoutMatchingRelease)),
+    ("Cover Art Archive parser prefers front 500px thumbnails", () => RunSync(CoverArtParserPrefersFrontThumbnail)),
+    ("Cover Art Archive service downloads preferred cover bytes", CoverArtServiceDownloadsPreferredCoverBytes)
 };
 
 foreach (var test in tests)
 {
-    test.Body();
+    await test.Body();
     Console.WriteLine($"PASS {test.Name}");
 }
 
@@ -83,6 +86,7 @@ static void ParserMapsMusicBrainzRelease()
                 { "label": { "name": "SAGA PLANETS" } }
               ],
               "release-group": {
+                "id": "release-group-a",
                 "secondary-types": [ "Soundtrack" ]
               },
               "media": [
@@ -158,6 +162,7 @@ static void ParserMapsMusicBrainzRelease()
     AssertEqual("SAGA PLANETS", metadata.CreatorName);
     AssertEqual("Soundtrack", metadata.Genre);
     AssertEqual(2020, metadata.ReleaseYear);
+    AssertEqual("release-group-a", metadata.ReleaseGroupId);
     AssertEqual(1, metadata.DiscNumber);
     AssertEqual(2, metadata.DiscTotal);
     AssertEqual(6, metadata.Tracks.Count);
@@ -183,6 +188,105 @@ static void ParserReturnsNullWithoutMatchingRelease()
     }
 }
 
+static void CoverArtParserPrefersFrontThumbnail()
+{
+    using var document = JsonDocument.Parse("""
+        {
+          "images": [
+            {
+              "id": 1,
+              "front": false,
+              "back": true,
+              "types": [ "Back" ],
+              "image": "http://coverartarchive.org/release/a/1.jpg",
+              "thumbnails": {
+                "500": "http://coverartarchive.org/release/a/1-500.jpg"
+              }
+            },
+            {
+              "id": 2,
+              "front": true,
+              "back": false,
+              "types": [ "Front" ],
+              "image": "http://coverartarchive.org/release/a/2.jpg",
+              "thumbnails": {
+                "250": "http://coverartarchive.org/release/a/2-250.jpg",
+                "500": "http://coverartarchive.org/release/a/2-500.jpg",
+                "1200": "http://coverartarchive.org/release/a/2-1200.jpg"
+              }
+            }
+          ]
+        }
+        """);
+
+    var image = CoverArtArchiveParser.ParsePreferred(document.RootElement);
+
+    image = AssertNotNull(image);
+    AssertEqual(new Uri("https://coverartarchive.org/release/a/2.jpg"), image.ImageUri);
+    AssertEqual(new Uri("https://coverartarchive.org/release/a/2-500.jpg"), image.PreferredDisplayUri);
+    AssertEqual(true, image.IsFront);
+}
+
+static async Task CoverArtServiceDownloadsPreferredCoverBytes()
+{
+    var handler = new FakeHttpMessageHandler(request =>
+    {
+        if (request.RequestUri?.AbsolutePath == "/release/release-a")
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {
+                      "images": [
+                        {
+                          "front": true,
+                          "types": [ "Front" ],
+                          "image": "https://cdn.example.test/original.jpg",
+                          "thumbnails": {
+                            "500": "https://cdn.example.test/cover-500.jpg"
+                          }
+                        }
+                      ]
+                    }
+                    """)
+            };
+        }
+
+        if (request.RequestUri?.AbsoluteUri == "https://cdn.example.test/cover-500.jpg")
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([0xFF, 0xD8, 0xFF, 0xD9])
+            };
+        }
+
+        return new HttpResponseMessage(HttpStatusCode.NotFound);
+    });
+
+    using var httpClient = new HttpClient(handler);
+    var service = new CoverArtArchiveService(httpClient, new Uri("https://coverartarchive.org/"));
+    var image = await service.LookupAsync("release-a");
+    image = AssertNotNull(image);
+
+    var tempDirectory = Path.Combine(Path.GetTempPath(), "audixa-cover-test-" + Guid.NewGuid().ToString("n"));
+    try
+    {
+        var path = await service.DownloadPreferredAsync(image, tempDirectory);
+        AssertEqual(Path.Combine(tempDirectory, "cover.jpg"), path);
+        AssertEqual(4L, new FileInfo(path).Length);
+    }
+    finally
+    {
+        Directory.Delete(tempDirectory, recursive: true);
+    }
+}
+
+static Task RunSync(Action action)
+{
+    action();
+    return Task.CompletedTask;
+}
+
 static T AssertNotNull<T>(T? value)
 {
     if (value is null)
@@ -206,5 +310,13 @@ static void AssertContains(string expected, string actual)
     if (!actual.Contains(expected, StringComparison.Ordinal))
     {
         throw new InvalidOperationException($"Expected '{actual}' to contain '{expected}'.");
+    }
+}
+
+sealed class FakeHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        return Task.FromResult(handler(request));
     }
 }

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Text.Json.Serialization;
 
 namespace Audixa.Desktop.Models;
 
@@ -15,6 +16,11 @@ public sealed class LibraryRelease
     public string? SourceDrive { get; set; }
     public string? CoverAssetPath { get; set; }
     public ObservableCollection<LibraryTrack> Tracks { get; set; } = [];
+
+    [JsonIgnore]
+    public string? CoverAssetUri => string.IsNullOrWhiteSpace(CoverAssetPath)
+        ? null
+        : new Uri(CoverAssetPath).AbsoluteUri;
 
     public int TrackCount => Tracks.Count;
 

@@ -24,7 +24,12 @@ public sealed record CdRipRequest(
     string DestinationDirectory,
     DiscMetadata? Metadata = null);
 
-public sealed record CdRipProgress(string Message, double Percent);
+public sealed record CdRipProgress(
+    string Message,
+    double Percent,
+    int? TrackNumber = null,
+    int? TrackCount = null,
+    string? TrackTitle = null);
 
 internal sealed record CdTrackToc(int Number, int StartLba, int EndLba)
 {
@@ -115,8 +120,9 @@ public sealed class CdRippingService
         var totalSectors = tracks.Sum(track => track.SectorCount);
         var rippedSectors = 0;
 
-        foreach (var track in tracks)
+        for (var index = 0; index < tracks.Count; index++)
         {
+            var track = tracks[index];
             cancellationToken.ThrowIfCancellationRequested();
 
             var metadataTrack = request.Metadata?.Tracks.FirstOrDefault(candidate => candidate.TrackNumber == track.Number);
@@ -124,15 +130,24 @@ public sealed class CdRippingService
             var creatorName = NormalizeRequired(metadataTrack?.CreatorName, request.CreatorName.Trim());
             var fileName = $"{track.Number:00} - {SanitizeFileName(title)}.wav";
             var filePath = Path.Combine(request.DestinationDirectory, fileName);
+            var displayTrackNumber = index + 1;
 
-            progress?.Report(new CdRipProgress($"Ripping {title}", totalSectors == 0 ? 0 : (double)rippedSectors / totalSectors));
+            progress?.Report(new CdRipProgress(
+                $"{title} を取り込み中",
+                totalSectors == 0 ? 0 : (double)rippedSectors / totalSectors,
+                displayTrackNumber,
+                tracks.Count,
+                title));
 
             RipTrack(handle, track, filePath, sectorsRead =>
             {
                 rippedSectors += sectorsRead;
                 progress?.Report(new CdRipProgress(
-                    $"Ripping {title}",
-                    totalSectors == 0 ? 0 : Math.Min(0.999, (double)rippedSectors / totalSectors)));
+                    $"{title} を取り込み中",
+                    totalSectors == 0 ? 0 : Math.Min(0.999, (double)rippedSectors / totalSectors),
+                    displayTrackNumber,
+                    tracks.Count,
+                    title));
             }, cancellationToken);
 
             release.Tracks.Add(new LibraryTrack
@@ -146,7 +161,7 @@ public sealed class CdRippingService
             });
         }
 
-        progress?.Report(new CdRipProgress("CD import completed", 1));
+        progress?.Report(new CdRipProgress("音声ファイルの保存が完了しました", 1));
         return release;
     }
 

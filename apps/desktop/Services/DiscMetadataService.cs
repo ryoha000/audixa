@@ -53,6 +53,7 @@ public sealed record DiscMetadata(
     string ReleaseKind,
     string? Genre,
     int? ReleaseYear,
+    string? ReleaseGroupId,
     int DiscNumber,
     int DiscTotal,
     IReadOnlyList<TrackMetadata> Tracks);
@@ -243,6 +244,9 @@ public static class MusicBrainzDiscMetadataParser
         var creatorName = NormalizeCreatorName(GetArtistCreditPhrase(release), GetFirstLabelName(release));
         var releaseYear = ParseYear(GetString(release, "date")) ?? ParseReleaseEventYear(release);
         var genre = GetReleaseGenre(release);
+        var releaseGroupId = TryGetObject(release, "release-group", out var releaseGroup)
+            ? GetString(releaseGroup, "id")
+            : null;
 
         return new ParsedCandidate(
             score,
@@ -255,6 +259,7 @@ public static class MusicBrainzDiscMetadataParser
                 "CD",
                 genre,
                 releaseYear,
+                releaseGroupId,
                 discNumber,
                 discTotal,
                 tracks));

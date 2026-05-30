@@ -33,10 +33,15 @@
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1"
                     CornerRadius="6">
-                    <FontIcon
-                        FontSize="58"
-                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Glyph="&#xE8D6;" />
+                    <Grid>
+                        <FontIcon
+                            FontSize="58"
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            Glyph="&#xE8D6;" />
+                        <Image
+                            Source="{Binding CoverAssetUri}"
+                            Stretch="UniformToFill" />
+                    </Grid>
                 </Border>
 
                 <TextBlock
@@ -181,6 +186,7 @@
             <Grid Padding="32,22,32,16">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
@@ -212,11 +218,98 @@
                     </StackPanel>
                 </Button>
 
-                <GridView
-                    x:Name="RecentReleasesView"
+                <Border
+                    x:Name="ImportJobPanel"
                     Grid.Row="1"
                     Grid.ColumnSpan="2"
-                    Margin="0,18,0,0"
+                    Margin="0,14,0,0"
+                    Padding="14,10"
+                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Visibility="Collapsed">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border
+                            Width="36"
+                            Height="36"
+                            VerticalAlignment="Top"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            CornerRadius="18">
+                            <FontIcon
+                                FontSize="16"
+                                Foreground="White"
+                                Glyph="&#xE8CC;" />
+                        </Border>
+
+                        <Grid Grid.Column="1">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    x:Name="ImportJobTitleText"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Text="CDを取り込み中"
+                                    TextTrimming="CharacterEllipsis" />
+                                <TextBlock
+                                    x:Name="ImportJobTrackText"
+                                    Grid.Column="1"
+                                    Margin="12,0,0,0"
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="準備中" />
+                            </Grid>
+
+                            <TextBlock
+                                x:Name="ImportJobReleaseText"
+                                Grid.Row="1"
+                                Margin="0,2,0,0"
+                                FontSize="12"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextTrimming="CharacterEllipsis" />
+
+                            <Grid Grid.Row="2" Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="220" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    x:Name="ImportJobDetailText"
+                                    VerticalAlignment="Center"
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                    Text="開始しています"
+                                    TextTrimming="CharacterEllipsis" />
+                                <ProgressBar
+                                    x:Name="ImportJobProgressBar"
+                                    Grid.Column="1"
+                                    Height="4"
+                                    VerticalAlignment="Center"
+                                    Maximum="1" />
+                            </Grid>
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <GridView
+                    x:Name="RecentReleasesView"
+                    Grid.Row="2"
+                    Grid.ColumnSpan="2"
+                    Margin="0,14,0,0"
                     IsItemClickEnabled="True"
                     ItemClick="RecentReleasesView_ItemClick"
                     ItemTemplate="{StaticResource ReleaseTileTemplate}"
@@ -247,6 +340,9 @@
                                     FontSize="130"
                                     Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                     Glyph="&#xE8D6;" />
+                                <Image
+                                    x:Name="SelectedCoverImage"
+                                    Stretch="UniformToFill" />
                                 <Button
                                     x:Name="PlayReleaseButton"
                                     Width="64"
@@ -387,16 +483,6 @@
                     x:Name="PlayerElement"
                     Grid.Column="1"
                     AreTransportControlsEnabled="True" />
-
-                <ProgressBar
-                    x:Name="RipProgressBar"
-                    Grid.Column="2"
-                    Width="220"
-                    Height="4"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Center"
-                    Maximum="1"
-                    Visibility="Collapsed" />
             </Grid>
         </Border>
     </Grid>

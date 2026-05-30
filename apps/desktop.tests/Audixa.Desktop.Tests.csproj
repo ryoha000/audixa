@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\desktop\Services\CoverArtService.cs" Link="Services\CoverArtService.cs" />
     <Compile Include="..\desktop\Services\DiscMetadataService.cs" Link="Services\DiscMetadataService.cs" />
   </ItemGroup>
 </Project>

@@ -4,6 +4,7 @@ using Audixa.Desktop.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 
@@ -14,6 +15,7 @@ public sealed partial class MainPage : Page
     private readonly LibraryStore _libraryStore = new();
     private readonly CdRippingService _cdRippingService = new();
     private readonly MusicBrainzDiscMetadataService _discMetadataService = new();
+    private readonly CoverArtArchiveService _coverArtService = new();
     private readonly ObservableCollection<LibraryRelease> _releases = [];
     private readonly ObservableCollection<LibraryTrack> _leftTracks = [];
     private readonly ObservableCollection<LibraryTrack> _rightTracks = [];
@@ -176,17 +178,17 @@ public sealed partial class MainPage : Page
 
         try
         {
-            RipProgressBar.Value = 0;
-            RipProgressBar.Visibility = Visibility.Visible;
+            ShowImportJob(request.ReleaseTitle, "準備中", "CD取り込みを開始しています", 0);
             SetStatus("CD取り込みを開始中");
 
             var progress = new Progress<CdRipProgress>(ripProgress =>
             {
-                RipProgressBar.Value = ripProgress.Percent;
+                UpdateImportJobProgress(ripProgress);
                 SetStatus(ripProgress.Message);
             });
 
             var release = await Task.Run(() => _cdRippingService.RipAsync(request, progress).GetAwaiter().GetResult());
+            await SaveCoverArtAsync(release, discMetadata, releaseDirectory);
             _releases.Insert(0, release);
             await _libraryStore.SaveAsync(_releases);
             UpdateLibrarySummary();
@@ -200,8 +202,71 @@ public sealed partial class MainPage : Page
         }
         finally
         {
-            RipProgressBar.Visibility = Visibility.Collapsed;
+            HideImportJob();
         }
+    }
+
+    private async Task SaveCoverArtAsync(LibraryRelease release, DiscMetadata? metadata, string releaseDirectory)
+    {
+        if (metadata is null || string.IsNullOrWhiteSpace(metadata.SourceId))
+        {
+            return;
+        }
+
+        try
+        {
+            SetStatus("カバー画像を取得中");
+            UpdateImportJobStep("カバー画像を取得中", "リリース画像を保存しています", 1);
+            var coverArt = await _coverArtService.LookupAsync(metadata.SourceId, metadata.ReleaseGroupId);
+            if (coverArt is null)
+            {
+                return;
+            }
+
+            release.CoverAssetPath = await _coverArtService.DownloadPreferredAsync(coverArt, releaseDirectory);
+        }
+        catch
+        {
+            // Cover art is enrichment data; a missing or unavailable image should not fail the CD import.
+        }
+    }
+
+    private void ShowImportJob(string releaseTitle, string trackText, string detailText, double percent)
+    {
+        ImportJobPanel.Visibility = Visibility.Visible;
+        ImportJobTitleText.Text = "CDを取り込み中";
+        ImportJobReleaseText.Text = releaseTitle;
+        UpdateImportJobStep(trackText, detailText, percent);
+    }
+
+    private void HideImportJob()
+    {
+        ImportJobPanel.Visibility = Visibility.Collapsed;
+        ImportJobProgressBar.Value = 0;
+    }
+
+    private void UpdateImportJobProgress(CdRipProgress progress)
+    {
+        var trackText = progress.TrackNumber is not null && progress.TrackCount is not null
+            ? $"Track {progress.TrackNumber:00} / {progress.TrackCount}"
+            : "処理中";
+        var detailText = string.IsNullOrWhiteSpace(progress.TrackTitle)
+            ? progress.Message
+            : progress.TrackTitle;
+
+        UpdateImportJobStep(trackText, detailText, progress.Percent);
+    }
+
+    private void UpdateImportJobStep(string trackText, string detailText, double percent)
+    {
+        if (ImportJobPanel.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        ImportJobTrackText.Text = trackText;
+        ImportJobDetailText.Text = detailText;
+        ImportJobProgressBar.Value = Math.Clamp(percent, 0, 1);
     }
 
     private async Task<DiscMetadata?> LookupDiscMetadataAsync(CompactDiscDrive drive)
@@ -235,6 +300,7 @@ public sealed partial class MainPage : Page
             SelectedMetadataText.Text = "音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じリリースとして扱います。";
             SelectedReleaseStatsText.Text = "リリースが選択されていません";
             PlayReleaseButton.IsEnabled = false;
+            SelectedCoverImage.Source = null;
             return;
         }
 
@@ -243,6 +309,7 @@ public sealed partial class MainPage : Page
         SelectedMetadataText.Text = release.MetadataLine;
         SelectedReleaseStatsText.Text = $"{release.TrackCount} トラック / {release.TotalDurationText}";
         PlayReleaseButton.IsEnabled = release.Tracks.Count > 0;
+        SelectedCoverImage.Source = CreateBitmapImage(release.CoverAssetPath);
 
         var splitIndex = (int)Math.Ceiling(release.Tracks.Count / 2.0);
         foreach (var track in release.Tracks.Take(splitIndex))
@@ -377,6 +444,13 @@ public sealed partial class MainPage : Page
     private void SetStatus(string text)
     {
         StatusText.Text = text;
+    }
+
+    private static BitmapImage? CreateBitmapImage(string? path)
+    {
+        return string.IsNullOrWhiteSpace(path) || !File.Exists(path)
+            ? null
+            : new BitmapImage(new Uri(path));
     }
 
     private async Task ShowMessageAsync(string title, string message)
