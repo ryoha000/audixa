@@ -12,6 +12,9 @@ apps/
   android/   Android client placeholder for sync, playback, and search.
   worker/    Cloudflare Worker API for auth, signed URLs, manifests, and R2 access.
 
+assets/
+  brand/     Source brand assets used to generate platform-specific app icons.
+
 contracts/
   openapi/   HTTP API contract shared by desktop, Android, and Worker.
   schemas/   JSON Schemas for R2 catalog and sync file formats.
@@ -27,6 +30,54 @@ tools/       Local automation scripts.
 - Android: Kotlin / Jetpack Compose / Media3, to be scaffolded
 - Cloud: Cloudflare Workers + R2
 - Contracts: OpenAPI for Worker APIs, JSON Schema for durable catalog and sync formats
+
+## App icon assets
+
+Keep the canonical icon source files under `assets/brand/`:
+
+- `audixa-icon-master.png`: square icon with its intended background. Use `1024x1024` or larger.
+- `audixa-icon-symbol.png`: transparent-background symbol only. Use `1024x1024` or larger.
+
+The source PNGs should not contain text. Keep the main symbol inside roughly the center 60-65% of the canvas so Android adaptive icon masks and small Windows taskbar sizes do not clip or blur the important shape.
+
+### Windows desktop
+
+The WinUI/MSIX package consumes generated files from `apps/desktop/Assets/`. After replacing the source PNGs, regenerate the desktop assets from the repository root. ImageMagick's `magick` CLI is the expected local tool for now:
+
+```powershell
+magick assets\brand\audixa-icon-master.png -resize 50x50 apps\desktop\Assets\StoreLogo.png
+magick assets\brand\audixa-icon-master.png -resize 300x300 apps\desktop\Assets\Square150x150Logo.scale-200.png
+magick assets\brand\audixa-icon-symbol.png -background none -resize 88x88 apps\desktop\Assets\Square44x44Logo.scale-200.png
+magick assets\brand\audixa-icon-symbol.png -background none -resize 24x24 apps\desktop\Assets\Square44x44Logo.targetsize-24_altform-unplated.png
+magick assets\brand\audixa-icon-symbol.png -background none -resize 48x48 apps\desktop\Assets\Square44x44Logo.targetsize-48_altform-lightunplated.png
+magick assets\brand\audixa-icon-symbol.png -background none -resize 48x48 apps\desktop\Assets\LockScreenLogo.scale-200.png
+magick assets\brand\audixa-icon-master.png -resize 620x300 -gravity center -background transparent -extent 620x300 apps\desktop\Assets\Wide310x150Logo.scale-200.png
+magick assets\brand\audixa-icon-master.png -resize 1240x600 -gravity center -background transparent -extent 1240x600 apps\desktop\Assets\SplashScreen.scale-200.png
+magick assets\brand\audixa-icon-symbol.png -define icon:auto-resize=256,48,32,24,16 apps\desktop\Assets\AppIcon.ico
+```
+
+If more Windows scale factors are needed later, add them beside the existing files using the same base names, such as `Square44x44Logo.scale-100.png`, `Square44x44Logo.scale-200.png`, and `Square44x44Logo.scale-400.png`.
+
+### Android
+
+TODO: The Android app has not been scaffolded yet. Once `apps/android/app/src/main/res/` exists, generate these resources from the same source PNGs:
+
+- Adaptive icon foreground from `audixa-icon-symbol.png`.
+- Adaptive icon background from `audixa-icon-master.png` or a derived solid/gradient background.
+- Android 13 monochrome icon from `audixa-icon-symbol.png`.
+- Launcher raster fallbacks under `mipmap-mdpi`, `mipmap-hdpi`, `mipmap-xhdpi`, `mipmap-xxhdpi`, and `mipmap-xxxhdpi`.
+- Play Store high-resolution icon, `512x512` PNG, under a store-listing or release-assets directory.
+
+Expected future paths:
+
+```txt
+apps/android/app/src/main/res/drawable/ic_launcher_foreground.png
+apps/android/app/src/main/res/drawable/ic_launcher_background.png
+apps/android/app/src/main/res/drawable/ic_launcher_monochrome.png
+apps/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+apps/android/app/src/main/res/mipmap-*/ic_launcher.png
+apps/android/store/icon-512.png
+```
 
 ## First commands
 
