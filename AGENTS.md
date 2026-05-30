@@ -1,0 +1,9 @@
+# Audixa Context
+
+- Audixa is an AI-assisted personal audio library, not a music-only ripper.
+- Treat music CDs, spoken-word CDs, drama CDs, ASMR, audiobooks, and future DMM/DLsite imports as first-class inputs.
+- Prefer domain terms like Work, Release, Track, Creator, Asset, and Tag over Album, Artist, and Song.
+- The desktop app is the primary ingest/enrichment surface; Android is for sync, playback, and search.
+- R2 secrets must not live in Android; Worker should mediate signed upload/download access.
+- Shared truth across C#, Kotlin, and Worker should live in `contracts/` first.
+- Use OpenAPI for Worker HTTP APIs and JSON Schema for durable R2 catalog/sync formats.
