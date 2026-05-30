@@ -10,7 +10,43 @@ $projectPath = Join-Path $repoRoot "apps\desktop\Audixa.Desktop.csproj"
 $arch = $env:PROCESSOR_ARCHITECTURE
 $platform = if ($arch -eq "AMD64") { "x64" } else { $arch }
 
+function Stop-AudixaDesktopProcesses {
+    $processes = @(Get-Process Audixa.Desktop -ErrorAction SilentlyContinue)
+    if ($processes.Count -eq 0) {
+        return
+    }
+
+    foreach ($process in $processes | Where-Object { $_.MainWindowHandle -ne 0 }) {
+        $null = $process.CloseMainWindow()
+    }
+
+    $deadline = (Get-Date).AddSeconds(5)
+    do {
+        $remaining = @(Get-Process Audixa.Desktop -ErrorAction SilentlyContinue)
+        if ($remaining.Count -eq 0) {
+            return
+        }
+
+        Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $deadline)
+
+    Get-Process Audixa.Desktop -ErrorAction SilentlyContinue |
+        Stop-Process -Force
+
+    $forceDeadline = (Get-Date).AddSeconds(5)
+    do {
+        $remaining = @(Get-Process Audixa.Desktop -ErrorAction SilentlyContinue)
+        if ($remaining.Count -eq 0) {
+            return
+        }
+
+        Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $forceDeadline)
+}
+
 if ($Launch) {
+    Stop-AudixaDesktopProcesses
+
     Start-Process -FilePath "dotnet" -ArgumentList @(
         "run",
         "--project",
