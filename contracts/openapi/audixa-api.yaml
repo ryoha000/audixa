@@ -1,0 +1,148 @@
+openapi: 3.1.0
+info:
+  title: Audixa API
+  version: 0.1.0
+  description: Worker API for Audixa device sync and R2 asset access.
+servers:
+  - url: https://api.audixa.local
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      responses:
+        "200":
+          description: Service health.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+  /v1/library/manifest:
+    get:
+      operationId: getLibraryManifest
+      responses:
+        "200":
+          description: Current sync manifest for the authenticated library.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/audixa-manifest.schema.json
+  /v1/works/{workId}:
+    get:
+      operationId: getWork
+      parameters:
+        - name: workId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^work_[a-z0-9][a-z0-9_-]*$"
+      responses:
+        "200":
+          description: Work metadata.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/audixa-work.schema.json
+        "404":
+          description: Work not found.
+  /v1/assets/upload-url:
+    post:
+      operationId: createAssetUploadUrl
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [storageKey, contentType, byteLength, sha256]
+              properties:
+                storageKey:
+                  type: string
+                  minLength: 1
+                contentType:
+                  type: string
+                  minLength: 1
+                byteLength:
+                  type: integer
+                  minimum: 0
+                sha256:
+                  type: string
+                  pattern: "^[a-f0-9]{64}$"
+      responses:
+        "200":
+          description: Signed upload URL.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [url, expiresAt]
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                  expiresAt:
+                    type: string
+                    format: date-time
+  /v1/assets/{assetId}/download-url:
+    get:
+      operationId: createAssetDownloadUrl
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^asset_[a-z0-9][a-z0-9_-]*$"
+      responses:
+        "200":
+          description: Signed download URL.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [url, expiresAt]
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                  expiresAt:
+                    type: string
+                    format: date-time
+  /v1/devices/register:
+    post:
+      operationId: registerDevice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [deviceName, platform]
+              properties:
+                deviceName:
+                  type: string
+                  minLength: 1
+                platform:
+                  type: string
+                  enum: [desktop, android]
+      responses:
+        "200":
+          description: Registered device identity.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [deviceId]
+                properties:
+                  deviceId:
+                    type: string

@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "Audixa.Desktop (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "Audixa.Desktop (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

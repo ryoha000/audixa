@@ -1,0 +1,60 @@
+{
+  "id": "work_sample_story_cd",
+  "title": "Sample Story CD",
+  "originalTitle": null,
+  "kind": "spoken_word",
+  "description": "Example spoken-word work imported from a CD.",
+  "creators": [
+    {
+      "id": "creator_sample_circle",
+      "name": "Sample Circle",
+      "roles": ["circle", "publisher"]
+    },
+    {
+      "id": "creator_sample_narrator",
+      "name": "Sample Narrator",
+      "roles": ["narrator"]
+    }
+  ],
+  "releases": [
+    {
+      "id": "release_sample_story_cd",
+      "source": "cd",
+      "mediaType": "cd",
+      "catalogId": null,
+      "releasedAt": null,
+      "tracks": [
+        {
+          "id": "track_sample_story_cd_01",
+          "index": 1,
+          "title": "Opening",
+          "durationMs": 184000,
+          "audioAssetId": "asset_sample_story_cd_01_flac",
+          "spokenLanguage": "ja",
+          "contentTags": ["spoken-word"]
+        }
+      ],
+      "assets": [
+        {
+          "id": "asset_sample_story_cd_01_flac",
+          "kind": "audio",
+          "storageKey": "audio/work_sample_story_cd/01.flac",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "mimeType": "audio/flac",
+          "byteLength": 12345678
+        },
+        {
+          "id": "asset_sample_story_cd_cover",
+          "kind": "cover_image",
+          "storageKey": "covers/work_sample_story_cd/front.jpg",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "mimeType": "image/jpeg",
+          "byteLength": 123456
+        }
+      ]
+    }
+  ],
+  "tags": ["spoken-word", "cd-import"],
+  "createdAt": "2026-05-31T00:00:00Z",
+  "updatedAt": "2026-05-31T00:00:00Z"
+}

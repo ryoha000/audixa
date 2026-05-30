@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "libraryId": "library_personal",
+  "generatedAt": "2026-05-31T00:00:00Z",
+  "works": [
+    {
+      "id": "work_sample_story_cd",
+      "path": "catalog/works/work_sample_story_cd.json",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "updatedAt": "2026-05-31T00:00:00Z"
+    }
+  ]
+}

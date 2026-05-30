@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://audixa.local/schemas/audixa-work.schema.json",
+  "title": "Audixa Work",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "kind", "creators", "releases", "tags", "createdAt", "updatedAt"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^work_[a-z0-9][a-z0-9_-]*$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "originalTitle": {
+      "type": ["string", "null"]
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["music", "spoken_word", "drama", "asmr", "audiobook", "sound_effect", "other"]
+    },
+    "description": {
+      "type": ["string", "null"]
+    },
+    "creators": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/creator"
+      }
+    },
+    "releases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/release"
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "$defs": {
+    "creator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "roles"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^creator_[a-z0-9][a-z0-9_-]*$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": ["author", "circle", "label", "narrator", "voice_actor", "composer", "performer", "producer", "publisher", "other"]
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "source", "mediaType", "tracks", "assets"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^release_[a-z0-9][a-z0-9_-]*$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["cd", "dlsite", "dmm", "file_import", "manual"]
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["cd", "download", "local_files"]
+        },
+        "catalogId": {
+          "type": ["string", "null"]
+        },
+        "releasedAt": {
+          "type": ["string", "null"],
+          "format": "date"
+        },
+        "tracks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/track"
+          }
+        },
+        "assets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/asset"
+          }
+        }
+      }
+    },
+    "track": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "index", "title", "durationMs", "audioAssetId", "contentTags"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^track_[a-z0-9][a-z0-9_-]*$"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "audioAssetId": {
+          "type": "string",
+          "pattern": "^asset_[a-z0-9][a-z0-9_-]*$"
+        },
+        "spokenLanguage": {
+          "type": ["string", "null"],
+          "pattern": "^[a-z]{2,3}(-[A-Z]{2})?$"
+        },
+        "contentTags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "storageKey", "sha256", "mimeType", "byteLength"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^asset_[a-z0-9][a-z0-9_-]*$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["audio", "cover_image", "booklet", "cue_sheet", "metadata"]
+        },
+        "storageKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

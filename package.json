@@ -1,0 +1,19 @@
+{
+  "name": "audixa",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/worker"
+  ],
+  "scripts": {
+    "contracts:validate": "node tools/validate-contracts.mjs",
+    "desktop:build": "powershell -ExecutionPolicy Bypass -File tools/build-desktop.ps1",
+    "worker:dev": "npm --workspace @audixa/worker run dev",
+    "worker:typecheck": "npm --workspace @audixa/worker run typecheck"
+  },
+  "devDependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "yaml": "2.9.0"
+  }
+}

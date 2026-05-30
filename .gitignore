@@ -1,0 +1,34 @@
+# Build outputs
+bin/
+obj/
+out/
+dist/
+build/
+.gradle/
+
+# Node
+node_modules/
+.wrangler/
+.dev.vars
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Windows packaging
+AppPackages/
+BundleArtifacts/
+*.appx
+*.msix
+*.msixbundle
+*.pfx
+
+# Local data
+*.db
+*.db-shm
+*.db-wal
+local/
+tmp/

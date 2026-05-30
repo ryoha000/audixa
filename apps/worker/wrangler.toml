@@ -1,0 +1,7 @@
+name = "audixa-api"
+main = "src/index.ts"
+compatibility_date = "2026-05-30"
+
+[[r2_buckets]]
+binding = "AUDIXA_BUCKET"
+bucket_name = "audixa-library"
