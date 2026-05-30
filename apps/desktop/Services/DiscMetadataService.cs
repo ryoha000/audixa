@@ -58,6 +58,19 @@ public sealed record DiscMetadata(
     int DiscTotal,
     IReadOnlyList<TrackMetadata> Tracks);
 
+public sealed record DiscMetadataCandidate(
+    DiscMetadata Metadata,
+    int Score,
+    bool IsDefault,
+    string Reason)
+{
+    public override string ToString()
+    {
+        var marker = IsDefault ? "推奨: " : string.Empty;
+        return $"{marker}{Metadata.ReleaseTitle} / {Metadata.CreatorName} ({Metadata.Source})";
+    }
+}
+
 public sealed record TrackMetadata(
     int DiscNumber,
     int TrackNumber,
@@ -116,12 +129,20 @@ public sealed class MusicBrainzDiscMetadataService
 
     public async Task<DiscMetadata?> LookupAsync(CdTableOfContents toc, CancellationToken cancellationToken = default)
     {
+        var candidates = await LookupCandidatesAsync(toc, cancellationToken);
+        return candidates.FirstOrDefault(candidate => candidate.IsDefault)?.Metadata;
+    }
+
+    public async Task<IReadOnlyList<DiscMetadataCandidate>> LookupCandidatesAsync(
+        CdTableOfContents toc,
+        CancellationToken cancellationToken = default)
+    {
         var requestUri = BuildDiscIdLookupUri(_baseUri, toc);
 
         using var response = await _httpClient.GetAsync(requestUri, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
-            return null;
+            return [];
         }
 
         response.EnsureSuccessStatusCode();
@@ -131,7 +152,14 @@ public sealed class MusicBrainzDiscMetadataService
         if (!document.RootElement.TryGetProperty("releases", out var releases) ||
             releases.ValueKind != JsonValueKind.Array)
         {
-            return null;
+            return [];
+        }
+
+        var ambiguous = HasAmbiguousDistinctReleaseTitles(releases);
+        var summaryCandidates = MusicBrainzDiscMetadataParser.ParseSummaryCandidates(releases);
+        if (ambiguous)
+        {
+            return MarkDefaultCandidates(summaryCandidates, ambiguous);
         }
 
         var releaseIds = releases.EnumerateArray()
@@ -141,6 +169,7 @@ public sealed class MusicBrainzDiscMetadataService
             .ToList();
 
         var inc = "recordings+artist-credits+media+discids+release-groups+labels+genres+tags";
+        var parsedCandidates = new List<DiscMetadataCandidate>();
         for (var index = 0; index < releaseIds.Count; index++)
         {
             if (index > 0)
@@ -158,14 +187,34 @@ public sealed class MusicBrainzDiscMetadataService
             releaseResponse.EnsureSuccessStatusCode();
             await using var releaseStream = await releaseResponse.Content.ReadAsStreamAsync(cancellationToken);
             using var releaseDocument = await JsonDocument.ParseAsync(releaseStream, cancellationToken: cancellationToken);
-            var metadata = MusicBrainzDiscMetadataParser.ParseBest(releaseDocument.RootElement, toc);
-            if (metadata is not null)
-            {
-                return metadata;
-            }
+            parsedCandidates.AddRange(MusicBrainzDiscMetadataParser.ParseCandidates(releaseDocument.RootElement, toc));
         }
 
-        return null;
+        return MarkDefaultCandidates(parsedCandidates.Count == 0 ? summaryCandidates : parsedCandidates, ambiguous);
+    }
+
+    public async Task<DiscMetadata?> LookupReleaseAsync(
+        string releaseId,
+        CdTableOfContents toc,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(releaseId))
+        {
+            return null;
+        }
+
+        var inc = "recordings+artist-credits+media+discids+release-groups+labels+genres+tags";
+        var releaseUri = BuildReleaseLookupUri(_baseUri, releaseId, inc);
+        using var releaseResponse = await _httpClient.GetAsync(releaseUri, cancellationToken);
+        if (releaseResponse.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        releaseResponse.EnsureSuccessStatusCode();
+        await using var releaseStream = await releaseResponse.Content.ReadAsStreamAsync(cancellationToken);
+        using var releaseDocument = await JsonDocument.ParseAsync(releaseStream, cancellationToken: cancellationToken);
+        return MusicBrainzDiscMetadataParser.ParseBest(releaseDocument.RootElement, toc);
     }
 
     public static Uri BuildDiscIdLookupUri(Uri baseUri, CdTableOfContents toc)
@@ -180,6 +229,60 @@ public sealed class MusicBrainzDiscMetadataService
         return new Uri(
             baseUri,
             $"release/{Uri.EscapeDataString(releaseId)}?inc={Uri.EscapeDataString(inc)}&fmt=json");
+    }
+
+    private static bool HasAmbiguousDistinctReleaseTitles(JsonElement releases)
+    {
+        var distinctTitles = releases.EnumerateArray()
+            .Select(release => release.TryGetProperty("title", out var title) && title.ValueKind == JsonValueKind.String ? title.GetString() : null)
+            .Select(NormalizeSignature)
+            .Where(title => !string.IsNullOrWhiteSpace(title))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(2)
+            .Count();
+
+        return distinctTitles > 1;
+    }
+
+    private static string? NormalizeSignature(string? value)
+    {
+        return string.IsNullOrWhiteSpace(value)
+            ? null
+            : string.Join(' ', value.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    private static IReadOnlyList<DiscMetadataCandidate> MarkDefaultCandidates(
+        IReadOnlyList<DiscMetadataCandidate> candidates,
+        bool ambiguous)
+    {
+        if (candidates.Count == 0)
+        {
+            return [];
+        }
+
+        var ordered = candidates
+            .OrderByDescending(candidate => candidate.Score)
+            .ThenBy(candidate => candidate.Metadata.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+        if (ambiguous)
+        {
+            return ordered
+                .Select(candidate => candidate with
+                {
+                    IsDefault = false,
+                    Reason = "同じDisc IDに異なるリリース名が複数あります"
+                })
+                .ToList();
+        }
+
+        var best = ordered[0];
+        return ordered
+            .Select(candidate => candidate with
+            {
+                IsDefault = ReferenceEquals(candidate, best),
+                Reason = ReferenceEquals(candidate, best) ? "MusicBrainzの最有力候補です" : candidate.Reason
+            })
+            .ToList();
     }
 }
 
@@ -202,7 +305,81 @@ public static class MusicBrainzDiscMetadataParser
 
     public static DiscMetadata? ParseBestReleaseCandidates(IEnumerable<JsonElement> releases, CdTableOfContents toc)
     {
-        ParsedCandidate? best = null;
+        return ParseCandidateEntries(releases, toc)
+            .OrderByDescending(candidate => candidate.Score)
+            .FirstOrDefault()
+            ?.Metadata;
+    }
+
+    public static IReadOnlyList<DiscMetadataCandidate> ParseCandidates(JsonElement root, CdTableOfContents toc)
+    {
+        if (TryGetArray(root, "releases", out var releases))
+        {
+            return ParseCandidateEntries(releases.EnumerateArray(), toc)
+                .Select(candidate => ToDiscMetadataCandidate(candidate, isDefault: false))
+                .ToList();
+        }
+
+        if (TryGetArray(root, "media", out _))
+        {
+            return ParseCandidateEntries([root], toc)
+                .Select(candidate => ToDiscMetadataCandidate(candidate, isDefault: false))
+                .ToList();
+        }
+
+        return [];
+    }
+
+    public static IReadOnlyList<DiscMetadataCandidate> ParseSummaryCandidates(JsonElement releases)
+    {
+        if (releases.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        return releases.EnumerateArray()
+            .Select(ParseSummaryCandidate)
+            .Where(candidate => candidate is not null)
+            .Select(candidate => candidate!)
+            .ToList();
+    }
+
+    private static DiscMetadataCandidate? ParseSummaryCandidate(JsonElement release)
+    {
+        var title = GetString(release, "title");
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return null;
+        }
+
+        var creatorName = NormalizeCreatorName(GetArtistCreditPhrase(release), GetFirstLabelName(release));
+        var releaseYear = ParseYear(GetString(release, "date")) ?? ParseReleaseEventYear(release);
+        var releaseGroupId = TryGetObject(release, "release-group", out var releaseGroup)
+            ? GetString(releaseGroup, "id")
+            : null;
+        var discTotal = GetArrayLength(release, "media") ?? 1;
+
+        return new DiscMetadataCandidate(
+            new DiscMetadata(
+                "MusicBrainz",
+                GetString(release, "id") ?? string.Empty,
+                title,
+                title,
+                creatorName,
+                "CD",
+                GetReleaseGenre(release),
+                releaseYear,
+                releaseGroupId,
+                1,
+                discTotal,
+                []),
+            0,
+            false,
+            "MusicBrainzのDisc ID候補");
+    }
+
+    private static IEnumerable<ParsedCandidate> ParseCandidateEntries(IEnumerable<JsonElement> releases, CdTableOfContents toc)
+    {
         foreach (var release in releases)
         {
             if (!TryGetArray(release, "media", out var media))
@@ -213,14 +390,12 @@ public static class MusicBrainzDiscMetadataParser
             foreach (var medium in media.EnumerateArray())
             {
                 var candidate = ParseCandidate(release, medium, toc);
-                if (candidate is not null && (best is null || candidate.Score > best.Score))
+                if (candidate is not null)
                 {
-                    best = candidate;
+                    yield return candidate;
                 }
             }
         }
-
-        return best?.Metadata;
     }
 
     private static ParsedCandidate? ParseCandidate(JsonElement release, JsonElement medium, CdTableOfContents toc)
@@ -301,6 +476,15 @@ public static class MusicBrainzDiscMetadataParser
         }
 
         return score;
+    }
+
+    private static DiscMetadataCandidate ToDiscMetadataCandidate(ParsedCandidate candidate, bool isDefault)
+    {
+        return new DiscMetadataCandidate(
+            candidate.Metadata,
+            candidate.Score,
+            isDefault,
+            "MusicBrainz候補");
     }
 
     private static List<TrackMetadata> ParseTracks(JsonElement medium, CdTableOfContents toc)

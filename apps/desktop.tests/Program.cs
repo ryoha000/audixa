@@ -7,9 +7,13 @@ var tests = new (string Name, Func<Task> Body)[]
     ("MusicBrainz Disc ID matches the documented CD-DA example", () => RunSync(DiscIdMatchesDocumentedExample)),
     ("MusicBrainz TOC parameter uses sector offsets in API order", () => RunSync(TocParameterUsesApiOrder)),
     ("MusicBrainz lookup URIs escape query values", () => RunSync(LookupUrisEscapeQueryValues)),
+    ("MusicBrainz service returns ambiguous candidates without a default", MusicBrainzServiceReturnsAmbiguousCandidatesWithoutDefault),
     ("MusicBrainz parser maps release, medium, creator, genre, year, and tracks", () => RunSync(ParserMapsMusicBrainzRelease)),
     ("MusicBrainz parser returns null when no release matches the TOC", () => RunSync(ParserReturnsNullWithoutMatchingRelease)),
+    ("External metadata search maps Bangumi music subjects", ExternalMetadataSearchMapsBangumiMusicSubjects),
+    ("External metadata search maps VGMdb album results", ExternalMetadataSearchMapsVgmdbAlbumResults),
     ("Cover Art Archive parser prefers front 500px thumbnails", () => RunSync(CoverArtParserPrefersFrontThumbnail)),
+    ("Cover Art Archive service returns release and release group candidates", CoverArtServiceReturnsCoverCandidates),
     ("Cover Art Archive service downloads preferred cover bytes", CoverArtServiceDownloadsPreferredCoverBytes)
 };
 
@@ -60,6 +64,46 @@ static void LookupUrisEscapeQueryValues()
     AssertContains("toc=1%2B3%2B45678%2B150%2B12345%2B34567", discUri.AbsoluteUri);
     AssertContains("release/release%2Fwith%20spaces", releaseUri.AbsoluteUri);
     AssertContains("inc=recordings%2Bartist-credits%2Bmedia", releaseUri.AbsoluteUri);
+}
+
+static async Task MusicBrainzServiceReturnsAmbiguousCandidatesWithoutDefault()
+{
+    var toc = new CdTableOfContents(1, 2, 25239, [150, 12685]);
+    var handler = new FakeHttpMessageHandler(request =>
+    {
+        if (request.RequestUri?.AbsolutePath.EndsWith($"/discid/{toc.DiscId}", StringComparison.Ordinal) == true)
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {
+                      "releases": [
+                        { "id": "release-a", "title": "The One" },
+                        { "id": "release-b", "title": "TVアニメ「ハミダシクリエイティブ」主題歌CD" }
+                      ]
+                    }
+                    """)
+            };
+        }
+
+        throw new InvalidOperationException("Ambiguous Disc ID lookups must not fetch release details before the user picks a candidate.");
+    });
+
+    using var httpClient = new HttpClient(handler);
+    var service = new MusicBrainzDiscMetadataService(httpClient, new Uri("https://musicbrainz.example.test/ws/2/"));
+
+    var candidates = await service.LookupCandidatesAsync(toc);
+    var metadata = await service.LookupAsync(toc);
+
+    if (metadata is not null)
+    {
+        throw new InvalidOperationException("Expected ambiguous Disc ID lookup to return null.");
+    }
+
+    AssertEqual(2, candidates.Count);
+    AssertEqual(false, candidates.Any(candidate => candidate.IsDefault));
+    AssertEqual(true, candidates.Any(candidate => candidate.Metadata.ReleaseTitle == "The One"));
+    AssertEqual(true, candidates.Any(candidate => candidate.Metadata.ReleaseTitle == "TVアニメ「ハミダシクリエイティブ」主題歌CD"));
 }
 
 static void ParserMapsMusicBrainzRelease()
@@ -188,6 +232,140 @@ static void ParserReturnsNullWithoutMatchingRelease()
     }
 }
 
+static async Task ExternalMetadataSearchMapsBangumiMusicSubjects()
+{
+    var toc = new CdTableOfContents(1, 2, 25239, [150, 12685]);
+    var handler = new FakeHttpMessageHandler(request =>
+    {
+        if (request.RequestUri?.AbsolutePath == "/v0/search/subjects")
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {
+                      "data": [
+                        { "id": 570100, "name": "はよ、New World.", "type": 3 }
+                      ]
+                    }
+                    """)
+            };
+        }
+
+        if (request.RequestUri?.AbsolutePath == "/v0/subjects/570100")
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {
+                      "id": 570100,
+                      "type": 3,
+                      "name": "はよ、New World.",
+                      "date": "2025-11-26",
+                      "infobox": [
+                        { "key": "别名", "value": [ { "v": "アニメ『ハミダシクリエイティブ』Blu-ray 初回限定版 特典主題歌CD" } ] },
+                        { "key": "艺术家", "value": "櫻川めぐ" },
+                        { "key": "碟片数量", "value": "1" }
+                      ]
+                    }
+                    """)
+            };
+        }
+
+        if (request.RequestUri?.AbsolutePath == "/v0/episodes")
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {
+                      "data": [
+                        { "name": "はよ、New World.", "sort": 1, "disc": 1 },
+                        { "name": "はよ、New World. (Instrumental)", "sort": 2, "disc": 1 }
+                      ]
+                    }
+                    """)
+            };
+        }
+
+        if (request.RequestUri?.AbsolutePath.StartsWith("/search/albums/", StringComparison.Ordinal) == true)
+        {
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }
+
+        throw new InvalidOperationException($"Unexpected lookup {request.RequestUri}.");
+    });
+
+    using var httpClient = new HttpClient(handler);
+    var service = new ExternalMetadataSearchService(
+        httpClient,
+        new Uri("https://bangumi.example.test/"),
+        new Uri("https://vgmdb.example.test/"));
+
+    var candidates = await service.SearchAsync("はよ、New World.", toc);
+
+    AssertEqual(1, candidates.Count);
+    AssertEqual("Bangumi", candidates[0].Metadata.Source);
+    AssertEqual("570100", candidates[0].Metadata.SourceId);
+    AssertEqual("アニメ『ハミダシクリエイティブ』Blu-ray 初回限定版 特典主題歌CD", candidates[0].Metadata.ReleaseTitle);
+    AssertEqual("櫻川めぐ", candidates[0].Metadata.CreatorName);
+    AssertEqual(2, candidates[0].Metadata.Tracks.Count);
+    AssertEqual("はよ、New World. (Instrumental)", candidates[0].Metadata.Tracks[1].Title);
+}
+
+static async Task ExternalMetadataSearchMapsVgmdbAlbumResults()
+{
+    var toc = new CdTableOfContents(1, 2, 25239, [150, 12685]);
+    var handler = new FakeHttpMessageHandler(request =>
+    {
+        if (request.RequestUri?.AbsolutePath == "/v0/search/subjects")
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{ "data": [] }""")
+            };
+        }
+
+        if (request.RequestUri?.AbsolutePath.StartsWith("/search/albums/", StringComparison.Ordinal) == true)
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {
+                      "albums": [
+                        {
+                          "catalog": "MDCD-0019",
+                          "link": "album/152612",
+                          "release_date": "2025-07",
+                          "titles": {
+                            "en": "Hayo, New World. / Megu Sakuragawa",
+                            "ja": "はよ、New World. / 櫻川めぐ"
+                          },
+                          "type": "anime"
+                        }
+                      ]
+                    }
+                    """)
+            };
+        }
+
+        throw new InvalidOperationException($"Unexpected lookup {request.RequestUri}.");
+    });
+
+    using var httpClient = new HttpClient(handler);
+    var service = new ExternalMetadataSearchService(
+        httpClient,
+        new Uri("https://bangumi.example.test/"),
+        new Uri("https://vgmdb.example.test/"));
+
+    var candidates = await service.SearchAsync("MDCD-0019", toc);
+
+    AssertEqual(1, candidates.Count);
+    AssertEqual("VGMdb", candidates[0].Metadata.Source);
+    AssertEqual("152612", candidates[0].Metadata.SourceId);
+    AssertEqual("はよ、New World.", candidates[0].Metadata.ReleaseTitle);
+    AssertEqual("櫻川めぐ", candidates[0].Metadata.CreatorName);
+    AssertEqual(2025, candidates[0].Metadata.ReleaseYear);
+}
+
 static void CoverArtParserPrefersFrontThumbnail()
 {
     using var document = JsonDocument.Parse("""
@@ -279,6 +457,68 @@ static async Task CoverArtServiceDownloadsPreferredCoverBytes()
     {
         Directory.Delete(tempDirectory, recursive: true);
     }
+}
+
+static async Task CoverArtServiceReturnsCoverCandidates()
+{
+    var handler = new FakeHttpMessageHandler(request =>
+    {
+        if (request.RequestUri?.AbsolutePath == "/release/release-a")
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {
+                      "images": [
+                        {
+                          "front": false,
+                          "types": [ "Back" ],
+                          "image": "https://cdn.example.test/release-back.jpg",
+                          "thumbnails": {}
+                        },
+                        {
+                          "front": true,
+                          "types": [ "Front" ],
+                          "image": "https://cdn.example.test/release-front.jpg",
+                          "thumbnails": { "500": "https://cdn.example.test/release-front-500.jpg" }
+                        }
+                      ]
+                    }
+                    """)
+            };
+        }
+
+        if (request.RequestUri?.AbsolutePath == "/release-group/group-a")
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {
+                      "images": [
+                        {
+                          "front": true,
+                          "types": [ "Front" ],
+                          "image": "https://cdn.example.test/group-front.jpg",
+                          "thumbnails": {}
+                        }
+                      ]
+                    }
+                    """)
+            };
+        }
+
+        return new HttpResponseMessage(HttpStatusCode.NotFound);
+    });
+
+    using var httpClient = new HttpClient(handler);
+    var service = new CoverArtArchiveService(httpClient, new Uri("https://coverartarchive.org/"));
+
+    var candidates = await service.LookupCandidatesAsync("release-a", "group-a");
+
+    AssertEqual(3, candidates.Count);
+    AssertEqual(new Uri("https://cdn.example.test/release-front.jpg"), candidates[0].Image.ImageUri);
+    AssertEqual(true, candidates[0].IsDefault);
+    AssertEqual(false, candidates.Skip(1).Any(candidate => candidate.IsDefault));
 }
 
 static Task RunSync(Action action)
