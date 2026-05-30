@@ -1,0 +1,378 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Audixa.Desktop.Models;
+using Microsoft.Win32.SafeHandles;
+
+namespace Audixa.Desktop.Services;
+
+public sealed record CompactDiscDrive(string DriveLetter, string DisplayName, int AudioTrackCount, TimeSpan TotalDuration)
+{
+    public override string ToString() => DisplayName;
+}
+
+public sealed record CdRipRequest(
+    CompactDiscDrive Drive,
+    string WorkTitle,
+    string ReleaseTitle,
+    string CreatorName,
+    string DestinationDirectory);
+
+public sealed record CdRipProgress(string Message, double Percent);
+
+internal sealed record CdTrackToc(int Number, int StartLba, int EndLba)
+{
+    public int SectorCount => Math.Max(0, EndLba - StartLba);
+    public int DurationSeconds => SectorCount / CdRippingService.CdFramesPerSecond;
+}
+
+public sealed class CdRippingService
+{
+    public const int CdFramesPerSecond = 75;
+
+    private const int RawSectorSize = 2352;
+    private const int LogicalSectorSize = 2048;
+    private const uint IoctlCdromReadToc = 0x00024000;
+    private const uint IoctlCdromRawRead = 0x0002403E;
+    private const uint GenericRead = 0x80000000;
+    private const uint FileShareRead = 0x00000001;
+    private const uint FileShareWrite = 0x00000002;
+    private const uint OpenExisting = 3;
+
+    public IReadOnlyList<CompactDiscDrive> GetAudioDiscDrives()
+    {
+        var drives = new List<CompactDiscDrive>();
+
+        foreach (var drive in DriveInfo.GetDrives().Where(drive => drive.DriveType == DriveType.CDRom))
+        {
+            try
+            {
+                using var handle = OpenDrive(drive.Name);
+                var tracks = ReadAudioTracks(handle);
+                if (tracks.Count == 0)
+                {
+                    continue;
+                }
+
+                var duration = TimeSpan.FromSeconds(tracks.Sum(track => track.DurationSeconds));
+                drives.Add(new CompactDiscDrive(
+                    NormalizeDriveLetter(drive.Name),
+                    $"{NormalizeDriveLetter(drive.Name)} audio CD · {tracks.Count} tracks · {FormatDuration(duration)}",
+                    tracks.Count,
+                    duration));
+            }
+            catch
+            {
+                // Empty trays and data-only discs commonly fail TOC reads; they are not importable audio discs.
+            }
+        }
+
+        return drives;
+    }
+
+    public async Task<LibraryRelease> RipAsync(
+        CdRipRequest request,
+        IProgress<CdRipProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.WorkTitle);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.ReleaseTitle);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.CreatorName);
+
+        await Task.Yield();
+
+        using var handle = OpenDrive(request.Drive.DriveLetter);
+        var tracks = ReadAudioTracks(handle);
+        if (tracks.Count == 0)
+        {
+            throw new InvalidOperationException("This disc does not expose any CD-DA audio tracks.");
+        }
+
+        Directory.CreateDirectory(request.DestinationDirectory);
+
+        var release = new LibraryRelease
+        {
+            Id = Path.GetFileName(request.DestinationDirectory),
+            WorkTitle = request.WorkTitle.Trim(),
+            ReleaseTitle = request.ReleaseTitle.Trim(),
+            CreatorName = request.CreatorName.Trim(),
+            ReleaseKind = "CD",
+            ImportedAt = DateTimeOffset.Now,
+            SourceDrive = request.Drive.DriveLetter,
+            Tracks = new ObservableCollection<LibraryTrack>()
+        };
+
+        var totalSectors = tracks.Sum(track => track.SectorCount);
+        var rippedSectors = 0;
+
+        foreach (var track in tracks)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var title = $"Track {track.Number:00}";
+            var fileName = $"{track.Number:00} - {SanitizeFileName(title)}.wav";
+            var filePath = Path.Combine(request.DestinationDirectory, fileName);
+
+            progress?.Report(new CdRipProgress($"Ripping {title}", totalSectors == 0 ? 0 : (double)rippedSectors / totalSectors));
+
+            RipTrack(handle, track, filePath, sectorsRead =>
+            {
+                rippedSectors += sectorsRead;
+                progress?.Report(new CdRipProgress(
+                    $"Ripping {title}",
+                    totalSectors == 0 ? 0 : Math.Min(0.999, (double)rippedSectors / totalSectors)));
+            }, cancellationToken);
+
+            release.Tracks.Add(new LibraryTrack
+            {
+                TrackNumber = track.Number,
+                Title = title,
+                DurationSeconds = track.DurationSeconds,
+                AssetPath = filePath
+            });
+        }
+
+        progress?.Report(new CdRipProgress("CD import completed", 1));
+        return release;
+    }
+
+    private static void RipTrack(
+        SafeFileHandle handle,
+        CdTrackToc track,
+        string filePath,
+        Action<int> onSectorsRead,
+        CancellationToken cancellationToken)
+    {
+        const int sectorsPerRead = 16;
+        var buffer = new byte[RawSectorSize * sectorsPerRead];
+
+        using var output = File.Create(filePath);
+        WriteWavHeader(output, 0);
+
+        var remaining = track.SectorCount;
+        var currentLba = track.StartLba;
+        var audioBytes = 0L;
+
+        while (remaining > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var sectorsToRead = Math.Min(sectorsPerRead, remaining);
+            var bytesRead = ReadRawSectors(handle, currentLba, sectorsToRead, buffer);
+            if (bytesRead <= 0)
+            {
+                throw new IOException($"Failed to read sector {currentLba} from the audio CD.");
+            }
+
+            output.Write(buffer, 0, bytesRead);
+            audioBytes += bytesRead;
+            currentLba += sectorsToRead;
+            remaining -= sectorsToRead;
+            onSectorsRead(sectorsToRead);
+        }
+
+        output.Position = 0;
+        WriteWavHeader(output, audioBytes);
+    }
+
+    private static IReadOnlyList<CdTrackToc> ReadAudioTracks(SafeFileHandle handle)
+    {
+        var buffer = new byte[804];
+        if (!DeviceIoControl(handle, IoctlCdromReadToc, IntPtr.Zero, 0, buffer, buffer.Length, out var bytesReturned, IntPtr.Zero))
+        {
+            throw CreateWin32Exception("Unable to read the CD table of contents.");
+        }
+
+        if (bytesReturned < 12)
+        {
+            return [];
+        }
+
+        var entries = Math.Min((bytesReturned - 4) / 8, 100);
+        var startsByTrack = new SortedDictionary<int, int>();
+        int? leadOut = null;
+
+        for (var i = 0; i < entries; i++)
+        {
+            var offset = 4 + i * 8;
+            var control = buffer[offset + 1] & 0x0F;
+            var trackNumber = buffer[offset + 2];
+            var lba = MsfToLba(buffer[offset + 5], buffer[offset + 6], buffer[offset + 7]);
+
+            if (trackNumber == 0xAA)
+            {
+                leadOut = lba;
+                continue;
+            }
+
+            var isAudio = (control & 0x04) == 0;
+            if (isAudio && trackNumber > 0)
+            {
+                startsByTrack[trackNumber] = lba;
+            }
+        }
+
+        if (startsByTrack.Count == 0)
+        {
+            return [];
+        }
+
+        var tracks = new List<CdTrackToc>();
+        var orderedStarts = startsByTrack.ToArray();
+        for (var index = 0; index < orderedStarts.Length; index++)
+        {
+            var current = orderedStarts[index];
+            var end = index + 1 < orderedStarts.Length ? orderedStarts[index + 1].Value : leadOut ?? current.Value;
+            if (end > current.Value)
+            {
+                tracks.Add(new CdTrackToc(current.Key, current.Value, end));
+            }
+        }
+
+        return tracks;
+    }
+
+    private static int ReadRawSectors(SafeFileHandle handle, int lba, int sectorCount, byte[] buffer)
+    {
+        var info = new RawReadInfo
+        {
+            DiskOffset = (long)lba * LogicalSectorSize,
+            SectorCount = (uint)sectorCount,
+            TrackMode = TrackModeType.Cdda
+        };
+
+        if (!DeviceIoControl(handle, IoctlCdromRawRead, ref info, Marshal.SizeOf<RawReadInfo>(), buffer, sectorCount * RawSectorSize, out var bytesReturned, IntPtr.Zero))
+        {
+            throw CreateWin32Exception("Unable to read raw CD audio sectors.");
+        }
+
+        return bytesReturned;
+    }
+
+    private static SafeFileHandle OpenDrive(string driveLetter)
+    {
+        var normalized = NormalizeDriveLetter(driveLetter);
+        var handle = CreateFile(
+            $@"\\.\" + normalized,
+            GenericRead,
+            FileShareRead | FileShareWrite,
+            IntPtr.Zero,
+            OpenExisting,
+            0,
+            IntPtr.Zero);
+
+        if (handle.IsInvalid)
+        {
+            throw CreateWin32Exception($"Unable to open CD drive {normalized}.");
+        }
+
+        return handle;
+    }
+
+    private static void WriteWavHeader(Stream stream, long audioBytes)
+    {
+        using var writer = new BinaryWriter(stream, System.Text.Encoding.ASCII, leaveOpen: true);
+
+        writer.Write("RIFF"u8);
+        writer.Write((uint)Math.Min(uint.MaxValue, 36 + audioBytes));
+        writer.Write("WAVE"u8);
+        writer.Write("fmt "u8);
+        writer.Write(16u);
+        writer.Write((ushort)1);
+        writer.Write((ushort)2);
+        writer.Write(44100u);
+        writer.Write(44100u * 2u * 16u / 8u);
+        writer.Write((ushort)(2 * 16 / 8));
+        writer.Write((ushort)16);
+        writer.Write("data"u8);
+        writer.Write((uint)Math.Min(uint.MaxValue, audioBytes));
+    }
+
+    private static int MsfToLba(byte minute, byte second, byte frame)
+    {
+        return Math.Max(0, ((minute * 60) + second) * CdFramesPerSecond + frame - 150);
+    }
+
+    private static string NormalizeDriveLetter(string driveName)
+    {
+        var letter = driveName.Trim();
+        if (letter.EndsWith(@"\", StringComparison.Ordinal))
+        {
+            letter = letter[..^1];
+        }
+
+        return letter.EndsWith(':') ? letter : $"{letter}:";
+    }
+
+    private static string FormatDuration(TimeSpan duration)
+    {
+        if (duration.TotalHours >= 1)
+        {
+            return $"{(int)duration.TotalHours}:{duration.Minutes:00}:{duration.Seconds:00}";
+        }
+
+        return $"{(int)duration.TotalMinutes}:{duration.Seconds:00}";
+    }
+
+    private static string SanitizeFileName(string value)
+    {
+        foreach (var invalid in Path.GetInvalidFileNameChars())
+        {
+            value = value.Replace(invalid, '_');
+        }
+
+        return value;
+    }
+
+    private static Win32Exception CreateWin32Exception(string message)
+    {
+        return new Win32Exception(Marshal.GetLastWin32Error(), message);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DeviceIoControl(
+        SafeFileHandle hDevice,
+        uint dwIoControlCode,
+        IntPtr lpInBuffer,
+        int nInBufferSize,
+        [Out] byte[] lpOutBuffer,
+        int nOutBufferSize,
+        out int lpBytesReturned,
+        IntPtr lpOverlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DeviceIoControl(
+        SafeFileHandle hDevice,
+        uint dwIoControlCode,
+        ref RawReadInfo lpInBuffer,
+        int nInBufferSize,
+        [Out] byte[] lpOutBuffer,
+        int nOutBufferSize,
+        out int lpBytesReturned,
+        IntPtr lpOverlapped);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RawReadInfo
+    {
+        public long DiskOffset;
+        public uint SectorCount;
+        public TrackModeType TrackMode;
+    }
+
+    private enum TrackModeType
+    {
+        YellowMode2,
+        XaForm2,
+        Cdda
+    }
+}

@@ -1,20 +1,377 @@
+using System.Collections.ObjectModel;
+using Audixa.Desktop.Models;
+using Audixa.Desktop.Services;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-
-// To learn more about WinUI, the WinUI project structure,
-// and more about our project templates, see: http://aka.ms/winui-project-info.
+using Microsoft.UI.Xaml.Input;
+using Windows.Media.Core;
+using Windows.Media.Playback;
 
 namespace Audixa.Desktop;
 
-/// <summary>
-/// The main content page displayed inside the application window.
-/// Add your UI logic, event handlers, and data binding here.
-/// </summary>
 public sealed partial class MainPage : Page
 {
+    private readonly LibraryStore _libraryStore = new();
+    private readonly CdRippingService _cdRippingService = new();
+    private readonly ObservableCollection<LibraryRelease> _releases = [];
+    private readonly ObservableCollection<LibraryTrack> _leftTracks = [];
+    private readonly ObservableCollection<LibraryTrack> _rightTracks = [];
+
+    private LibraryRelease? _selectedRelease;
+    private List<LibraryTrack> _playQueue = [];
+    private int _playQueueIndex = -1;
+
     public MainPage()
     {
         InitializeComponent();
 
-        // TODO: Add your initialization logic here.
+        var mediaPlayer = new MediaPlayer();
+        mediaPlayer.MediaEnded += MediaPlayer_MediaEnded;
+        PlayerElement.SetMediaPlayer(mediaPlayer);
+
+        RecentReleasesView.ItemsSource = _releases;
+        LeftTrackList.ItemsSource = _leftTracks;
+        RightTrackList.ItemsSource = _rightTracks;
+
+        Loaded += MainPage_Loaded;
+    }
+
+    private async void MainPage_Loaded(object sender, RoutedEventArgs e)
+    {
+        await LoadLibraryAsync();
+    }
+
+    private async Task LoadLibraryAsync()
+    {
+        SetStatus("ライブラリを読み込み中");
+        _releases.Clear();
+
+        var releases = await _libraryStore.LoadAsync();
+        foreach (var release in releases)
+        {
+            _releases.Add(release);
+        }
+
+        UpdateLibrarySummary();
+        SelectRelease(_releases.FirstOrDefault());
+        SetStatus("待機中");
+    }
+
+    private void RecentReleasesView_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is LibraryRelease release)
+        {
+            SelectRelease(release);
+        }
+    }
+
+    private async void RipButton_Click(object sender, RoutedEventArgs e)
+    {
+        await ImportCdAsync();
+    }
+
+    private async Task ImportCdAsync()
+    {
+        IReadOnlyList<CompactDiscDrive> drives;
+        try
+        {
+            SetStatus("CDドライブを確認中");
+            drives = _cdRippingService.GetAudioDiscDrives();
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorAsync("CDドライブの確認に失敗しました", ex.Message);
+            SetStatus("待機中");
+            return;
+        }
+
+        if (drives.Count == 0)
+        {
+            await ShowMessageAsync(
+                "オーディオCDが見つかりません",
+                "オーディオCDを挿入してから再試行してください。データディスクと空のドライブは対象外です。");
+            SetStatus("待機中");
+            return;
+        }
+
+        var selectedDrive = drives[0];
+        var defaultTitle = $"CDリリース {DateTimeOffset.Now:yyyyMMdd HHmm}";
+
+        var driveBox = new ComboBox
+        {
+            ItemsSource = drives,
+            SelectedItem = selectedDrive,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var workTitleBox = new TextBox
+        {
+            Header = "ワーク",
+            Text = defaultTitle,
+            PlaceholderText = "ワーク名"
+        };
+        var releaseTitleBox = new TextBox
+        {
+            Header = "リリース",
+            Text = defaultTitle,
+            PlaceholderText = "リリース名"
+        };
+        var creatorBox = new TextBox
+        {
+            Header = "クリエイター",
+            Text = "不明なクリエイター",
+            PlaceholderText = "クリエイター、サークル、ナレーター、レーベル、出版社"
+        };
+
+        var form = new StackPanel { Spacing = 12 };
+        form.Children.Add(new TextBlock
+        {
+            Text = "取り込み元ドライブと基本メタデータを指定します。トラック名は後から編集できます。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        form.Children.Add(driveBox);
+        form.Children.Add(workTitleBox);
+        form.Children.Add(releaseTitleBox);
+        form.Children.Add(creatorBox);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "オーディオCDを取り込む",
+            Content = form,
+            PrimaryButtonText = "取り込む",
+            CloseButtonText = "キャンセル",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary)
+        {
+            SetStatus("待機中");
+            return;
+        }
+
+        if (driveBox.SelectedItem is CompactDiscDrive drive)
+        {
+            selectedDrive = drive;
+        }
+
+        var releaseId = Guid.NewGuid().ToString("n");
+        var releaseDirectory = _libraryStore.CreateReleaseDirectory(releaseId);
+        var request = new CdRipRequest(
+            selectedDrive,
+            NormalizeRequired(workTitleBox.Text, defaultTitle),
+            NormalizeRequired(releaseTitleBox.Text, defaultTitle),
+            NormalizeRequired(creatorBox.Text, "不明なクリエイター"),
+            releaseDirectory);
+
+        try
+        {
+            RipProgressBar.Value = 0;
+            RipProgressBar.Visibility = Visibility.Visible;
+            SetStatus("CD取り込みを開始中");
+
+            var progress = new Progress<CdRipProgress>(ripProgress =>
+            {
+                RipProgressBar.Value = ripProgress.Percent;
+                SetStatus(ripProgress.Message);
+            });
+
+            var release = await Task.Run(() => _cdRippingService.RipAsync(request, progress).GetAwaiter().GetResult());
+            _releases.Insert(0, release);
+            await _libraryStore.SaveAsync(_releases);
+            UpdateLibrarySummary();
+            SelectRelease(release);
+            SetStatus("CD取り込みが完了しました");
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorAsync("CD取り込みに失敗しました", ex.Message);
+            SetStatus("待機中");
+        }
+        finally
+        {
+            RipProgressBar.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void SelectRelease(LibraryRelease? release)
+    {
+        _selectedRelease = release;
+        RecentReleasesView.SelectedItem = release;
+        _leftTracks.Clear();
+        _rightTracks.Clear();
+
+        if (release is null)
+        {
+            SelectedReleaseTitleText.Text = "リリースがありません";
+            SelectedCreatorText.Text = "CDを取り込んでライブラリを開始";
+            SelectedMetadataText.Text = "音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じリリースとして扱います。";
+            SelectedReleaseStatsText.Text = "リリースが選択されていません";
+            PlayReleaseButton.IsEnabled = false;
+            return;
+        }
+
+        SelectedReleaseTitleText.Text = release.ReleaseTitle;
+        SelectedCreatorText.Text = release.CreatorName;
+        SelectedMetadataText.Text = release.MetadataLine;
+        SelectedReleaseStatsText.Text = $"{release.TrackCount} トラック / {release.TotalDurationText}";
+        PlayReleaseButton.IsEnabled = release.Tracks.Count > 0;
+
+        var splitIndex = (int)Math.Ceiling(release.Tracks.Count / 2.0);
+        foreach (var track in release.Tracks.Take(splitIndex))
+        {
+            _leftTracks.Add(track);
+        }
+
+        foreach (var track in release.Tracks.Skip(splitIndex))
+        {
+            _rightTracks.Add(track);
+        }
+    }
+
+    private void PlayReleaseButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedRelease is { Tracks.Count: > 0 } release)
+        {
+            PlayQueue(release.Tracks.ToList(), 0);
+        }
+    }
+
+    private void ShuffleButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedRelease is null || _selectedRelease.Tracks.Count == 0)
+        {
+            return;
+        }
+
+        var shuffled = _selectedRelease.Tracks.OrderBy(_ => Random.Shared.Next()).ToList();
+        PlayQueue(shuffled, 0);
+    }
+
+    private void TrackPlayButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: LibraryTrack track })
+        {
+            PlayTrack(track);
+        }
+    }
+
+    private void TrackRow_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: LibraryTrack track })
+        {
+            PlayTrack(track);
+        }
+    }
+
+    private void PlayTrack(LibraryTrack track)
+    {
+        if (_selectedRelease is not null)
+        {
+            var selectedReleaseTracks = _selectedRelease.Tracks.ToList();
+            var index = selectedReleaseTracks.FindIndex(candidate => candidate.Id == track.Id);
+            if (index >= 0)
+            {
+                PlayQueue(selectedReleaseTracks, index);
+                return;
+            }
+        }
+
+        PlayQueue([track], 0);
+    }
+
+    private void PlayQueue(List<LibraryTrack> tracks, int startIndex)
+    {
+        if (tracks.Count == 0 || startIndex < 0 || startIndex >= tracks.Count)
+        {
+            return;
+        }
+
+        _playQueue = tracks;
+        _playQueueIndex = startIndex;
+        PlayCurrentQueueItem();
+    }
+
+    private void MediaPlayer_MediaEnded(MediaPlayer sender, object args)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_playQueueIndex + 1 >= _playQueue.Count)
+            {
+                SetStatus("待機中");
+                return;
+            }
+
+            _playQueueIndex++;
+            PlayCurrentQueueItem();
+        });
+    }
+
+    private void PlayCurrentQueueItem()
+    {
+        if (_playQueueIndex < 0 || _playQueueIndex >= _playQueue.Count)
+        {
+            return;
+        }
+
+        var track = _playQueue[_playQueueIndex];
+        if (!File.Exists(track.AssetPath))
+        {
+            _ = ShowErrorAsync("トラックファイルが見つかりません", track.AssetPath);
+            return;
+        }
+
+        PlayerElement.MediaPlayer.Source = MediaSource.CreateFromUri(new Uri(track.AssetPath));
+        PlayerElement.MediaPlayer.Play();
+
+        NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
+        NowPlayingReleaseText.Text = _selectedRelease is null
+            ? "ローカルライブラリ"
+            : $"{_selectedRelease.ReleaseTitle} · {_selectedRelease.CreatorName}";
+        SetStatus("再生中");
+    }
+
+    private void OpenLibraryFolder_Click(object sender, RoutedEventArgs e)
+    {
+        Directory.CreateDirectory(_libraryStore.RootPath);
+        using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = _libraryStore.RootPath,
+            UseShellExecute = true
+        });
+    }
+
+    private void UpdateLibrarySummary()
+    {
+        var trackCount = _releases.Sum(release => release.Tracks.Count);
+        LibrarySummaryText.Text = $"{_releases.Count} リリース · {trackCount} トラック";
+    }
+
+    private void SetStatus(string text)
+    {
+        StatusText.Text = text;
+    }
+
+    private async Task ShowMessageAsync(string title, string message)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = title,
+            Content = message,
+            CloseButtonText = "OK"
+        };
+
+        await dialog.ShowAsync();
+    }
+
+    private async Task ShowErrorAsync(string title, string message)
+    {
+        await ShowMessageAsync(title, message);
+    }
+
+    private static string NormalizeRequired(string value, string fallback)
+    {
+        return string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
     }
 }

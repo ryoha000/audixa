@@ -8,11 +8,396 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
 
-    <!--
-        This is the main content area of your application.
-        Add your UI elements here — for example, controls, layouts, and data-bound views.
-        Use 'dotnet new winui-page' to create additional pages and navigate to them via
-        the Frame in MainWindow (RootFrame).
-    -->
-    <Grid />
+    <Page.Resources>
+        <Style x:Key="SidebarButtonStyle" TargetType="Button">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Padding" Value="12,8" />
+            <Setter Property="Margin" Value="8,1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+
+        <DataTemplate x:Key="ReleaseTileTemplate">
+            <Grid Width="156" Margin="0,0,18,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="156" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <Border
+                    Grid.Row="0"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6">
+                    <FontIcon
+                        FontSize="58"
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        Glyph="&#xE8D6;" />
+                </Border>
+
+                <TextBlock
+                    Grid.Row="1"
+                    Margin="0,9,0,0"
+                    FontSize="12"
+                    Text="{Binding ReleaseTitle}"
+                    TextTrimming="CharacterEllipsis" />
+                <TextBlock
+                    Grid.Row="2"
+                    Margin="0,3,0,0"
+                    FontSize="11"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="{Binding CreatorName}"
+                    TextTrimming="CharacterEllipsis" />
+            </Grid>
+        </DataTemplate>
+
+        <DataTemplate x:Key="TrackRowTemplate">
+            <Grid
+                Height="32"
+                Padding="0"
+                DoubleTapped="TrackRow_DoubleTapped">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="36" />
+                    <ColumnDefinition Width="36" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="56" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock
+                    Grid.Column="0"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="{Binding TrackNumber}" />
+                <Button
+                    Grid.Column="1"
+                    Width="28"
+                    Height="28"
+                    Padding="0"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    Click="TrackPlayButton_Click"
+                    Tag="{Binding}"
+                    ToolTipService.ToolTip="トラックを再生">
+                    <FontIcon FontSize="13" Glyph="&#xE768;" />
+                </Button>
+                <TextBlock
+                    Grid.Column="2"
+                    VerticalAlignment="Center"
+                    FontSize="13"
+                    Text="{Binding Title}"
+                    TextTrimming="CharacterEllipsis" />
+                <TextBlock
+                    Grid.Column="3"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="{Binding DurationText}" />
+            </Grid>
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="86" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="220" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <Border
+            Grid.Row="0"
+            Grid.RowSpan="2"
+            Grid.Column="0"
+            Background="{ThemeResource LayerFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+            BorderThickness="0,0,1,0">
+            <Grid Padding="0,18,0,14">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <StackPanel Margin="18,0,18,18">
+                    <TextBlock
+                        FontSize="24"
+                        FontWeight="SemiBold"
+                        Text="Audixa" />
+                    <TextBlock
+                        Margin="0,3,0,0"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Personal audio library" />
+                </StackPanel>
+
+                <StackPanel Grid.Row="1">
+                    <Button Style="{StaticResource SidebarButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon FontSize="15" Glyph="&#xE8D6;" />
+                            <TextBlock Text="ライブラリ" />
+                        </StackPanel>
+                    </Button>
+                    <Button
+                        Click="RipButton_Click"
+                        Style="{StaticResource SidebarButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon FontSize="15" Glyph="&#xE8CC;" />
+                            <TextBlock Text="CDを取り込む" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+
+                <StackPanel Grid.Row="3" Margin="18,0,18,0">
+                    <TextBlock
+                        x:Name="LibrarySummaryText"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="0 リリース" />
+                    <Button
+                        Margin="0,10,0,0"
+                        Click="OpenLibraryFolder_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon FontSize="14" Glyph="&#xE8B7;" />
+                            <TextBlock Text="保存先を開く" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="0" Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="236" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Grid Padding="32,22,32,16">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel>
+                    <TextBlock
+                        FontSize="13"
+                        FontWeight="SemiBold"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="最近取り込んだ項目" />
+                    <TextBlock
+                        x:Name="StatusText"
+                        Margin="0,5,0,0"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        Text="待機中" />
+                </StackPanel>
+
+                <Button
+                    Grid.Column="1"
+                    Padding="14,8"
+                    Click="RipButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon FontSize="14" Glyph="&#xE8CC;" />
+                        <TextBlock Text="CDを取り込む" />
+                    </StackPanel>
+                </Button>
+
+                <GridView
+                    x:Name="RecentReleasesView"
+                    Grid.Row="1"
+                    Grid.ColumnSpan="2"
+                    Margin="0,18,0,0"
+                    IsItemClickEnabled="True"
+                    ItemClick="RecentReleasesView_ItemClick"
+                    ItemTemplate="{StaticResource ReleaseTileTemplate}"
+                    SelectionMode="Single" />
+            </Grid>
+
+            <Border
+                Grid.Row="1"
+                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0">
+                <Grid Padding="32,28,32,28">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="344" />
+                        <ColumnDefinition Width="40" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0">
+                        <Border
+                            Width="344"
+                            Height="344"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="6">
+                            <Grid>
+                                <FontIcon
+                                    FontSize="130"
+                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                    Glyph="&#xE8D6;" />
+                                <Button
+                                    x:Name="PlayReleaseButton"
+                                    Width="64"
+                                    Height="64"
+                                    Padding="0"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Click="PlayReleaseButton_Click"
+                                    CornerRadius="32"
+                                    ToolTipService.ToolTip="リリースを再生">
+                                    <FontIcon
+                                        Margin="4,0,0,0"
+                                        FontSize="28"
+                                        Glyph="&#xE768;" />
+                                </Button>
+                            </Grid>
+                        </Border>
+
+                        <Grid Margin="0,12,0,0">
+                            <TextBlock
+                                x:Name="SelectedReleaseStatsText"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="リリースが選択されていません" />
+                            <Button
+                                HorizontalAlignment="Right"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Click="ShuffleButton_Click"
+                                ToolTipService.ToolTip="シャッフル再生">
+                                <FontIcon
+                                    FontSize="16"
+                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                    Glyph="&#xE8B1;" />
+                            </Button>
+                        </Grid>
+                    </StackPanel>
+
+                    <Grid Grid.Column="2">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel>
+                                <TextBlock
+                                    x:Name="SelectedReleaseTitleText"
+                                    FontSize="25"
+                                    FontWeight="SemiBold"
+                                    Text="リリースがありません"
+                                    TextWrapping="WrapWholeWords" />
+                                <TextBlock
+                                    x:Name="SelectedCreatorText"
+                                    Margin="0,1,0,0"
+                                    FontSize="23"
+                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                    Text="CDを取り込んでライブラリを開始" />
+                                <TextBlock
+                                    x:Name="SelectedMetadataText"
+                                    Margin="0,8,0,0"
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じリリースとして扱います。" />
+                            </StackPanel>
+
+                            <Button
+                                Grid.Column="1"
+                                Width="40"
+                                Height="40"
+                                Padding="0"
+                                Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                Click="RipButton_Click"
+                                CornerRadius="20"
+                                ToolTipService.ToolTip="CDを取り込む">
+                                <FontIcon
+                                    FontSize="16"
+                                    Foreground="White"
+                                    Glyph="&#xE710;" />
+                            </Button>
+                        </Grid>
+
+                        <Grid Grid.Row="1" Margin="0,20,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="48" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <ListView
+                                x:Name="LeftTrackList"
+                                ItemTemplate="{StaticResource TrackRowTemplate}"
+                                SelectionMode="Single" />
+                            <ListView
+                                x:Name="RightTrackList"
+                                Grid.Column="2"
+                                ItemTemplate="{StaticResource TrackRowTemplate}"
+                                SelectionMode="Single" />
+                        </Grid>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <Border
+            Grid.Row="1"
+            Grid.Column="1"
+            Background="{ThemeResource LayerFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+            BorderThickness="0,1,0,0">
+            <Grid Padding="24,10,24,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="440" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock
+                        x:Name="NowPlayingTitleText"
+                        FontWeight="SemiBold"
+                        Text="停止中"
+                        TextTrimming="CharacterEllipsis" />
+                    <TextBlock
+                        x:Name="NowPlayingReleaseText"
+                        Margin="0,3,0,0"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="リリースまたはトラックを選択"
+                        TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+
+                <MediaPlayerElement
+                    x:Name="PlayerElement"
+                    Grid.Column="1"
+                    AreTransportControlsEnabled="True" />
+
+                <ProgressBar
+                    x:Name="RipProgressBar"
+                    Grid.Column="2"
+                    Width="220"
+                    Height="4"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    Maximum="1"
+                    Visibility="Collapsed" />
+            </Grid>
+        </Border>
+    </Grid>
 </Page>

@@ -1,0 +1,104 @@
+using System.Collections.ObjectModel;
+
+namespace Audixa.Desktop.Models;
+
+public sealed class LibraryRelease
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("n");
+    public string WorkTitle { get; set; } = "Untitled work";
+    public string ReleaseTitle { get; set; } = "Untitled release";
+    public string CreatorName { get; set; } = "Unknown creator";
+    public string ReleaseKind { get; set; } = "CD";
+    public string? Genre { get; set; }
+    public int? ReleaseYear { get; set; }
+    public DateTimeOffset ImportedAt { get; set; } = DateTimeOffset.Now;
+    public string? SourceDrive { get; set; }
+    public string? CoverAssetPath { get; set; }
+    public ObservableCollection<LibraryTrack> Tracks { get; set; } = [];
+
+    public int TrackCount => Tracks.Count;
+
+    public TimeSpan TotalDuration => TimeSpan.FromSeconds(Tracks.Sum(track => track.DurationSeconds));
+
+    public string TotalDurationText
+    {
+        get
+        {
+            var total = TotalDuration;
+            if (total.TotalHours >= 1)
+            {
+                return $"{(int)total.TotalHours}:{total.Minutes:00}:{total.Seconds:00}";
+            }
+
+            return $"{(int)total.TotalMinutes}:{total.Seconds:00}";
+        }
+    }
+
+    public string ImportedAgeText
+    {
+        get
+        {
+            var age = DateTimeOffset.Now - ImportedAt;
+            if (age.TotalDays < 1)
+            {
+                return "Today";
+            }
+
+            if (age.TotalDays < 7)
+            {
+                return $"{(int)age.TotalDays} days ago";
+            }
+
+            if (age.TotalDays < 90)
+            {
+                return $"{(int)(age.TotalDays / 7)} weeks ago";
+            }
+
+            return ImportedAt.ToString("yyyy/MM/dd");
+        }
+    }
+
+    public string MetadataLine
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(Genre))
+            {
+                parts.Add(Genre);
+            }
+
+            if (ReleaseYear is not null)
+            {
+                parts.Add(ReleaseYear.Value.ToString());
+            }
+
+            parts.Add(ReleaseKind);
+            return string.Join(" · ", parts);
+        }
+    }
+}
+
+public sealed class LibraryTrack
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("n");
+    public int DiscNumber { get; set; } = 1;
+    public int TrackNumber { get; set; }
+    public string Title { get; set; } = "";
+    public int DurationSeconds { get; set; }
+    public string AssetPath { get; set; } = "";
+
+    public string DurationText
+    {
+        get
+        {
+            var duration = TimeSpan.FromSeconds(DurationSeconds);
+            if (duration.TotalHours >= 1)
+            {
+                return $"{(int)duration.TotalHours}:{duration.Minutes:00}:{duration.Seconds:00}";
+            }
+
+            return $"{duration.Minutes}:{duration.Seconds:00}";
+        }
+    }
+}
