@@ -148,20 +148,25 @@ public sealed class ExternalMetadataSearchService
         var releaseYear = ParseYear(GetString(root, "date"));
         var tracks = await LookupBangumiTracksAsync(id, toc, cancellationToken);
 
+        var metadata = new DiscMetadata(
+            "Bangumi",
+            id.ToString(CultureInfo.InvariantCulture),
+            releaseTitle,
+            releaseTitle,
+            creatorName,
+            "CD",
+            "Anime",
+            releaseYear,
+            null,
+            1,
+            discTotal,
+            tracks)
+        {
+            CoverImages = ParseBangumiCoverImages(root)
+        };
+
         return new DiscMetadataCandidate(
-            new DiscMetadata(
-                "Bangumi",
-                id.ToString(CultureInfo.InvariantCulture),
-                releaseTitle,
-                releaseTitle,
-                creatorName,
-                "CD",
-                "Anime",
-                releaseYear,
-                null,
-                1,
-                discTotal,
-                tracks),
+            metadata,
             ScoreExternalCandidate(releaseTitle, creatorName, tracks, toc),
             IsDefault: false,
             "Bangumi検索候補");
@@ -270,20 +275,25 @@ public sealed class ExternalMetadataSearchService
 
         var creatorName = ExtractCreatorFromTitle(title) ?? "Unknown creator";
         var releaseTitle = StripCreatorSuffix(title);
+        var metadata = new DiscMetadata(
+            "VGMdb",
+            sourceId,
+            releaseTitle,
+            releaseTitle,
+            creatorName,
+            "CD",
+            GetString(album, "type"),
+            ParseYear(GetString(album, "release_date")),
+            null,
+            1,
+            1,
+            [])
+        {
+            CoverImages = ParseVgmdbCoverImages(album)
+        };
+
         return new DiscMetadataCandidate(
-            new DiscMetadata(
-                "VGMdb",
-                sourceId,
-                releaseTitle,
-                releaseTitle,
-                creatorName,
-                "CD",
-                GetString(album, "type"),
-                ParseYear(GetString(album, "release_date")),
-                null,
-                1,
-                1,
-                []),
+            metadata,
             300,
             IsDefault: false,
             "VGMdb検索候補");
@@ -403,6 +413,59 @@ public sealed class ExternalMetadataSearchService
             GetString(titles, "ja-latn");
     }
 
+    private static IReadOnlyList<CoverArtImage> ParseBangumiCoverImages(JsonElement root)
+    {
+        if (!TryGetObject(root, "images", out var images))
+        {
+            return [];
+        }
+
+        var large = GetHttpsUri(GetString(images, "large"));
+        var common = GetHttpsUri(GetString(images, "common"));
+        var medium = GetHttpsUri(GetString(images, "medium"));
+        var small = GetHttpsUri(GetString(images, "small"));
+        var grid = GetHttpsUri(GetString(images, "grid"));
+        var imageUri = large ?? common ?? medium ?? small ?? grid;
+        if (imageUri is null)
+        {
+            return [];
+        }
+
+        return
+        [
+            new CoverArtImage(
+                imageUri,
+                Thumbnail250Uri: medium ?? small ?? grid,
+                Thumbnail500Uri: common,
+                Thumbnail1200Uri: large,
+                IsFront: true,
+                Types: ["Front"])
+        ];
+    }
+
+    private static IReadOnlyList<CoverArtImage> ParseVgmdbCoverImages(JsonElement album)
+    {
+        var full = GetHttpsUri(GetString(album, "picture_full") ?? GetString(album, "picture"));
+        var small = GetHttpsUri(GetString(album, "picture_small"));
+        var thumb = GetHttpsUri(GetString(album, "picture_thumb"));
+        var imageUri = full ?? small ?? thumb;
+        if (imageUri is null)
+        {
+            return [];
+        }
+
+        return
+        [
+            new CoverArtImage(
+                imageUri,
+                Thumbnail250Uri: small ?? thumb,
+                Thumbnail500Uri: null,
+                Thumbnail1200Uri: full,
+                IsFront: true,
+                Types: ["Front"])
+        ];
+    }
+
     private static string StripCreatorSuffix(string title)
     {
         var separator = title.IndexOf(" / ", StringComparison.Ordinal);
@@ -418,6 +481,18 @@ public sealed class ExternalMetadataSearchService
     private static string NormalizeRequired(string? value, string fallback)
     {
         return string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
+    }
+
+    private static Uri? GetHttpsUri(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !Uri.TryCreate(value, UriKind.Absolute, out var uri))
+        {
+            return null;
+        }
+
+        return uri.Scheme == Uri.UriSchemeHttp
+            ? new UriBuilder(uri) { Scheme = Uri.UriSchemeHttps, Port = -1 }.Uri
+            : uri;
     }
 
     private static int? ParseYear(string? date)

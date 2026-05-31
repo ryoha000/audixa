@@ -336,6 +336,11 @@ static async Task ExternalMetadataSearchMapsBangumiMusicSubjects()
                       "type": 3,
                       "name": "はよ、New World.",
                       "date": "2025-11-26",
+                      "images": {
+                        "large": "http://img.example.test/bangumi-large.jpg",
+                        "common": "http://img.example.test/bangumi-common.jpg",
+                        "medium": "http://img.example.test/bangumi-medium.jpg"
+                      },
                       "infobox": [
                         { "key": "别名", "value": [ { "v": "アニメ『ハミダシクリエイティブ』Blu-ray 初回限定版 特典主題歌CD" } ] },
                         { "key": "艺术家", "value": "櫻川めぐ" },
@@ -384,6 +389,9 @@ static async Task ExternalMetadataSearchMapsBangumiMusicSubjects()
     AssertEqual("櫻川めぐ", candidates[0].Metadata.CreatorName);
     AssertEqual(2, candidates[0].Metadata.Tracks.Count);
     AssertEqual("はよ、New World. (Instrumental)", candidates[0].Metadata.Tracks[1].Title);
+    AssertEqual(1, candidates[0].Metadata.CoverImages.Count);
+    AssertEqual(new Uri("https://img.example.test/bangumi-large.jpg"), candidates[0].Metadata.CoverImages[0].ImageUri);
+    AssertEqual(new Uri("https://img.example.test/bangumi-common.jpg"), candidates[0].Metadata.CoverImages[0].PreferredDisplayUri);
 }
 
 static async Task ExternalMetadataSearchMapsVgmdbAlbumResults()
@@ -414,6 +422,8 @@ static async Task ExternalMetadataSearchMapsVgmdbAlbumResults()
                             "en": "Hayo, New World. / Megu Sakuragawa",
                             "ja": "はよ、New World. / 櫻川めぐ"
                           },
+                          "picture_full": "http://media.example.test/vgmdb-full.jpg",
+                          "picture_small": "http://media.example.test/vgmdb-small.jpg",
                           "type": "anime"
                         }
                       ]
@@ -439,6 +449,9 @@ static async Task ExternalMetadataSearchMapsVgmdbAlbumResults()
     AssertEqual("はよ、New World.", candidates[0].Metadata.ReleaseTitle);
     AssertEqual("櫻川めぐ", candidates[0].Metadata.CreatorName);
     AssertEqual(2025, candidates[0].Metadata.ReleaseYear);
+    AssertEqual(1, candidates[0].Metadata.CoverImages.Count);
+    AssertEqual(new Uri("https://media.example.test/vgmdb-full.jpg"), candidates[0].Metadata.CoverImages[0].ImageUri);
+    AssertEqual(new Uri("https://media.example.test/vgmdb-full.jpg"), candidates[0].Metadata.CoverImages[0].PreferredDisplayUri);
 }
 
 static void CoverArtParserPrefersFrontThumbnail()

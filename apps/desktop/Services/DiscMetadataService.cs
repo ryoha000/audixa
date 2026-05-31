@@ -56,7 +56,10 @@ public sealed record DiscMetadata(
     string? ReleaseGroupId,
     int DiscNumber,
     int DiscTotal,
-    IReadOnlyList<TrackMetadata> Tracks);
+    IReadOnlyList<TrackMetadata> Tracks)
+{
+    public IReadOnlyList<CoverArtImage> CoverImages { get; init; } = [];
+}
 
 public sealed record DiscMetadataCandidate(
     DiscMetadata Metadata,

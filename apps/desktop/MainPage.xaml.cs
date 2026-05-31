@@ -676,8 +676,18 @@ public sealed partial class MainPage : Page
 
     private async Task<IReadOnlyList<CoverArtCandidate>> LookupCoverArtCandidatesAsync(DiscMetadata? metadata)
     {
-        if (metadata is null ||
-            !string.Equals(metadata.Source, "MusicBrainz", StringComparison.OrdinalIgnoreCase) ||
+        if (metadata is null)
+        {
+            return [];
+        }
+
+        var metadataCoverCandidates = CreateMetadataCoverCandidates(metadata);
+        if (metadataCoverCandidates.Count > 0)
+        {
+            return metadataCoverCandidates;
+        }
+
+        if (!string.Equals(metadata.Source, "MusicBrainz", StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrWhiteSpace(metadata.SourceId))
         {
             return [];
@@ -710,6 +720,25 @@ public sealed partial class MainPage : Page
         coverBox.SelectedItem = SelectDefaultCoverOption(options);
         coverBox.IsEnabled = true;
         onSelected(coverBox.SelectedItem is CoverOption option ? option.Image : null);
+    }
+
+    private static IReadOnlyList<CoverArtCandidate> CreateMetadataCoverCandidates(DiscMetadata metadata)
+    {
+        if (metadata.CoverImages.Count == 0)
+        {
+            return [];
+        }
+
+        return metadata.CoverImages
+            .GroupBy(image => image.ImageUri)
+            .Select(group => group.First())
+            .Select((image, index) => new CoverArtCandidate(
+                image,
+                $"{metadata.Source}: cover",
+                Score: 1000 - index,
+                IsDefault: index == 0,
+                Reason: $"{metadata.Source}画像"))
+            .ToList();
     }
 
     private async Task<IReadOnlyList<DiscMetadataCandidate>> LookupDiscMetadataCandidatesAsync(CompactDiscDrive drive)
