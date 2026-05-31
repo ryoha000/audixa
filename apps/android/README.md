@@ -1,8 +1,8 @@
 # Audixa Android
 
-Android will be the sync, playback, and search client.
+Android is the sync, playback, and search client for the personal audio library.
 
-Planned stack:
+Stack:
 
 - Kotlin
 - Jetpack Compose
@@ -10,4 +10,10 @@ Planned stack:
 - Room
 - WorkManager
 
-This directory is intentionally a placeholder for now because Gradle is not available on this machine's PATH. Scaffold it from Android Studio or add a Gradle wrapper before adding source files.
+The app talks to the Cloudflare Worker API. R2 access stays behind the Worker; no R2 secrets belong in Android.
+
+First local check:
+
+```powershell
+.\gradlew.bat :app:assembleDebug
+```

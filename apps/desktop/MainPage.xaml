@@ -173,19 +173,30 @@
                     </Button>
                 </StackPanel>
 
-                <StackPanel Grid.Row="3" Margin="18,0,18,0">
-                    <TextBlock
-                        x:Name="LibrarySummaryText"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="0 リリース" />
+                <StackPanel Grid.Row="3">
                     <Button
-                        Margin="0,10,0,0"
-                        Click="OpenLibraryFolder_Click">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <FontIcon FontSize="14" Glyph="&#xE8B7;" />
-                            <TextBlock Text="保存先を開く" />
+                        Click="SettingsButton_Click"
+                        Style="{StaticResource SidebarButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon FontSize="15" Glyph="&#xE713;" />
+                            <TextBlock Text="設定" />
                         </StackPanel>
                     </Button>
+
+                    <StackPanel Margin="18,11,18,0">
+                        <TextBlock
+                            x:Name="LibrarySummaryText"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="0 リリース" />
+                        <Button
+                            Margin="0,10,0,0"
+                            Click="OpenLibraryFolder_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon FontSize="14" Glyph="&#xE8B7;" />
+                                <TextBlock Text="保存先を開く" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </StackPanel>
             </Grid>
         </Border>

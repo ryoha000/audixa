@@ -7,3 +7,4 @@
 - R2 secrets must not live in Android; Worker should mediate signed upload/download access.
 - Shared truth across C#, Kotlin, and Worker should live in `contracts/` first.
 - Use OpenAPI for Worker HTTP APIs and JSON Schema for durable R2 catalog/sync formats.
+- Before committing UI-affecting changes, regenerate only the affected screenshots and flows under `docs/screenshots/`.
