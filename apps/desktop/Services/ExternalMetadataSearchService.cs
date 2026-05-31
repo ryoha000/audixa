@@ -32,6 +32,7 @@ public sealed class ExternalMetadataSearchService
     public async Task<IReadOnlyList<DiscMetadataCandidate>> SearchAsync(
         string keyword,
         CdTableOfContents toc,
+        IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(keyword))
@@ -40,8 +41,11 @@ public sealed class ExternalMetadataSearchService
         }
 
         var candidates = new List<DiscMetadataCandidate>();
+        progress?.Report("Bangumiを検索中");
         candidates.AddRange(await SearchBangumiAsync(keyword, toc, cancellationToken));
+        progress?.Report("VGMdbを検索中");
         candidates.AddRange(await SearchVgmdbAsync(keyword, cancellationToken));
+        progress?.Report("候補を整理中");
 
         return candidates
             .GroupBy(candidate => $"{candidate.Metadata.Source}:{candidate.Metadata.SourceId}", StringComparer.OrdinalIgnoreCase)

@@ -8,6 +8,7 @@ var tests = new (string Name, Func<Task> Body)[]
     ("MusicBrainz TOC parameter uses sector offsets in API order", () => RunSync(TocParameterUsesApiOrder)),
     ("MusicBrainz lookup URIs escape query values", () => RunSync(LookupUrisEscapeQueryValues)),
     ("MusicBrainz service returns ambiguous candidates without a default", MusicBrainzServiceReturnsAmbiguousCandidatesWithoutDefault),
+    ("MusicBrainz service scores enriched Disc ID lookup candidates", MusicBrainzServiceScoresEnrichedDiscIdLookupCandidates),
     ("MusicBrainz parser maps release, medium, creator, genre, year, and tracks", () => RunSync(ParserMapsMusicBrainzRelease)),
     ("MusicBrainz parser returns null when no release matches the TOC", () => RunSync(ParserReturnsNullWithoutMatchingRelease)),
     ("External metadata search maps Bangumi music subjects", ExternalMetadataSearchMapsBangumiMusicSubjects),
@@ -62,6 +63,7 @@ static void LookupUrisEscapeQueryValues()
         "recordings+artist-credits+media");
 
     AssertContains("toc=1%2B3%2B45678%2B150%2B12345%2B34567", discUri.AbsoluteUri);
+    AssertContains("inc=artist-credits%2Blabels%2Brecordings%2Brelease-groups", discUri.AbsoluteUri);
     AssertContains("release/release%2Fwith%20spaces", releaseUri.AbsoluteUri);
     AssertContains("inc=recordings%2Bartist-credits%2Bmedia", releaseUri.AbsoluteUri);
 }
@@ -104,6 +106,79 @@ static async Task MusicBrainzServiceReturnsAmbiguousCandidatesWithoutDefault()
     AssertEqual(false, candidates.Any(candidate => candidate.IsDefault));
     AssertEqual(true, candidates.Any(candidate => candidate.Metadata.ReleaseTitle == "The One"));
     AssertEqual(true, candidates.Any(candidate => candidate.Metadata.ReleaseTitle == "TVアニメ「ハミダシクリエイティブ」主題歌CD"));
+}
+
+static async Task MusicBrainzServiceScoresEnrichedDiscIdLookupCandidates()
+{
+    var toc = new CdTableOfContents(1, 2, 30150, [150, 15150]);
+    var handler = new FakeHttpMessageHandler(request =>
+    {
+        if (request.RequestUri?.AbsolutePath.EndsWith($"/discid/{toc.DiscId}", StringComparison.Ordinal) == true)
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($$"""
+                    {
+                      "releases": [
+                        {
+                          "id": "release-exact",
+                          "title": "Exact Drama CD",
+                          "date": "2025-04-01",
+                          "status": "Official",
+                          "artist-credit": [ { "name": "Exact Circle", "joinphrase": "" } ],
+                          "release-group": { "id": "group-exact", "secondary-types": [ "Soundtrack" ] },
+                          "media": [
+                            {
+                              "position": 1,
+                              "format": "CD",
+                              "track-count": 2,
+                              "discs": [ { "id": "{{toc.DiscId}}" } ],
+                              "tracks": [
+                                { "position": 1, "number": "1", "title": "Opening", "length": 200000 },
+                                { "position": 2, "number": "2", "title": "Talk", "length": 200000 }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "id": "release-loose",
+                          "title": "Loose Drama CD",
+                          "date": "2025-04-01",
+                          "status": "Official",
+                          "artist-credit": [ { "name": "Loose Circle", "joinphrase": "" } ],
+                          "media": [
+                            {
+                              "position": 1,
+                              "format": "CD",
+                              "track-count": 2,
+                              "discs": [ { "id": "{{toc.DiscId}}" } ],
+                              "tracks": [
+                                { "position": 1, "number": "1", "title": "Opening", "length": 260000 },
+                                { "position": 2, "number": "2", "title": "Talk", "length": 260000 }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """)
+            };
+        }
+
+        throw new InvalidOperationException("Enriched Disc ID lookups must not fetch release details before the user picks a candidate.");
+    });
+
+    using var httpClient = new HttpClient(handler);
+    var service = new MusicBrainzDiscMetadataService(httpClient, new Uri("https://musicbrainz.example.test/ws/2/"));
+
+    var candidates = await service.LookupCandidatesAsync(toc);
+
+    AssertEqual(2, candidates.Count);
+    AssertEqual("Exact Drama CD", candidates[0].Metadata.WorkTitle);
+    AssertEqual(true, candidates[0].IsDefault);
+    AssertEqual(false, candidates.Skip(1).Any(candidate => candidate.IsDefault));
+    AssertEqual(2, candidates[0].Metadata.Tracks.Count);
+    AssertEqual(true, candidates[0].Score > candidates[1].Score);
 }
 
 static void ParserMapsMusicBrainzRelease()

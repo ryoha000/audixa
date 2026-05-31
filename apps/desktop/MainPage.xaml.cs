@@ -1,12 +1,15 @@
 using System.Collections.ObjectModel;
+using System.Numerics;
 using Audixa.Desktop.Models;
 using Audixa.Desktop.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Media.Core;
 using Windows.Media.Playback;
+using Windows.System;
 
 namespace Audixa.Desktop;
 
@@ -101,18 +104,21 @@ public sealed partial class MainPage : Page
         var selectedDrive = drives[0];
         var defaultTitle = $"CDリリース {DateTimeOffset.Now:yyyyMMdd HHmm}";
         var metadataCandidates = await LookupDiscMetadataCandidatesAsync(selectedDrive);
-        var defaultCandidate = metadataCandidates.FirstOrDefault(candidate => candidate.IsDefault);
-        var discMetadata = defaultCandidate?.Metadata;
-        var defaultWorkTitle = defaultCandidate?.Metadata.WorkTitle ?? defaultTitle;
-        var defaultReleaseTitle = defaultCandidate?.Metadata.ReleaseTitle ?? defaultTitle;
-        var defaultCreatorName = defaultCandidate?.Metadata.CreatorName ?? "不明なクリエイター";
+        var metadataOptions = new ObservableCollection<MetadataOption>(CreateMetadataOptions(metadataCandidates));
+        var selectedMetadataOption = SelectDefaultMetadataOption(metadataOptions);
+        var discMetadata = selectedMetadataOption.Metadata;
+        var defaultWorkTitle = discMetadata?.WorkTitle ?? defaultTitle;
+        var defaultReleaseTitle = discMetadata?.ReleaseTitle ?? defaultTitle;
+        var defaultCreatorName = discMetadata?.CreatorName ?? "不明なクリエイター";
         CoverArtImage? selectedCoverArt = null;
         var coverSelectionVersion = 0;
+        var trackPreviews = new ObservableCollection<ImportTrackPreview>(CreateImportTrackPreviews(selectedDrive, discMetadata));
 
         var driveBox = new ComboBox
         {
             ItemsSource = drives,
             SelectedItem = selectedDrive,
+            Header = "取り込み元ドライブ",
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
         var workTitleBox = new TextBox
@@ -133,31 +139,37 @@ public sealed partial class MainPage : Page
             Text = defaultCreatorName,
             PlaceholderText = "クリエイター、サークル、ナレーター、レーベル、出版社"
         };
-        var metadataOptions = new ObservableCollection<MetadataOption>(CreateMetadataOptions(metadataCandidates));
         var initialCoverCandidates = await LookupCoverArtCandidatesAsync(discMetadata);
         var coverOptions = CreateCoverOptions(initialCoverCandidates);
         var metadataSearchBox = new TextBox
         {
-            Header = "候補検索",
             PlaceholderText = "作品名、曲名、品番で検索"
         };
         var metadataSearchButton = new Button
         {
             Content = "検索",
-            HorizontalAlignment = HorizontalAlignment.Left
+            MinWidth = 88
+        };
+        var metadataSearchProgress = new ProgressBar
+        {
+            Height = 3,
+            IsIndeterminate = true,
+            Visibility = Visibility.Collapsed
         };
         var metadataSearchStatusText = new TextBlock
         {
+            FontSize = 12,
             TextWrapping = TextWrapping.Wrap
         };
-        var metadataBox = new ComboBox
+        var metadataList = new ListView
         {
             Header = "メタデータ候補",
             ItemsSource = metadataOptions,
-            SelectedItem = defaultCandidate is null
-                ? metadataOptions[0]
-                : metadataOptions.FirstOrDefault(option => ReferenceEquals(option.Metadata, defaultCandidate.Metadata)) ?? metadataOptions[0],
-            HorizontalAlignment = HorizontalAlignment.Stretch
+            SelectedItem = selectedMetadataOption,
+            ItemTemplate = CreateMetadataOptionTemplate(),
+            SelectionMode = ListViewSelectionMode.Single,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch
         };
         var coverBox = new ComboBox
         {
@@ -166,37 +178,179 @@ public sealed partial class MainPage : Page
             SelectedItem = SelectDefaultCoverOption(coverOptions),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
-
-        metadataBox.SelectionChanged += (_, _) =>
+        var coverPreviewImage = new Image
         {
-            if (metadataBox.SelectedItem is not MetadataOption option)
-            {
-                return;
-            }
+            Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill
+        };
+        var coverPreviewStatusText = new TextBlock
+        {
+            FontSize = 12,
+            Text = "カバーなし",
+            TextWrapping = TextWrapping.Wrap
+        };
+        var importPreviewStarted = false;
+        var importPlaybackStatusText = new TextBlock
+        {
+            FontSize = 12,
+            Text = "トラックを選択するとCDから一時WAVを作成して下部プレイヤーで再生します。",
+            TextWrapping = TextWrapping.Wrap
+        };
+        var trackPreviewList = new ListView
+        {
+            Header = "トラック",
+            ItemsSource = trackPreviews,
+            ItemTemplate = CreateImportTrackTemplate(),
+            IsItemClickEnabled = true,
+            SelectionMode = ListViewSelectionMode.Single,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
 
+        void UpdateCoverPreview(CoverArtImage? coverArt)
+        {
+            coverPreviewImage.Source = coverArt is null
+                ? null
+                : new BitmapImage(coverArt.PreferredDisplayUri);
+            coverPreviewStatusText.Text = coverArt is null
+                ? "カバーなし"
+                : $"{string.Join(", ", coverArt.Types.DefaultIfEmpty("画像"))} · {coverArt.PreferredDisplayUri.Host}";
+        }
+
+        void UpdateTrackPreviews(CompactDiscDrive drive, DiscMetadata? metadata)
+        {
+            trackPreviews.Clear();
+            foreach (var track in CreateImportTrackPreviews(drive, metadata))
+            {
+                trackPreviews.Add(track);
+            }
+        }
+
+        async Task ApplyMetadataOptionAsync(MetadataOption option)
+        {
             discMetadata = option.Metadata;
             workTitleBox.Text = option.Metadata?.WorkTitle ?? defaultTitle;
             releaseTitleBox.Text = option.Metadata?.ReleaseTitle ?? defaultTitle;
             creatorBox.Text = option.Metadata?.CreatorName ?? "不明なクリエイター";
+            UpdateTrackPreviews(selectedDrive, option.Metadata);
+
             selectedCoverArt = null;
+            UpdateCoverPreview(null);
             var selectionVersion = ++coverSelectionVersion;
-            _ = RefreshCoverOptionsAsync(option.Metadata, coverBox, cover =>
+            coverPreviewStatusText.Text = "カバー候補を取得中";
+            await RefreshCoverOptionsAsync(option.Metadata, coverBox, cover =>
             {
                 if (selectionVersion == coverSelectionVersion)
                 {
                     selectedCoverArt = cover;
+                    UpdateCoverPreview(cover);
                 }
             });
+        }
+
+        async Task PlayImportTrackPreviewAsync(ImportTrackPreview track)
+        {
+            try
+            {
+                var drive = driveBox.SelectedItem as CompactDiscDrive ?? selectedDrive;
+                importPlaybackStatusText.Text = $"Track {track.TrackNumber:00} を準備中";
+                SetStatus("CDトラックのプレビューを準備中");
+
+                var progress = new Progress<CdRipProgress>(previewProgress =>
+                {
+                    var percent = Math.Clamp(previewProgress.Percent, 0, 1);
+                    importPlaybackStatusText.Text = $"{previewProgress.Message} · {percent:P0}";
+                });
+                var previewDirectory = Path.Combine(
+                    Path.GetTempPath(),
+                    "Audixa",
+                    "cd-preview",
+                    drive.TableOfContents.DiscId);
+                var previewPath = await _cdRippingService.ExtractPreviewTrackAsync(
+                    drive,
+                    track.TrackNumber,
+                    previewDirectory,
+                    progress);
+
+                importPreviewStarted = true;
+                PlayerElement.MediaPlayer.Source = MediaSource.CreateFromUri(new Uri(previewPath));
+                PlayerElement.MediaPlayer.Play();
+                NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
+                NowPlayingReleaseText.Text = "CDプレビュー";
+                importPlaybackStatusText.Text = $"再生中: {track.TrackNumber:00}. {track.Title}";
+                SetStatus("CDトラックをプレビュー再生中");
+            }
+            catch (Exception ex)
+            {
+                importPlaybackStatusText.Text = "プレビュー再生に失敗しました。";
+                await ShowErrorAsync("トラックを再生できませんでした", ex.Message);
+                SetStatus("待機中");
+            }
+        }
+
+        trackPreviewList.SelectionChanged += async (_, _) =>
+        {
+            if (trackPreviewList.SelectedItem is ImportTrackPreview track)
+            {
+                await PlayImportTrackPreviewAsync(track);
+            }
+        };
+
+        metadataList.SelectionChanged += async (_, _) =>
+        {
+            if (metadataList.SelectedItem is not MetadataOption option)
+            {
+                return;
+            }
+
+            await ApplyMetadataOptionAsync(option);
         };
 
         coverBox.SelectionChanged += (_, _) =>
         {
             selectedCoverArt = coverBox.SelectedItem is CoverOption option ? option.Image : null;
+            UpdateCoverPreview(selectedCoverArt);
         };
         selectedCoverArt = coverBox.SelectedItem is CoverOption initialCoverOption ? initialCoverOption.Image : null;
+        UpdateCoverPreview(selectedCoverArt);
 
-        metadataSearchButton.Click += async (_, _) =>
+        driveBox.SelectionChanged += async (_, _) =>
         {
+            if (driveBox.SelectedItem is not CompactDiscDrive drive ||
+                ReferenceEquals(drive, selectedDrive))
+            {
+                return;
+            }
+
+            selectedDrive = drive;
+            defaultTitle = $"CDリリース {DateTimeOffset.Now:yyyyMMdd HHmm}";
+            metadataList.IsEnabled = false;
+            metadataSearchButton.IsEnabled = false;
+            metadataSearchStatusText.Text = "選択したドライブのメタデータ候補を取得中";
+            metadataCandidates = await LookupDiscMetadataCandidatesAsync(selectedDrive);
+            metadataOptions.Clear();
+            foreach (var option in CreateMetadataOptions(metadataCandidates))
+            {
+                metadataOptions.Add(option);
+            }
+
+            var optionToApply = SelectDefaultMetadataOption(metadataOptions);
+            metadataList.SelectedItem = optionToApply;
+            metadataList.ScrollIntoView(optionToApply);
+            await ApplyMetadataOptionAsync(optionToApply);
+            metadataSearchButton.IsEnabled = true;
+            metadataList.IsEnabled = true;
+            metadataSearchStatusText.Text = metadataCandidates.Count == 0
+                ? "このDisc IDの候補は見つかりませんでした。検索で追加できます。"
+                : $"{metadataCandidates.Count} 件の候補を読み込みました。";
+        };
+
+        var searchInProgress = false;
+        async Task SearchMetadataAsync()
+        {
+            if (searchInProgress)
+            {
+                return;
+            }
+
             var keyword = metadataSearchBox.Text;
             if (string.IsNullOrWhiteSpace(keyword))
             {
@@ -204,38 +358,170 @@ public sealed partial class MainPage : Page
                 return;
             }
 
+            searchInProgress = true;
             metadataSearchButton.IsEnabled = false;
+            metadataSearchProgress.Visibility = Visibility.Visible;
+            var startedAt = DateTimeOffset.Now;
+            var searchActive = true;
+            var timer = DispatcherQueue.CreateTimer();
+            timer.Interval = TimeSpan.FromSeconds(1);
+            timer.Tick += (_, _) =>
+            {
+                if (!searchActive)
+                {
+                    return;
+                }
+
+                var elapsed = (int)(DateTimeOffset.Now - startedAt).TotalSeconds;
+                metadataSearchStatusText.Text = $"検索中 · {elapsed}秒経過";
+            };
+            timer.Start();
             metadataSearchStatusText.Text = "検索中";
             try
             {
                 var searchDrive = driveBox.SelectedItem as CompactDiscDrive ?? selectedDrive;
-                var externalCandidates = await SearchExternalMetadataCandidatesAsync(keyword, searchDrive);
-                var added = AddMetadataOptions(metadataOptions, externalCandidates);
-                metadataSearchStatusText.Text = added == 0
+                var progress = new Progress<string>(phase =>
+                {
+                    if (!searchActive)
+                    {
+                        return;
+                    }
+
+                    var elapsed = (int)(DateTimeOffset.Now - startedAt).TotalSeconds;
+                    metadataSearchStatusText.Text = $"{phase} · {elapsed}秒経過";
+                });
+                var externalCandidates = await SearchExternalMetadataCandidatesAsync(keyword, searchDrive, progress);
+                searchActive = false;
+                var addedOptions = AddMetadataOptions(metadataOptions, externalCandidates);
+                if (addedOptions.Count > 0)
+                {
+                    var bestAdded = addedOptions[0];
+                    metadataList.SelectedItem = bestAdded;
+                    metadataList.ScrollIntoView(bestAdded);
+                }
+
+                metadataSearchStatusText.Text = addedOptions.Count == 0
                     ? "新しい候補は見つかりませんでした。"
-                    : $"{added} 件の候補を追加しました。";
+                    : $"{addedOptions.Count} 件の候補を追加し、最上位候補を適用しました。";
+            }
+            catch (Exception ex)
+            {
+                metadataSearchStatusText.Text = $"検索に失敗しました: {ex.Message}";
             }
             finally
             {
+                searchActive = false;
+                searchInProgress = false;
+                timer.Stop();
+                metadataSearchProgress.Visibility = Visibility.Collapsed;
                 metadataSearchButton.IsEnabled = true;
             }
+        }
+
+        metadataSearchBox.KeyDown += async (_, args) =>
+        {
+            if (args.Key != Windows.System.VirtualKey.Enter)
+            {
+                return;
+            }
+
+            args.Handled = true;
+            await SearchMetadataAsync();
         };
 
-        var form = new StackPanel { Spacing = 12 };
-        form.Children.Add(new TextBlock
+        metadataSearchButton.Click += async (_, _) =>
         {
-            Text = "取り込み元ドライブと基本メタデータを指定します。候補は切り替えられます。",
-            TextWrapping = TextWrapping.Wrap
-        });
-        form.Children.Add(driveBox);
-        form.Children.Add(metadataBox);
-        form.Children.Add(metadataSearchBox);
-        form.Children.Add(metadataSearchButton);
-        form.Children.Add(metadataSearchStatusText);
-        form.Children.Add(coverBox);
-        form.Children.Add(workTitleBox);
-        form.Children.Add(releaseTitleBox);
-        form.Children.Add(creatorBox);
+            await SearchMetadataAsync();
+        };
+
+        var availableWidth = ActualWidth > 0 ? ActualWidth : 1280;
+        var availableHeight = ActualHeight > 0 ? ActualHeight : 720;
+        var dialogWidth = Math.Min(Math.Max(availableWidth - 160, 720), 1240);
+        var dialogHeight = Math.Min(Math.Max(availableHeight - 120, 480), 860);
+        var contentWidth = Math.Max(672, dialogWidth - 48);
+        var contentHeight = Math.Max(340, dialogHeight - 150);
+        var form = new Grid
+        {
+            Width = contentWidth,
+            Height = contentHeight,
+            RowSpacing = 14
+        };
+        form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        form.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var topGrid = new Grid { ColumnSpacing = 10 };
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(300) });
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        topGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        topGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        topGrid.Children.Add(driveBox);
+        Grid.SetColumn(metadataSearchBox, 1);
+        topGrid.Children.Add(metadataSearchBox);
+        Grid.SetColumn(metadataSearchButton, 2);
+        topGrid.Children.Add(metadataSearchButton);
+        Grid.SetRow(metadataSearchProgress, 1);
+        Grid.SetColumn(metadataSearchProgress, 1);
+        Grid.SetColumnSpan(metadataSearchProgress, 2);
+        topGrid.Children.Add(metadataSearchProgress);
+        Grid.SetRow(metadataSearchStatusText, 2);
+        Grid.SetColumn(metadataSearchStatusText, 1);
+        Grid.SetColumnSpan(metadataSearchStatusText, 2);
+        topGrid.Children.Add(metadataSearchStatusText);
+        form.Children.Add(topGrid);
+
+        var mainGrid = new Grid { ColumnSpacing = 18 };
+        Grid.SetRow(mainGrid, 1);
+        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
+        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(360) });
+        form.Children.Add(mainGrid);
+
+        var coverPanel = new StackPanel { Spacing = 10 };
+        var coverFrame = new Border
+        {
+            Width = 260,
+            Height = 260,
+            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.DimGray),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Child = new Grid
+            {
+                Children =
+                {
+                    new FontIcon
+                    {
+                        FontSize = 96,
+                        Glyph = "\uE8D6"
+                    },
+                    coverPreviewImage
+                }
+            }
+        };
+        coverPanel.Children.Add(coverFrame);
+        coverPanel.Children.Add(coverPreviewStatusText);
+        coverPanel.Children.Add(coverBox);
+        coverPanel.Children.Add(importPlaybackStatusText);
+        mainGrid.Children.Add(coverPanel);
+
+        Grid.SetColumn(metadataList, 1);
+        mainGrid.Children.Add(metadataList);
+
+        var detailPanel = new Grid { RowSpacing = 10 };
+        detailPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        detailPanel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(detailPanel, 2);
+        mainGrid.Children.Add(detailPanel);
+
+        var fieldsPanel = new StackPanel { Spacing = 10 };
+        fieldsPanel.Children.Add(workTitleBox);
+        fieldsPanel.Children.Add(releaseTitleBox);
+        fieldsPanel.Children.Add(creatorBox);
+        detailPanel.Children.Add(fieldsPanel);
+        Grid.SetRow(trackPreviewList, 1);
+        detailPanel.Children.Add(trackPreviewList);
 
         var dialog = new ContentDialog
         {
@@ -244,10 +530,31 @@ public sealed partial class MainPage : Page
             Content = form,
             PrimaryButtonText = "取り込む",
             CloseButtonText = "キャンセル",
-            DefaultButton = ContentDialogButton.Primary
+            DefaultButton = ContentDialogButton.None,
+            MinWidth = dialogWidth,
+            MaxWidth = dialogWidth
         };
+        dialog.Translation = new Vector3((float)Math.Max(0, (availableWidth - dialogWidth) / 2), 0, 0);
+        dialog.Resources["ContentDialogMinWidth"] = dialogWidth;
+        dialog.Resources["ContentDialogMaxWidth"] = dialogWidth;
+        dialog.Resources["ContentDialogMaxHeight"] = dialogHeight;
 
-        var result = await dialog.ShowAsync();
+        ContentDialogResult result;
+        try
+        {
+            result = await dialog.ShowAsync();
+        }
+        finally
+        {
+            if (importPreviewStarted)
+            {
+                PlayerElement.MediaPlayer.Pause();
+                PlayerElement.MediaPlayer.Source = null;
+                NowPlayingTitleText.Text = "停止中";
+                NowPlayingReleaseText.Text = "リリースまたはトラックを選択";
+            }
+        }
+
         if (result != ContentDialogResult.Primary)
         {
             SetStatus("待機中");
@@ -257,13 +564,6 @@ public sealed partial class MainPage : Page
         if (driveBox.SelectedItem is CompactDiscDrive drive)
         {
             selectedDrive = drive;
-            if (!ReferenceEquals(selectedDrive, drives[0]))
-            {
-                metadataCandidates = await LookupDiscMetadataCandidatesAsync(selectedDrive);
-                discMetadata = metadataCandidates.FirstOrDefault(candidate => candidate.IsDefault)?.Metadata;
-                var changedDriveCoverOptions = CreateCoverOptions(await LookupCoverArtCandidatesAsync(discMetadata));
-                selectedCoverArt = SelectDefaultCoverOption(changedDriveCoverOptions).Image;
-            }
         }
 
         var releaseId = Guid.NewGuid().ToString("n");
@@ -366,7 +666,9 @@ public sealed partial class MainPage : Page
 
     private async Task<IReadOnlyList<CoverArtCandidate>> LookupCoverArtCandidatesAsync(DiscMetadata? metadata)
     {
-        if (metadata is null || string.IsNullOrWhiteSpace(metadata.SourceId))
+        if (metadata is null ||
+            !string.Equals(metadata.Source, "MusicBrainz", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(metadata.SourceId))
         {
             return [];
         }
@@ -419,12 +721,13 @@ public sealed partial class MainPage : Page
 
     private async Task<IReadOnlyList<DiscMetadataCandidate>> SearchExternalMetadataCandidatesAsync(
         string keyword,
-        CompactDiscDrive drive)
+        CompactDiscDrive drive,
+        IProgress<string>? progress = null)
     {
         try
         {
             SetStatus("外部メタデータ候補を検索中");
-            return await _externalMetadataSearchService.SearchAsync(keyword, drive.TableOfContents);
+            return await _externalMetadataSearchService.SearchAsync(keyword, drive.TableOfContents, progress);
         }
         catch
         {
@@ -610,6 +913,63 @@ public sealed partial class MainPage : Page
         });
     }
 
+    private async void SettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        await ShowSettingsDialogAsync();
+    }
+
+    private async Task ShowSettingsDialogAsync()
+    {
+        var content = new StackPanel { Spacing = 12 };
+        content.Children.Add(new TextBlock
+        {
+            Text = "CDを挿入したときに別のアプリが開く場合は、Windows の自動再生設定でオーディオ CD の動作を確認してください。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        content.Children.Add(new TextBlock
+        {
+            Text = "iTunes が自動で開く場合は、Windows 側の自動再生設定に加えて、iTunes 内の「CDをセットしたとき」の設定も影響することがあります。",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "設定",
+            Content = content,
+            PrimaryButtonText = "自動再生設定を開く",
+            CloseButtonText = "閉じる",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.Primary)
+        {
+            await OpenWindowsAutoplaySettingsAsync();
+        }
+    }
+
+    private async Task OpenWindowsAutoplaySettingsAsync()
+    {
+        try
+        {
+            var launched = await Launcher.LaunchUriAsync(new Uri("ms-settings:autoplay"));
+            if (launched)
+            {
+                return;
+            }
+        }
+        catch
+        {
+            // Fall through to the manual navigation guidance below.
+        }
+
+        await ShowErrorAsync(
+            "Windows の設定を開けませんでした",
+            "設定アプリから「Bluetooth とデバイス」→「自動再生」を開いて確認してください。");
+    }
+
     private void UpdateLibrarySummary()
     {
         var trackCount = _releases.Sum(release => release.Tracks.Count);
@@ -653,20 +1013,30 @@ public sealed partial class MainPage : Page
 
     private static List<MetadataOption> CreateMetadataOptions(IReadOnlyList<DiscMetadataCandidate> candidates)
     {
-        var options = new List<MetadataOption>
-        {
-            new("手入力（候補を使わない）", null)
-        };
+        var orderedCandidates = candidates
+            .OrderByDescending(candidate => candidate.IsDefault)
+            .ThenByDescending(candidate => candidate.Score)
+            .ThenBy(candidate => candidate.Metadata.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
 
-        options.AddRange(candidates.Select(candidate => new MetadataOption(candidate.ToString(), candidate.Metadata)));
+        var options = orderedCandidates
+            .Select(candidate => new MetadataOption(
+                candidate.ToString(),
+                candidate.Metadata,
+                candidate.Score,
+                candidate.IsDefault,
+                candidate.Reason,
+                IsRecentlyAdded: false))
+            .ToList();
+        options.Add(MetadataOption.Manual);
         return options;
     }
 
-    private static int AddMetadataOptions(
+    private static IReadOnlyList<MetadataOption> AddMetadataOptions(
         ObservableCollection<MetadataOption> options,
         IReadOnlyList<DiscMetadataCandidate> candidates)
     {
-        var added = 0;
+        var added = new List<MetadataOption>();
         foreach (var candidate in candidates)
         {
             if (options.Any(option => option.Metadata is not null &&
@@ -676,16 +1046,272 @@ public sealed partial class MainPage : Page
                 continue;
             }
 
-            options.Add(new MetadataOption(candidate.ToString(), candidate.Metadata));
-            added++;
+            var option = new MetadataOption(
+                candidate.ToString(),
+                candidate.Metadata,
+                candidate.Score,
+                candidate.IsDefault,
+                candidate.Reason,
+                IsRecentlyAdded: true);
+            var insertIndex = Math.Max(0, options.Count - 1);
+            options.Insert(insertIndex, option);
+            added.Add(option);
         }
 
         return added;
     }
 
-    private sealed record MetadataOption(string Label, DiscMetadata? Metadata)
+    private static MetadataOption SelectDefaultMetadataOption(IReadOnlyList<MetadataOption> options)
     {
+        return options.FirstOrDefault(option => option.Metadata is not null) ?? options[0];
+    }
+
+    private static IReadOnlyList<ImportTrackPreview> CreateImportTrackPreviews(
+        CompactDiscDrive drive,
+        DiscMetadata? metadata)
+    {
+        var tracks = new List<ImportTrackPreview>();
+        for (var trackNumber = drive.TableOfContents.FirstTrackNumber;
+            trackNumber <= drive.TableOfContents.LastTrackNumber;
+            trackNumber++)
+        {
+            var metadataTrack = metadata?.Tracks.FirstOrDefault(track => track.TrackNumber == trackNumber);
+            tracks.Add(new ImportTrackPreview(
+                trackNumber,
+                metadataTrack?.Title ?? $"Track {trackNumber:00}",
+                string.IsNullOrWhiteSpace(metadataTrack?.CreatorName) ? metadata?.CreatorName ?? "" : metadataTrack.CreatorName,
+                metadataTrack?.DurationSeconds ?? drive.TableOfContents.GetTrackDurationSeconds(trackNumber)));
+        }
+
+        return tracks;
+    }
+
+    private static DataTemplate CreateMetadataOptionTemplate()
+    {
+        const string xaml = """
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <Grid Padding="12,10" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="3">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                FontSize="14"
+                                FontWeight="SemiBold"
+                                Text="{Binding Title}"
+                                TextTrimming="CharacterEllipsis" />
+                            <StackPanel
+                                Grid.Column="1"
+                                Orientation="Horizontal"
+                                Spacing="6">
+                                <Border
+                                    Padding="7,2"
+                                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="4">
+                                    <TextBlock
+                                        FontSize="11"
+                                        Text="{Binding SourceText}" />
+                                </Border>
+                                <Border
+                                    Padding="7,2"
+                                    Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                    CornerRadius="4"
+                                    Visibility="{Binding RecommendedBadgeVisibility}">
+                                    <TextBlock
+                                        FontSize="11"
+                                        Foreground="White"
+                                        Text="推奨" />
+                                </Border>
+                                <Border
+                                    Padding="7,2"
+                                    Background="#107C10"
+                                    CornerRadius="4"
+                                    Visibility="{Binding NewBadgeVisibility}">
+                                    <TextBlock
+                                        FontSize="11"
+                                        Foreground="White"
+                                        Text="新規" />
+                                </Border>
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{Binding Creator}"
+                            TextTrimming="CharacterEllipsis" />
+                        <TextBlock
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            Text="{Binding DetailText}"
+                            TextTrimming="CharacterEllipsis" />
+                        <TextBlock
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{Binding ReasonText}"
+                            TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <TextBlock
+                        Grid.Column="1"
+                        VerticalAlignment="Top"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{Binding ScoreText}" />
+                </Grid>
+            </DataTemplate>
+            """;
+        return (DataTemplate)XamlReader.Load(xaml);
+    }
+
+    private static DataTemplate CreateImportTrackTemplate()
+    {
+        const string xaml = """
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <Grid Height="36" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="30" />
+                        <ColumnDefinition Width="34" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="58" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon
+                        Grid.Column="0"
+                        FontSize="13"
+                        Glyph="&#xE768;" />
+                    <TextBlock
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{Binding TrackNumberText}" />
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                        <TextBlock
+                            FontSize="13"
+                            Text="{Binding Title}"
+                            TextTrimming="CharacterEllipsis" />
+                        <TextBlock
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            Text="{Binding CreatorName}"
+                            TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <TextBlock
+                        Grid.Column="3"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{Binding DurationText}" />
+                </Grid>
+            </DataTemplate>
+            """;
+        return (DataTemplate)XamlReader.Load(xaml);
+    }
+
+    private sealed record MetadataOption(
+        string Label,
+        DiscMetadata? Metadata,
+        int? Score,
+        bool IsRecommended,
+        string Reason,
+        bool IsRecentlyAdded)
+    {
+        public static MetadataOption Manual { get; } = new(
+            "手入力（候補を使わない）",
+            null,
+            null,
+            false,
+            "候補がない場合や補正したい場合に使います。",
+            false);
+
+        public string Title => Metadata?.ReleaseTitle ?? "手入力";
+        public string Creator => Metadata?.CreatorName ?? "候補を使わず、右側の入力内容で取り込みます";
+        public string SourceText => Metadata?.Source ?? "Manual";
+        public string ScoreText
+        {
+            get
+            {
+                if (Score is null)
+                {
+                    return "編集";
+                }
+
+                if (Metadata is { Source: "MusicBrainz", Tracks.Count: 0 } && Score.Value == 0)
+                {
+                    return "未採点";
+                }
+
+                return $"score {Score.Value}";
+            }
+        }
+        public Visibility RecommendedBadgeVisibility => IsRecommended ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility NewBadgeVisibility => IsRecentlyAdded ? Visibility.Visible : Visibility.Collapsed;
+
+        public string DetailText
+        {
+            get
+            {
+                if (Metadata is null)
+                {
+                    return "ワーク、リリース、クリエイターを手入力します。";
+                }
+
+                var parts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(Metadata.Genre))
+                {
+                    parts.Add(Metadata.Genre);
+                }
+
+                if (Metadata.ReleaseYear is not null)
+                {
+                    parts.Add(Metadata.ReleaseYear.Value.ToString());
+                }
+
+                parts.Add(Metadata.ReleaseKind);
+                parts.Add(Metadata.Tracks.Count == 0
+                    ? "トラック詳細なし"
+                    : $"{Metadata.Tracks.Count} tracks");
+                if (Metadata.DiscTotal > 1)
+                {
+                    parts.Add($"Disc {Metadata.DiscNumber}/{Metadata.DiscTotal}");
+                }
+
+                return string.Join(" · ", parts);
+            }
+        }
+
+        public string ReasonText => Reason;
+
         public override string ToString() => Label;
+    }
+
+    private sealed record ImportTrackPreview(
+        int TrackNumber,
+        string Title,
+        string CreatorName,
+        int DurationSeconds)
+    {
+        public string TrackNumberText => TrackNumber.ToString("00");
+
+        public string DurationText
+        {
+            get
+            {
+                var duration = TimeSpan.FromSeconds(DurationSeconds);
+                if (duration.TotalHours >= 1)
+                {
+                    return $"{(int)duration.TotalHours}:{duration.Minutes:00}:{duration.Seconds:00}";
+                }
+
+                return $"{duration.Minutes}:{duration.Seconds:00}";
+            }
+        }
     }
 
     private static List<CoverOption> CreateCoverOptions(IReadOnlyList<CoverArtCandidate> candidates)
