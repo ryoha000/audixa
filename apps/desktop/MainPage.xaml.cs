@@ -27,6 +27,8 @@ public sealed partial class MainPage : Page
     private LibraryRelease? _selectedRelease;
     private List<LibraryTrack> _playQueue = [];
     private int _playQueueIndex = -1;
+    private PendingDeletedRelease? _pendingDeletedRelease;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _deleteUndoTimer;
 
     public MainPage()
     {
@@ -69,6 +71,14 @@ public sealed partial class MainPage : Page
         if (e.ClickedItem is LibraryRelease release)
         {
             SelectRelease(release);
+        }
+    }
+
+    private async void DeleteReleaseMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { Tag: LibraryRelease release })
+        {
+            await ConfirmDeleteReleaseAsync(release);
         }
     }
 
@@ -801,6 +811,294 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async Task ConfirmDeleteReleaseAsync(LibraryRelease release)
+    {
+        if (!_releases.Contains(release))
+        {
+            return;
+        }
+
+        var stats = GetReleaseDeleteStats(release);
+        var deleteLocalAssetsCheckBox = new CheckBox
+        {
+            Content = "ローカル音声ファイルとカバー画像も削除する",
+            Margin = new Thickness(0, 10, 0, 0)
+        };
+        var irreversibleText = new TextBlock
+        {
+            Text = "ファイルも削除すると元に戻せません。Audixa のリリース保存フォルダ内のAssetだけを削除します。",
+            FontSize = 12,
+            Opacity = 0.78,
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed
+        };
+        var content = new StackPanel { Spacing = 8 };
+        content.Children.Add(new TextBlock
+        {
+            Text = release.ReleaseTitle,
+            FontSize = 16,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        });
+        content.Children.Add(new TextBlock
+        {
+            Text = release.CreatorName,
+            Opacity = 0.78,
+            TextWrapping = TextWrapping.Wrap
+        });
+        content.Children.Add(new TextBlock
+        {
+            Text = $"{release.TrackCount} トラック / {stats.AssetCount} Asset / {stats.LocalFileSizeText}",
+            FontSize = 12,
+            Opacity = 0.78
+        });
+        content.Children.Add(new TextBlock
+        {
+            Text = "通常削除ではライブラリの一覧から外すだけで、音声ファイルは残ります。",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap
+        });
+        content.Children.Add(deleteLocalAssetsCheckBox);
+        content.Children.Add(irreversibleText);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "このリリースを削除しますか？",
+            Content = content,
+            PrimaryButtonText = "削除",
+            CloseButtonText = "キャンセル",
+            DefaultButton = ContentDialogButton.Close
+        };
+
+        deleteLocalAssetsCheckBox.Checked += (_, _) =>
+        {
+            irreversibleText.Visibility = Visibility.Visible;
+            dialog.PrimaryButtonText = "完全に削除";
+        };
+        deleteLocalAssetsCheckBox.Unchecked += (_, _) =>
+        {
+            irreversibleText.Visibility = Visibility.Collapsed;
+            dialog.PrimaryButtonText = "削除";
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        await DeleteReleaseAsync(release, deleteLocalAssetsCheckBox.IsChecked == true);
+    }
+
+    private async Task DeleteReleaseAsync(LibraryRelease release, bool deleteLocalAssets)
+    {
+        var index = _releases.IndexOf(release);
+        if (index < 0)
+        {
+            return;
+        }
+
+        var nextSelection = _releases.ElementAtOrDefault(index + 1) ??
+            _releases.ElementAtOrDefault(index - 1);
+        var wasSelected = ReferenceEquals(_selectedRelease, release);
+
+        if (ReleaseIntersectsPlayQueue(release))
+        {
+            StopPlayback();
+        }
+
+        _releases.RemoveAt(index);
+        if (wasSelected)
+        {
+            SelectRelease(nextSelection);
+        }
+
+        UpdateLibrarySummary();
+
+        try
+        {
+            await _libraryStore.SaveAsync(_releases);
+        }
+        catch (Exception ex)
+        {
+            _releases.Insert(Math.Min(index, _releases.Count), release);
+            if (wasSelected)
+            {
+                SelectRelease(release);
+            }
+
+            UpdateLibrarySummary();
+            await ShowErrorAsync("リリースを削除できませんでした", ex.Message);
+            return;
+        }
+
+        if (deleteLocalAssets)
+        {
+            ClearPendingDeletedRelease();
+            try
+            {
+                DeleteLocalReleaseAssets(release);
+                SetStatus("リリースとローカルAssetを削除しました");
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorAsync(
+                    "ローカルAssetを削除できませんでした",
+                    $"ライブラリからは削除しましたが、一部のファイルが残っている可能性があります。\n{ex.Message}");
+            }
+
+            return;
+        }
+
+        ShowDeleteUndo(release, index);
+        SetStatus("リリースをライブラリから削除しました");
+    }
+
+    private void ShowDeleteUndo(LibraryRelease release, int index)
+    {
+        ClearPendingDeletedRelease();
+
+        _pendingDeletedRelease = new PendingDeletedRelease(release, index);
+        DeleteUndoInfoBar.Title = "リリースを削除しました";
+        DeleteUndoInfoBar.Message = $"「{release.ReleaseTitle}」をライブラリから削除しました。";
+        DeleteUndoInfoBar.IsOpen = true;
+
+        _deleteUndoTimer = DispatcherQueue.CreateTimer();
+        _deleteUndoTimer.Interval = TimeSpan.FromSeconds(30);
+        _deleteUndoTimer.Tick += (_, _) =>
+        {
+            ClearPendingDeletedRelease();
+        };
+        _deleteUndoTimer.Start();
+    }
+
+    private async void UndoDeleteButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pendingDeletedRelease is not { } pending ||
+            _releases.Any(release => release.Id == pending.Release.Id))
+        {
+            ClearPendingDeletedRelease();
+            return;
+        }
+
+        var insertIndex = Math.Min(pending.Index, _releases.Count);
+        _releases.Insert(insertIndex, pending.Release);
+        UpdateLibrarySummary();
+        SelectRelease(pending.Release);
+
+        try
+        {
+            await _libraryStore.SaveAsync(_releases);
+            ClearPendingDeletedRelease();
+            SetStatus("リリースを復元しました");
+        }
+        catch (Exception ex)
+        {
+            _releases.Remove(pending.Release);
+            UpdateLibrarySummary();
+            SelectRelease(_releases.FirstOrDefault());
+            await ShowErrorAsync("リリースを復元できませんでした", ex.Message);
+        }
+    }
+
+    private void ClearPendingDeletedRelease()
+    {
+        _deleteUndoTimer?.Stop();
+        _deleteUndoTimer = null;
+        _pendingDeletedRelease = null;
+        DeleteUndoInfoBar.IsOpen = false;
+    }
+
+    private void DeleteLocalReleaseAssets(LibraryRelease release)
+    {
+        if (string.IsNullOrWhiteSpace(release.Id))
+        {
+            return;
+        }
+
+        var releasesPath = Path.GetFullPath(_libraryStore.ReleasesPath);
+        var releaseDirectory = Path.GetFullPath(_libraryStore.GetReleaseDirectory(release.Id));
+        if (!IsPathInsideDirectory(releaseDirectory, releasesPath) || !Directory.Exists(releaseDirectory))
+        {
+            return;
+        }
+
+        Directory.Delete(releaseDirectory, recursive: true);
+    }
+
+    private ReleaseDeleteStats GetReleaseDeleteStats(LibraryRelease release)
+    {
+        var assetPaths = EnumerateReleaseAssetPaths(release).ToList();
+        var localFileSize = assetPaths
+            .Where(File.Exists)
+            .Select(path => new FileInfo(path).Length)
+            .Sum();
+        return new ReleaseDeleteStats(assetPaths.Count, FormatByteSize(localFileSize));
+    }
+
+    private static IEnumerable<string> EnumerateReleaseAssetPaths(LibraryRelease release)
+    {
+        var paths = release.Tracks
+            .Select(track => track.AssetPath)
+            .Append(release.CoverAssetPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => path!)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var path in paths)
+        {
+            yield return path;
+        }
+    }
+
+    private static bool IsPathInsideDirectory(string path, string directory)
+    {
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var normalizedDirectory = Path.TrimEndingDirectorySeparator(directory) + Path.DirectorySeparatorChar;
+        var normalizedPath = Path.TrimEndingDirectorySeparator(path) + Path.DirectorySeparatorChar;
+        return normalizedPath.StartsWith(normalizedDirectory, comparison);
+    }
+
+    private static string FormatByteSize(long bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        var value = (double)bytes;
+        var unitIndex = 0;
+        while (value >= 1024 && unitIndex < units.Length - 1)
+        {
+            value /= 1024;
+            unitIndex++;
+        }
+
+        return unitIndex == 0
+            ? $"{bytes} {units[unitIndex]}"
+            : $"{value:0.0} {units[unitIndex]}";
+    }
+
+    private bool ReleaseIntersectsPlayQueue(LibraryRelease release)
+    {
+        if (_playQueue.Count == 0)
+        {
+            return false;
+        }
+
+        var trackIds = release.Tracks.Select(track => track.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return _playQueue.Any(track => trackIds.Contains(track.Id));
+    }
+
+    private void StopPlayback()
+    {
+        PlayerElement.MediaPlayer.Pause();
+        PlayerElement.MediaPlayer.Source = null;
+        _playQueue = [];
+        _playQueueIndex = -1;
+        NowPlayingTitleText.Text = "停止中";
+        NowPlayingReleaseText.Text = "リリースまたはトラックを選択";
+    }
+
     private void PlayReleaseButton_Click(object sender, RoutedEventArgs e)
     {
         if (_selectedRelease is { Tracks.Count: > 0 } release)
@@ -1313,6 +1611,10 @@ public sealed partial class MainPage : Page
             }
         }
     }
+
+    private sealed record PendingDeletedRelease(LibraryRelease Release, int Index);
+
+    private sealed record ReleaseDeleteStats(int AssetCount, string LocalFileSizeText);
 
     private static List<CoverOption> CreateCoverOptions(IReadOnlyList<CoverArtCandidate> candidates)
     {

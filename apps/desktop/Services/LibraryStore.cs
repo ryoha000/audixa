@@ -66,4 +66,9 @@ public sealed class LibraryStore
         Directory.CreateDirectory(path);
         return path;
     }
+
+    public string GetReleaseDirectory(string releaseId)
+    {
+        return Path.Combine(ReleasesPath, releaseId);
+    }
 }
