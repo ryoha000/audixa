@@ -291,58 +291,87 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
+                <Grid
+                    Grid.ColumnSpan="2"
+                    ColumnSpacing="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="156" />
+                        <ColumnDefinition Width="188" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
 
-                <StackPanel>
-                    <TextBlock
-                        FontSize="13"
-                        FontWeight="SemiBold"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="最近取り込んだ項目" />
-                    <TextBlock
-                        x:Name="StatusText"
-                        Margin="0,5,0,0"
-                        FontSize="12"
-                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Text="待機中" />
-                </StackPanel>
-
-                <StackPanel
-                    Grid.Column="1"
-                    Width="384"
-                    Spacing="8">
                     <TextBox
                         x:Name="SearchBox"
-                        PlaceholderText="ワーク、リリース、Creator、Tag、説明、Trackを検索"
+                        Header="検索"
+                        PlaceholderText="ワーク、リリース、Creator、Tag、Track"
                         TextChanged="SearchBox_TextChanged" />
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <ComboBox
-                            x:Name="SmartCollectionComboBox"
-                            HorizontalAlignment="Stretch"
-                            SelectionChanged="SmartCollectionComboBox_SelectionChanged">
-                            <ComboBoxItem Content="すべて" Tag="all" />
-                            <ComboBoxItem Content="最近再生" Tag="recent" />
-                            <ComboBoxItem Content="未再生" Tag="unplayed" />
-                            <ComboBoxItem Content="途中まで" Tag="in_progress" />
-                            <ComboBoxItem Content="よく聴く" Tag="frequent" />
-                            <ComboBoxItem Content="お気に入り" Tag="favorites" />
-                        </ComboBox>
+                    <ComboBox
+                        x:Name="SmartCollectionComboBox"
+                        Grid.Column="1"
+                        Header="表示"
+                        HorizontalAlignment="Stretch"
+                        SelectionChanged="SmartCollectionComboBox_SelectionChanged">
+                        <ComboBoxItem Content="すべて" Tag="all" />
+                        <ComboBoxItem Content="最近再生" Tag="recent" />
+                        <ComboBoxItem Content="未再生" Tag="unplayed" />
+                        <ComboBoxItem Content="途中まで" Tag="in_progress" />
+                        <ComboBoxItem Content="よく聴く" Tag="frequent" />
+                        <ComboBoxItem Content="お気に入り" Tag="favorites" />
+                    </ComboBox>
+                    <ComboBox
+                        x:Name="SortComboBox"
+                        Grid.Column="2"
+                        Header="並び替え"
+                        HorizontalAlignment="Stretch"
+                        SelectionChanged="SortComboBox_SelectionChanged">
+                        <ComboBoxItem Content="取り込みが新しい" Tag="imported_desc" />
+                        <ComboBoxItem Content="最近再生した" Tag="last_played_desc" />
+                        <ComboBoxItem Content="ワーク名" Tag="work_title" />
+                        <ComboBoxItem Content="リリース名" Tag="release_title" />
+                        <ComboBoxItem Content="クリエイター" Tag="creator" />
+                        <ComboBoxItem Content="再生時間が長い" Tag="duration_desc" />
+                    </ComboBox>
+                    <StackPanel
+                        Grid.Column="3"
+                        MinWidth="78"
+                        VerticalAlignment="Bottom"
+                        HorizontalAlignment="Right"
+                        Orientation="Horizontal"
+                        Spacing="8">
+                        <Button
+                            x:Name="ClearSearchButton"
+                            Width="32"
+                            Height="32"
+                            Padding="0"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Click="ClearSearchButton_Click"
+                            ToolTipService.ToolTip="検索をクリア">
+                            <FontIcon FontSize="13" Glyph="&#xE711;" />
+                        </Button>
                         <TextBlock
                             x:Name="SearchResultText"
-                            Grid.Column="1"
                             VerticalAlignment="Center"
                             FontSize="12"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                             Text="0 件" />
-                    </Grid>
-                </StackPanel>
+                    </StackPanel>
+                    <TextBlock
+                        x:Name="StatusText"
+                        Grid.Row="1"
+                        Grid.ColumnSpan="4"
+                        Margin="0,8,0,0"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        Text=""
+                        TextTrimming="CharacterEllipsis"
+                        Visibility="Collapsed" />
+                </Grid>
 
                 <Border
                     x:Name="ImportJobPanel"
@@ -487,7 +516,7 @@
             <Border
                 x:Name="SelectedReleasePane"
                 Grid.Row="1"
-                MaxHeight="452"
+                MaxHeight="500"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                 BorderThickness="0,1,0,0">
                 <ScrollViewer
@@ -542,10 +571,10 @@
                                         Text="リリースが選択されていません" />
                                     <ComboBox
                                         x:Name="QueueModeComboBox"
-                                        Header="Queue scope"
+                                        Header="再生範囲"
                                         SelectionChanged="QueueModeComboBox_SelectionChanged">
-                                        <ComboBoxItem Content="Track queue" Tag="track" />
-                                        <ComboBoxItem Content="Work queue" Tag="work" />
+                                        <ComboBoxItem Content="このTrackだけ" Tag="track" />
+                                        <ComboBoxItem Content="このリリースを続けて再生" Tag="work" />
                                     </ComboBox>
                                 </StackPanel>
                                 <Button
@@ -719,7 +748,7 @@
                         Margin="0,3,0,0"
                         FontSize="11"
                         Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Text="Queue: Track" />
+                        Text="再生範囲: このTrackだけ" />
                 </StackPanel>
 
                 <MediaPlayerElement

@@ -79,6 +79,7 @@ public sealed partial class MainPage : Page
         LeftTrackList.ItemsSource = _leftTracks;
         RightTrackList.ItemsSource = _rightTracks;
         SmartCollectionComboBox.SelectedIndex = 0;
+        SortComboBox.SelectedIndex = 0;
         QueueModeComboBox.SelectedIndex = 0;
         _playbackProgressTimer = DispatcherQueue.CreateTimer();
         _playbackProgressTimer.Interval = TimeSpan.FromSeconds(5);
@@ -1441,37 +1442,43 @@ public sealed partial class MainPage : Page
         ApplyLibraryFilters(selectFirstIfNeeded: true);
     }
 
+    private void ClearSearchButton_Click(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Text = "";
+        SearchBox.Focus(FocusState.Programmatic);
+    }
+
     private void SmartCollectionComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         ApplyLibraryFilters(selectFirstIfNeeded: true);
     }
 
+    private void SortComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        ApplyLibraryFilters(selectFirstIfNeeded: false);
+    }
+
     private void QueueModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         _queueScope = GetSelectedComboTag(QueueModeComboBox, "track");
-        QueueScopeText.Text = _queueScope == "work" ? "Queue: Work" : "Queue: Track";
+        QueueScopeText.Text = CreateQueueScopeText();
     }
 
     private void ApplyLibraryFilters(bool selectFirstIfNeeded)
     {
-        if (SearchBox is null || SmartCollectionComboBox is null)
+        if (SearchBox is null || SmartCollectionComboBox is null || SortComboBox is null)
         {
             return;
         }
 
         var query = SearchBox.Text.Trim();
         var smartCollection = GetSelectedComboTag(SmartCollectionComboBox, "all");
+        var sortMode = GetSelectedComboTag(SortComboBox, "imported_desc");
         var filtered = _releases
             .Where(release => MatchesSearch(release, query))
             .Where(release => MatchesSmartCollection(release, smartCollection));
 
-        filtered = smartCollection switch
-        {
-            "recent" => filtered.OrderByDescending(GetLastPlayedAt),
-            "frequent" => filtered.OrderByDescending(GetPlayCount),
-            _ => filtered.OrderByDescending(release => release.ImportedAt)
-                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase)
-        };
+        filtered = ApplyLibrarySort(filtered, sortMode);
 
         var selectedRelease = _selectedRelease;
         _visibleReleases.Clear();
@@ -1481,6 +1488,7 @@ public sealed partial class MainPage : Page
         }
 
         SearchResultText.Text = $"{_visibleReleases.Count} 件";
+        ClearSearchButton.IsEnabled = query.Length > 0;
 
         if (selectedRelease is not null && _visibleReleases.Contains(selectedRelease))
         {
@@ -1497,6 +1505,13 @@ public sealed partial class MainPage : Page
     private static string GetSelectedComboTag(ComboBox comboBox, string fallback)
     {
         return (comboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? fallback;
+    }
+
+    private string CreateQueueScopeText()
+    {
+        return _queueScope == "work"
+            ? "再生範囲: このリリースを続けて再生"
+            : "再生範囲: このTrackだけ";
     }
 
     private static bool MatchesSearch(LibraryRelease release, string query)
@@ -1551,6 +1566,31 @@ public sealed partial class MainPage : Page
             "frequent" => GetPlayCount(release) > 0,
             "favorites" => release.IsFavorite || release.Tracks.Any(track => track.IsFavorite),
             _ => true
+        };
+    }
+
+    private static IEnumerable<LibraryRelease> ApplyLibrarySort(IEnumerable<LibraryRelease> releases, string sortMode)
+    {
+        return sortMode switch
+        {
+            "last_played_desc" => releases
+                .OrderByDescending(release => GetLastPlayedAt(release) ?? DateTimeOffset.MinValue)
+                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase),
+            "work_title" => releases
+                .OrderBy(release => release.WorkTitle, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase),
+            "release_title" => releases
+                .OrderBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(release => release.CreatorName, StringComparer.CurrentCultureIgnoreCase),
+            "creator" => releases
+                .OrderBy(release => release.CreatorName, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase),
+            "duration_desc" => releases
+                .OrderByDescending(release => release.TotalDuration)
+                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase),
+            _ => releases
+                .OrderByDescending(release => release.ImportedAt)
+                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase)
         };
     }
 
@@ -2530,7 +2570,7 @@ public sealed partial class MainPage : Page
         _playQueueIndex = -1;
         NowPlayingTitleText.Text = "停止中";
         NowPlayingReleaseText.Text = "リリースまたはトラックを選択";
-        QueueScopeText.Text = _queueScope == "work" ? "Queue: Work" : "Queue: Track";
+        QueueScopeText.Text = CreateQueueScopeText();
     }
 
     private void PlayReleaseButton_Click(object sender, RoutedEventArgs e)
@@ -2645,8 +2685,8 @@ public sealed partial class MainPage : Page
             ? "ローカルライブラリ"
             : $"{release.ReleaseTitle} · {release.CreatorName}";
         QueueScopeText.Text = _queueScope == "work"
-            ? $"Queue: Work {_playQueueIndex + 1}/{_playQueue.Count}"
-            : $"Queue: Track {_playQueueIndex + 1}/{_playQueue.Count}";
+            ? $"再生範囲: このリリースを続けて再生 {_playQueueIndex + 1}/{_playQueue.Count}"
+            : $"再生範囲: このTrackだけ {_playQueueIndex + 1}/{_playQueue.Count}";
         SetStatus("再生中");
         _ = SaveLibraryStateAsync();
     }
@@ -2830,6 +2870,9 @@ public sealed partial class MainPage : Page
     private void SetStatus(string text)
     {
         StatusText.Text = text;
+        StatusText.Visibility = string.IsNullOrWhiteSpace(text) || text == "待機中"
+            ? Visibility.Collapsed
+            : Visibility.Visible;
     }
 
     private static BitmapImage? CreateBitmapImage(string? path)
@@ -2861,7 +2904,7 @@ public sealed partial class MainPage : Page
     {
         var selected = RecentReleasesView.SelectedItem;
         RecentReleasesView.ItemsSource = null;
-        RecentReleasesView.ItemsSource = _releases;
+        RecentReleasesView.ItemsSource = _visibleReleases;
         RecentReleasesView.SelectedItem = selected;
     }
 
