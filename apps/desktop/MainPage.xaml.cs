@@ -6,6 +6,7 @@ using Audixa.Desktop.Models;
 using Audixa.Desktop.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -33,7 +34,9 @@ public sealed partial class MainPage : Page
     private LibraryTrack? _nowPlayingTrack;
     private List<LibraryTrack> _playQueue = [];
     private int _playQueueIndex = -1;
-    private string _queueScope = "track";
+    private bool _isSeekingPlayback;
+    private bool _isUpdatingPlaybackUi;
+    private int _playbackPersistenceTicks;
     private bool _isImportCdFlowActive;
     private bool _isReleasePaneOpen = true;
     private PendingDeletedRelease? _pendingDeletedRelease;
@@ -80,12 +83,12 @@ public sealed partial class MainPage : Page
         RightTrackList.ItemsSource = _rightTracks;
         SmartCollectionComboBox.SelectedIndex = 0;
         SortComboBox.SelectedIndex = 0;
-        QueueModeComboBox.SelectedIndex = 0;
         _playbackProgressTimer = DispatcherQueue.CreateTimer();
-        _playbackProgressTimer.Interval = TimeSpan.FromSeconds(5);
+        _playbackProgressTimer.Interval = TimeSpan.FromSeconds(1);
         _playbackProgressTimer.Tick += PlaybackProgressTimer_Tick;
         _playbackProgressTimer.Start();
         SetReleasePaneOpen(isOpen: true);
+        UpdatePlaybackUi();
 
         Loaded += MainPage_Loaded;
     }
@@ -634,6 +637,8 @@ public sealed partial class MainPage : Page
             importPlaybackStatusText.Text = statusText;
             NowPlayingTitleText.Text = "停止中";
             NowPlayingReleaseText.Text = "リリースまたはトラックを選択";
+            NowPlayingCoverImage.Source = null;
+            UpdatePlaybackUi();
             SetStatus("待機中");
         }
 
@@ -682,6 +687,8 @@ public sealed partial class MainPage : Page
                 PlayerElement.MediaPlayer.Play();
                 NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
                 NowPlayingReleaseText.Text = "CDプレビュー";
+                NowPlayingCoverImage.Source = null;
+                UpdatePlaybackUi();
                 importPlaybackStatusText.Text = $"再生中: {track.TrackNumber:00}. {track.Title}";
                 SetStatus("CDトラックをプレビュー再生中");
             }
@@ -1458,12 +1465,6 @@ public sealed partial class MainPage : Page
         ApplyLibraryFilters(selectFirstIfNeeded: false);
     }
 
-    private void QueueModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        _queueScope = GetSelectedComboTag(QueueModeComboBox, "track");
-        QueueScopeText.Text = CreateQueueScopeText();
-    }
-
     private void ApplyLibraryFilters(bool selectFirstIfNeeded)
     {
         if (SearchBox is null || SmartCollectionComboBox is null || SortComboBox is null)
@@ -1505,13 +1506,6 @@ public sealed partial class MainPage : Page
     private static string GetSelectedComboTag(ComboBox comboBox, string fallback)
     {
         return (comboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? fallback;
-    }
-
-    private string CreateQueueScopeText()
-    {
-        return _queueScope == "work"
-            ? "再生範囲: このリリースを続けて再生"
-            : "再生範囲: このTrackだけ";
     }
 
     private static bool MatchesSearch(LibraryRelease release, string query)
@@ -1799,6 +1793,8 @@ public sealed partial class MainPage : Page
             AddReleaseBookmarkButton.IsEnabled = false;
             ShowReleaseNotesButton.IsEnabled = false;
             EditReleaseMetadataButton.IsEnabled = false;
+            ReleaseShuffleButton.IsEnabled = false;
+            ShufflePlaybackButton.IsEnabled = false;
             SelectedCoverImage.Source = null;
             return;
         }
@@ -1812,6 +1808,8 @@ public sealed partial class MainPage : Page
         AddReleaseBookmarkButton.IsEnabled = release.Tracks.Count > 0;
         ShowReleaseNotesButton.IsEnabled = true;
         EditReleaseMetadataButton.IsEnabled = true;
+        ReleaseShuffleButton.IsEnabled = release.Tracks.Count > 0;
+        ShufflePlaybackButton.IsEnabled = release.Tracks.Count > 0;
         SelectedCoverImage.Source = CreateBitmapImage(release.CoverAssetPath);
 
         var splitIndex = (int)Math.Ceiling(release.Tracks.Count / 2.0);
@@ -2568,9 +2566,11 @@ public sealed partial class MainPage : Page
         _nowPlayingTrack = null;
         _playQueue = [];
         _playQueueIndex = -1;
+        _playbackPersistenceTicks = 0;
         NowPlayingTitleText.Text = "停止中";
         NowPlayingReleaseText.Text = "リリースまたはトラックを選択";
-        QueueScopeText.Text = CreateQueueScopeText();
+        NowPlayingCoverImage.Source = null;
+        UpdatePlaybackUi();
     }
 
     private void PlayReleaseButton_Click(object sender, RoutedEventArgs e)
@@ -2610,17 +2610,6 @@ public sealed partial class MainPage : Page
 
     private void PlayTrack(LibraryTrack track)
     {
-        if (_queueScope == "work" && FindReleaseForTrack(track) is { } workRelease)
-        {
-            var workTracks = workRelease.Tracks.ToList();
-            var index = workTracks.FindIndex(candidate => candidate.Id == track.Id);
-            if (index >= 0)
-            {
-                PlayQueue(workTracks, index);
-                return;
-            }
-        }
-
         PlayQueue([track], 0);
     }
 
@@ -2634,6 +2623,7 @@ public sealed partial class MainPage : Page
         SaveCurrentPlaybackPosition();
         _playQueue = tracks;
         _playQueueIndex = startIndex;
+        _playbackPersistenceTicks = 0;
         PlayCurrentQueueItem();
     }
 
@@ -2645,6 +2635,7 @@ public sealed partial class MainPage : Page
             if (_playQueueIndex + 1 >= _playQueue.Count)
             {
                 SetStatus("待機中");
+                UpdatePlaybackUi();
                 _ = SaveLibraryStateAsync();
                 return;
             }
@@ -2684,21 +2675,203 @@ public sealed partial class MainPage : Page
         NowPlayingReleaseText.Text = release is null
             ? "ローカルライブラリ"
             : $"{release.ReleaseTitle} · {release.CreatorName}";
-        QueueScopeText.Text = _queueScope == "work"
-            ? $"再生範囲: このリリースを続けて再生 {_playQueueIndex + 1}/{_playQueue.Count}"
-            : $"再生範囲: このTrackだけ {_playQueueIndex + 1}/{_playQueue.Count}";
+        NowPlayingCoverImage.Source = CreateBitmapImage(release?.CoverAssetPath);
+        UpdatePlaybackUi();
         SetStatus("再生中");
         _ = SaveLibraryStateAsync();
     }
 
+    private void PlayPauseButton_Click(object sender, RoutedEventArgs e)
+    {
+        var player = PlayerElement.MediaPlayer;
+        if (player.Source is null)
+        {
+            if (_selectedRelease is { Tracks.Count: > 0 } release)
+            {
+                PlayQueue(release.Tracks.ToList(), 0);
+            }
+
+            return;
+        }
+
+        if (player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing)
+        {
+            SaveCurrentPlaybackPosition();
+            player.Pause();
+            SetStatus("待機中");
+        }
+        else
+        {
+            player.Play();
+            SetStatus("再生中");
+        }
+
+        UpdatePlaybackUi();
+    }
+
+    private void PreviousTrackButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_playQueue.Count == 0 || _playQueueIndex < 0)
+        {
+            return;
+        }
+
+        SaveCurrentPlaybackPosition();
+        if (CurrentPlaybackPositionSeconds() > 3 || _playQueueIndex == 0)
+        {
+            PlayerElement.MediaPlayer.PlaybackSession.Position = TimeSpan.Zero;
+            UpdatePlaybackUi();
+            return;
+        }
+
+        _playQueueIndex--;
+        PlayCurrentQueueItem();
+    }
+
+    private void NextTrackButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_playQueueIndex < 0 || _playQueueIndex + 1 >= _playQueue.Count)
+        {
+            return;
+        }
+
+        SaveCurrentPlaybackPosition();
+        _playQueueIndex++;
+        PlayCurrentQueueItem();
+    }
+
+    private void StopPlaybackButton_Click(object sender, RoutedEventArgs e)
+    {
+        StopPlayback();
+    }
+
+    private void StopPlaybackMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        StopPlayback();
+    }
+
+    private void MuteButton_Click(object sender, RoutedEventArgs e)
+    {
+        PlayerElement.MediaPlayer.IsMuted = !PlayerElement.MediaPlayer.IsMuted;
+        UpdatePlaybackUi();
+    }
+
+    private void OpenNowPlayingReleaseButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_nowPlayingRelease is null)
+        {
+            return;
+        }
+
+        SelectRelease(_nowPlayingRelease);
+        SetReleasePaneOpen(isOpen: true);
+    }
+
+    private void PlaybackPositionSlider_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        _isSeekingPlayback = true;
+    }
+
+    private void PlaybackPositionSlider_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        SeekToPlaybackSliderValue();
+        _isSeekingPlayback = false;
+    }
+
+    private void PlaybackPositionSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_isUpdatingPlaybackUi)
+        {
+            return;
+        }
+
+        if (!_isSeekingPlayback && PlaybackPositionSlider.FocusState == FocusState.Unfocused)
+        {
+            return;
+        }
+
+        SeekToPlaybackSliderValue();
+    }
+
+    private void SeekToPlaybackSliderValue()
+    {
+        if (PlayerElement.MediaPlayer.Source is null || CurrentPlaybackDurationSeconds() <= 0)
+        {
+            return;
+        }
+
+        var position = Math.Clamp(PlaybackPositionSlider.Value, 0, PlaybackPositionSlider.Maximum);
+        PlayerElement.MediaPlayer.PlaybackSession.Position = TimeSpan.FromSeconds(position);
+        if (_nowPlayingTrack is not null)
+        {
+            _nowPlayingTrack.PlaybackPositionSeconds = (int)Math.Round(position);
+        }
+
+        UpdatePlaybackUi();
+    }
+
+    private void UpdatePlaybackUi()
+    {
+        var player = PlayerElement.MediaPlayer;
+        var hasSource = player.Source is not null;
+        var positionSeconds = hasSource ? CurrentPlaybackPositionSeconds() : 0;
+        var durationSeconds = hasSource ? CurrentPlaybackDurationSeconds() : 0;
+
+        CurrentPlaybackTimeText.Text = FormatDurationText(positionSeconds);
+        TotalPlaybackTimeText.Text = FormatDurationText(durationSeconds);
+
+        _isUpdatingPlaybackUi = true;
+        try
+        {
+            PlaybackPositionSlider.IsEnabled = hasSource && durationSeconds > 0;
+            PlaybackPositionSlider.Maximum = Math.Max(1, durationSeconds);
+            PlaybackPositionSlider.Value = Math.Clamp(positionSeconds, 0, PlaybackPositionSlider.Maximum);
+        }
+        finally
+        {
+            _isUpdatingPlaybackUi = false;
+        }
+
+        var isPlaying = player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
+        PlayPauseGlyph.Glyph = isPlaying ? "\uE769" : "\uE768";
+        PlayPauseGlyph.Margin = isPlaying ? new Thickness(0) : new Thickness(3, 0, 0, 0);
+        PlayPauseButton.IsEnabled = hasSource || _selectedRelease is { Tracks.Count: > 0 };
+        StopPlaybackButton.IsEnabled = hasSource || _playQueue.Count > 0;
+        PreviousTrackButton.IsEnabled = _playQueueIndex > 0 || (_playQueueIndex == 0 && positionSeconds > 0);
+        NextTrackButton.IsEnabled = _playQueueIndex >= 0 && _playQueueIndex + 1 < _playQueue.Count;
+        OpenNowPlayingReleaseButton.IsEnabled = _nowPlayingRelease is not null;
+        MuteGlyph.Glyph = player.IsMuted ? "\uE74F" : "\uE767";
+    }
+
+    private int CurrentPlaybackDurationSeconds()
+    {
+        if (_nowPlayingTrack is { DurationSeconds: > 0 } track)
+        {
+            return track.DurationSeconds;
+        }
+
+        var naturalDuration = PlayerElement.MediaPlayer.PlaybackSession.NaturalDuration;
+        return naturalDuration > TimeSpan.Zero
+            ? Math.Max(0, (int)Math.Round(naturalDuration.TotalSeconds))
+            : 0;
+    }
+
     private void PlaybackProgressTimer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
     {
+        UpdatePlaybackUi();
         if (_nowPlayingTrack is null ||
             PlayerElement.MediaPlayer.PlaybackSession.PlaybackState != MediaPlaybackState.Playing)
         {
             return;
         }
 
+        _playbackPersistenceTicks++;
+        if (_playbackPersistenceTicks < 5)
+        {
+            return;
+        }
+
+        _playbackPersistenceTicks = 0;
         SaveCurrentPlaybackPosition();
         _ = SaveLibraryStateAsync();
     }

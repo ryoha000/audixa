@@ -177,7 +177,7 @@ if ($captureWidth -le 0 -or $captureHeight -le 0) {
 if ($Action -ne "None") {
     switch ($Action) {
         "PlayFirstRelease" {
-            Invoke-LeftClick -ScreenX ($rect.Left + 425) -ScreenY ($rect.Top + 470)
+            Invoke-LeftClick -ScreenX ($rect.Left + 425) -ScreenY ($rect.Top + 540)
             Start-Sleep -Milliseconds 500
         }
         "OpenSettings" {

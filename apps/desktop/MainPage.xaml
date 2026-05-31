@@ -28,6 +28,26 @@
             <Setter Property="VerticalContentAlignment" Value="Stretch" />
         </Style>
 
+        <Style x:Key="PlayerIconButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="36" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="18" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+
+        <Style x:Key="PrimaryPlayerButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="52" />
+            <Setter Property="Height" Value="52" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="26" />
+            <Setter Property="Background" Value="{ThemeResource AccentFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource AccentFillColorSecondaryBrush}" />
+            <Setter Property="BorderThickness" Value="2" />
+            <Setter Property="Foreground" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+        </Style>
+
         <DataTemplate x:Key="ReleaseTileTemplate">
             <Grid Width="156">
                 <Grid.ContextFlyout>
@@ -193,7 +213,7 @@
     <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
-            <RowDefinition Height="86" />
+            <RowDefinition Height="118" />
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="220" />
@@ -564,20 +584,13 @@
                             </Border>
 
                             <Grid Margin="0,12,0,0">
-                                <StackPanel Spacing="8">
-                                    <TextBlock
-                                        x:Name="SelectedReleaseStatsText"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        Text="リリースが選択されていません" />
-                                    <ComboBox
-                                        x:Name="QueueModeComboBox"
-                                        Header="再生範囲"
-                                        SelectionChanged="QueueModeComboBox_SelectionChanged">
-                                        <ComboBoxItem Content="このTrackだけ" Tag="track" />
-                                        <ComboBoxItem Content="このリリースを続けて再生" Tag="work" />
-                                    </ComboBox>
-                                </StackPanel>
+                                <TextBlock
+                                    x:Name="SelectedReleaseStatsText"
+                                    Margin="0,0,46,0"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="リリースが選択されていません" />
                                 <Button
+                                    x:Name="ReleaseShuffleButton"
                                     HorizontalAlignment="Right"
                                     Background="Transparent"
                                     BorderThickness="0"
@@ -723,38 +736,193 @@
             Background="{ThemeResource LayerFillColorDefaultBrush}"
             BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
             BorderThickness="0,1,0,0">
-            <Grid Padding="24,10,24,10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="440" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
+            <Grid Padding="24,6,24,12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
 
-                <StackPanel VerticalAlignment="Center">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="58" />
+                    </Grid.ColumnDefinitions>
+
                     <TextBlock
-                        x:Name="NowPlayingTitleText"
-                        FontWeight="SemiBold"
-                        Text="停止中"
-                        TextTrimming="CharacterEllipsis" />
-                    <TextBlock
-                        x:Name="NowPlayingReleaseText"
-                        Margin="0,3,0,0"
-                        FontSize="12"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="リリースまたはトラックを選択"
-                        TextTrimming="CharacterEllipsis" />
-                    <TextBlock
-                        x:Name="QueueScopeText"
-                        Margin="0,3,0,0"
+                        x:Name="CurrentPlaybackTimeText"
+                        VerticalAlignment="Center"
                         FontSize="11"
-                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Text="再生範囲: このTrackだけ" />
-                </StackPanel>
+                        Text="0:00" />
+                    <Slider
+                        x:Name="PlaybackPositionSlider"
+                        Grid.Column="1"
+                        Margin="10,0"
+                        IsEnabled="False"
+                        Maximum="1"
+                        Minimum="0"
+                        PointerPressed="PlaybackPositionSlider_PointerPressed"
+                        PointerReleased="PlaybackPositionSlider_PointerReleased"
+                        ValueChanged="PlaybackPositionSlider_ValueChanged" />
+                    <TextBlock
+                        x:Name="TotalPlaybackTimeText"
+                        Grid.Column="2"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        FontSize="11"
+                        Text="0:00" />
+                </Grid>
+
+                <Grid Grid.Row="1" Margin="0,6,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="320" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Grid
+                        MinWidth="220"
+                        MaxWidth="460"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="56" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border
+                            Width="52"
+                            Height="52"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="4">
+                            <Grid>
+                                <FontIcon
+                                    FontSize="24"
+                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                    Glyph="&#xE8D6;" />
+                                <Image
+                                    x:Name="NowPlayingCoverImage"
+                                    Stretch="UniformToFill" />
+                            </Grid>
+                        </Border>
+
+                        <StackPanel
+                            Grid.Column="1"
+                            Margin="12,0,0,0"
+                            VerticalAlignment="Center">
+                            <TextBlock
+                                x:Name="NowPlayingTitleText"
+                                FontWeight="SemiBold"
+                                Text="停止中"
+                                TextTrimming="CharacterEllipsis" />
+                            <TextBlock
+                                x:Name="NowPlayingReleaseText"
+                                Margin="0,3,0,0"
+                                FontSize="12"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="リリースまたはトラックを選択"
+                                TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </Grid>
+
+                    <StackPanel
+                        Grid.Column="1"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Orientation="Horizontal"
+                        Spacing="8">
+                        <Button
+                            x:Name="ShufflePlaybackButton"
+                            Style="{StaticResource PlayerIconButtonStyle}"
+                            Click="ShuffleButton_Click"
+                            ToolTipService.ToolTip="選択中のリリースをシャッフル再生">
+                            <FontIcon FontSize="16" Glyph="&#xE8B1;" />
+                        </Button>
+                        <Button
+                            x:Name="PreviousTrackButton"
+                            Style="{StaticResource PlayerIconButtonStyle}"
+                            Click="PreviousTrackButton_Click"
+                            ToolTipService.ToolTip="前のトラック">
+                            <FontIcon FontSize="16" Glyph="&#xE892;" />
+                        </Button>
+                        <Button
+                            x:Name="PlayPauseButton"
+                            Style="{StaticResource PrimaryPlayerButtonStyle}"
+                            Click="PlayPauseButton_Click"
+                            ToolTipService.ToolTip="再生 / 一時停止">
+                            <FontIcon
+                                x:Name="PlayPauseGlyph"
+                                Margin="3,0,0,0"
+                                FontSize="22"
+                                Glyph="&#xE768;" />
+                        </Button>
+                        <Button
+                            x:Name="NextTrackButton"
+                            Style="{StaticResource PlayerIconButtonStyle}"
+                            Click="NextTrackButton_Click"
+                            ToolTipService.ToolTip="次のトラック">
+                            <FontIcon FontSize="16" Glyph="&#xE893;" />
+                        </Button>
+                        <Button
+                            x:Name="StopPlaybackButton"
+                            Style="{StaticResource PlayerIconButtonStyle}"
+                            Click="StopPlaybackButton_Click"
+                            ToolTipService.ToolTip="停止">
+                            <FontIcon FontSize="15" Glyph="&#xE71A;" />
+                        </Button>
+                    </StackPanel>
+
+                    <StackPanel
+                        Grid.Column="2"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        Orientation="Horizontal"
+                        Spacing="8">
+                        <Button
+                            x:Name="MuteButton"
+                            Style="{StaticResource PlayerIconButtonStyle}"
+                            Click="MuteButton_Click"
+                            ToolTipService.ToolTip="ミュート">
+                            <FontIcon
+                                x:Name="MuteGlyph"
+                                FontSize="15"
+                                Glyph="&#xE767;" />
+                        </Button>
+                        <Button
+                            x:Name="OpenNowPlayingReleaseButton"
+                            Style="{StaticResource PlayerIconButtonStyle}"
+                            Click="OpenNowPlayingReleaseButton_Click"
+                            ToolTipService.ToolTip="再生中のリリースを表示">
+                            <FontIcon FontSize="14" Glyph="&#xE8A7;" />
+                        </Button>
+                        <Button
+                            Style="{StaticResource PlayerIconButtonStyle}"
+                            ToolTipService.ToolTip="その他">
+                            <FontIcon FontSize="15" Glyph="&#xE712;" />
+                            <Button.Flyout>
+                                <MenuFlyout>
+                                    <MenuFlyoutItem
+                                        Click="StopPlaybackMenuItem_Click"
+                                        Text="再生を停止">
+                                        <MenuFlyoutItem.Icon>
+                                            <FontIcon Glyph="&#xE71A;" />
+                                        </MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                    </StackPanel>
+                </Grid>
 
                 <MediaPlayerElement
                     x:Name="PlayerElement"
-                    Grid.Column="1"
-                    AreTransportControlsEnabled="True" />
+                    Width="0"
+                    Height="0"
+                    AreTransportControlsEnabled="False"
+                    IsHitTestVisible="False"
+                    Opacity="0" />
             </Grid>
         </Border>
 
