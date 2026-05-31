@@ -27,6 +27,7 @@ public sealed partial class MainPage : Page
     private LibraryRelease? _selectedRelease;
     private List<LibraryTrack> _playQueue = [];
     private int _playQueueIndex = -1;
+    private bool _isImportCdFlowActive;
     private PendingDeletedRelease? _pendingDeletedRelease;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _deleteUndoTimer;
 
@@ -84,7 +85,31 @@ public sealed partial class MainPage : Page
 
     private async void RipButton_Click(object sender, RoutedEventArgs e)
     {
-        await ImportCdAsync();
+        if (_isImportCdFlowActive)
+        {
+            SetStatus("CD取り込みの準備中です");
+            return;
+        }
+
+        _isImportCdFlowActive = true;
+        if (sender is Control control)
+        {
+            control.IsEnabled = false;
+        }
+
+        try
+        {
+            await ImportCdAsync();
+        }
+        finally
+        {
+            if (sender is Control clickedControl)
+            {
+                clickedControl.IsEnabled = true;
+            }
+
+            _isImportCdFlowActive = false;
+        }
     }
 
     private async Task ImportCdAsync()
@@ -113,15 +138,19 @@ public sealed partial class MainPage : Page
 
         var selectedDrive = drives[0];
         var defaultTitle = $"CDリリース {DateTimeOffset.Now:yyyyMMdd HHmm}";
-        var metadataCandidates = await LookupDiscMetadataCandidatesAsync(selectedDrive);
+        IReadOnlyList<DiscMetadataCandidate> metadataCandidates = [];
         var metadataOptions = new ObservableCollection<MetadataOption>(CreateMetadataOptions(metadataCandidates));
         var selectedMetadataOption = SelectDefaultMetadataOption(metadataOptions);
         var discMetadata = selectedMetadataOption.Metadata;
-        var defaultWorkTitle = discMetadata?.WorkTitle ?? defaultTitle;
-        var defaultReleaseTitle = discMetadata?.ReleaseTitle ?? defaultTitle;
-        var defaultCreatorName = discMetadata?.CreatorName ?? "不明なクリエイター";
+        var defaultWorkTitle = defaultTitle;
+        var defaultReleaseTitle = defaultTitle;
+        var defaultCreatorName = "不明なクリエイター";
         CoverArtImage? selectedCoverArt = null;
         var coverSelectionVersion = 0;
+        var dialogIsOpen = false;
+        var suppressFieldEditTracking = false;
+        var userEditedFields = false;
+        var suppressMetadataSelectionChanged = false;
         var trackPreviews = new ObservableCollection<ImportTrackPreview>(CreateImportTrackPreviews(selectedDrive, discMetadata));
 
         var driveBox = new ComboBox
@@ -149,8 +178,7 @@ public sealed partial class MainPage : Page
             Text = defaultCreatorName,
             PlaceholderText = "クリエイター、サークル、ナレーター、レーベル、出版社"
         };
-        var initialCoverCandidates = await LookupCoverArtCandidatesAsync(discMetadata);
-        var coverOptions = CreateCoverOptions(initialCoverCandidates);
+        var coverOptions = CreateCoverOptions([]);
         var metadataSearchBox = new TextBox
         {
             PlaceholderText = "作品名、曲名、品番で検索"
@@ -169,6 +197,7 @@ public sealed partial class MainPage : Page
         var metadataSearchStatusText = new TextBlock
         {
             FontSize = 12,
+            Text = "Disc IDの候補を読み込み中",
             TextWrapping = TextWrapping.Wrap
         };
         var metadataList = new ListView
@@ -234,12 +263,27 @@ public sealed partial class MainPage : Page
             }
         }
 
-        async Task ApplyMetadataOptionAsync(MetadataOption option)
+        async Task ApplyMetadataOptionAsync(MetadataOption option, bool updateFields = true)
         {
             discMetadata = option.Metadata;
-            workTitleBox.Text = option.Metadata?.WorkTitle ?? defaultTitle;
-            releaseTitleBox.Text = option.Metadata?.ReleaseTitle ?? defaultTitle;
-            creatorBox.Text = option.Metadata?.CreatorName ?? "不明なクリエイター";
+            defaultWorkTitle = option.Metadata?.WorkTitle ?? defaultTitle;
+            defaultReleaseTitle = option.Metadata?.ReleaseTitle ?? defaultTitle;
+            defaultCreatorName = option.Metadata?.CreatorName ?? "不明なクリエイター";
+            if (updateFields)
+            {
+                try
+                {
+                    suppressFieldEditTracking = true;
+                    workTitleBox.Text = defaultWorkTitle;
+                    releaseTitleBox.Text = defaultReleaseTitle;
+                    creatorBox.Text = defaultCreatorName;
+                }
+                finally
+                {
+                    suppressFieldEditTracking = false;
+                }
+            }
+
             UpdateTrackPreviews(selectedDrive, option.Metadata);
 
             selectedCoverArt = null;
@@ -248,12 +292,12 @@ public sealed partial class MainPage : Page
             coverPreviewStatusText.Text = "カバー候補を取得中";
             await RefreshCoverOptionsAsync(option.Metadata, coverBox, cover =>
             {
-                if (selectionVersion == coverSelectionVersion)
+                if (dialogIsOpen && selectionVersion == coverSelectionVersion)
                 {
                     selectedCoverArt = cover;
                     UpdateCoverPreview(cover);
                 }
-            });
+            }, () => dialogIsOpen);
         }
 
         async Task PlayImportTrackPreviewAsync(ImportTrackPreview track)
@@ -296,6 +340,28 @@ public sealed partial class MainPage : Page
             }
         }
 
+        workTitleBox.TextChanged += (_, _) =>
+        {
+            if (!suppressFieldEditTracking)
+            {
+                userEditedFields = true;
+            }
+        };
+        releaseTitleBox.TextChanged += (_, _) =>
+        {
+            if (!suppressFieldEditTracking)
+            {
+                userEditedFields = true;
+            }
+        };
+        creatorBox.TextChanged += (_, _) =>
+        {
+            if (!suppressFieldEditTracking)
+            {
+                userEditedFields = true;
+            }
+        };
+
         trackPreviewList.SelectionChanged += async (_, _) =>
         {
             if (trackPreviewList.SelectedItem is ImportTrackPreview track)
@@ -306,6 +372,11 @@ public sealed partial class MainPage : Page
 
         metadataList.SelectionChanged += async (_, _) =>
         {
+            if (suppressMetadataSelectionChanged)
+            {
+                return;
+            }
+
             if (metadataList.SelectedItem is not MetadataOption option)
             {
                 return;
@@ -332,10 +403,16 @@ public sealed partial class MainPage : Page
 
             selectedDrive = drive;
             defaultTitle = $"CDリリース {DateTimeOffset.Now:yyyyMMdd HHmm}";
+            userEditedFields = false;
             metadataList.IsEnabled = false;
             metadataSearchButton.IsEnabled = false;
             metadataSearchStatusText.Text = "選択したドライブのメタデータ候補を取得中";
             metadataCandidates = await LookupDiscMetadataCandidatesAsync(selectedDrive);
+            if (!dialogIsOpen)
+            {
+                return;
+            }
+
             metadataOptions.Clear();
             foreach (var option in CreateMetadataOptions(metadataCandidates))
             {
@@ -343,15 +420,84 @@ public sealed partial class MainPage : Page
             }
 
             var optionToApply = SelectDefaultMetadataOption(metadataOptions);
-            metadataList.SelectedItem = optionToApply;
+            try
+            {
+                suppressMetadataSelectionChanged = true;
+                metadataList.SelectedItem = optionToApply;
+            }
+            finally
+            {
+                suppressMetadataSelectionChanged = false;
+            }
+
             metadataList.ScrollIntoView(optionToApply);
             await ApplyMetadataOptionAsync(optionToApply);
+            if (!dialogIsOpen)
+            {
+                return;
+            }
+
             metadataSearchButton.IsEnabled = true;
             metadataList.IsEnabled = true;
             metadataSearchStatusText.Text = metadataCandidates.Count == 0
                 ? "このDisc IDの候補は見つかりませんでした。検索で追加できます。"
                 : $"{metadataCandidates.Count} 件の候補を読み込みました。";
         };
+
+        async Task LoadInitialMetadataAsync()
+        {
+            metadataList.IsEnabled = false;
+            metadataSearchButton.IsEnabled = false;
+            metadataSearchProgress.Visibility = Visibility.Visible;
+            metadataSearchStatusText.Text = "Disc IDの候補を読み込み中";
+
+            try
+            {
+                metadataCandidates = await LookupDiscMetadataCandidatesAsync(selectedDrive);
+                if (!dialogIsOpen)
+                {
+                    return;
+                }
+
+                metadataOptions.Clear();
+                foreach (var option in CreateMetadataOptions(metadataCandidates))
+                {
+                    metadataOptions.Add(option);
+                }
+
+                var optionToApply = SelectDefaultMetadataOption(metadataOptions);
+                try
+                {
+                    suppressMetadataSelectionChanged = true;
+                    metadataList.SelectedItem = optionToApply;
+                }
+                finally
+                {
+                    suppressMetadataSelectionChanged = false;
+                }
+
+                metadataList.ScrollIntoView(optionToApply);
+                await ApplyMetadataOptionAsync(optionToApply, updateFields: !userEditedFields);
+                if (!dialogIsOpen)
+                {
+                    return;
+                }
+
+                metadataSearchStatusText.Text = metadataCandidates.Count == 0
+                    ? "このDisc IDの候補は見つかりませんでした。検索で追加できます。"
+                    : $"{metadataCandidates.Count} 件の候補を読み込みました。";
+            }
+            finally
+            {
+                suppressMetadataSelectionChanged = false;
+                if (dialogIsOpen)
+                {
+                    metadataSearchProgress.Visibility = Visibility.Collapsed;
+                    metadataSearchButton.IsEnabled = true;
+                    metadataList.IsEnabled = true;
+                }
+            }
+        }
 
         var searchInProgress = false;
         async Task SearchMetadataAsync()
@@ -548,6 +694,28 @@ public sealed partial class MainPage : Page
         dialog.Resources["ContentDialogMinWidth"] = dialogWidth;
         dialog.Resources["ContentDialogMaxWidth"] = dialogWidth;
         dialog.Resources["ContentDialogMaxHeight"] = dialogHeight;
+        dialog.Opened += async (_, _) =>
+        {
+            dialogIsOpen = true;
+            try
+            {
+                await LoadInitialMetadataAsync();
+            }
+            catch (Exception ex)
+            {
+                if (dialogIsOpen)
+                {
+                    metadataSearchStatusText.Text = $"候補の読み込みに失敗しました: {ex.Message}";
+                    metadataSearchProgress.Visibility = Visibility.Collapsed;
+                    metadataSearchButton.IsEnabled = true;
+                    metadataList.IsEnabled = true;
+                }
+            }
+        };
+        dialog.Closed += (_, _) =>
+        {
+            dialogIsOpen = false;
+        };
 
         ContentDialogResult result;
         try
@@ -711,10 +879,16 @@ public sealed partial class MainPage : Page
     private async Task RefreshCoverOptionsAsync(
         DiscMetadata? metadata,
         ComboBox coverBox,
-        Action<CoverArtImage?> onSelected)
+        Action<CoverArtImage?> onSelected,
+        Func<bool>? shouldUpdate = null)
     {
         coverBox.IsEnabled = false;
         var candidates = await LookupCoverArtCandidatesAsync(metadata);
+        if (shouldUpdate?.Invoke() == false)
+        {
+            return;
+        }
+
         var options = CreateCoverOptions(candidates);
         coverBox.ItemsSource = options;
         coverBox.SelectedItem = SelectDefaultCoverOption(options);

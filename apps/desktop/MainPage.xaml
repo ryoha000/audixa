@@ -221,16 +221,6 @@
                         Text="待機中" />
                 </StackPanel>
 
-                <Button
-                    Grid.Column="1"
-                    Padding="14,8"
-                    Click="RipButton_Click">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon FontSize="14" Glyph="&#xE8CC;" />
-                        <TextBlock Text="CDを取り込む" />
-                    </StackPanel>
-                </Button>
-
                 <Border
                     x:Name="ImportJobPanel"
                     Grid.Row="1"
@@ -425,21 +415,6 @@
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                     Text="音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じリリースとして扱います。" />
                             </StackPanel>
-
-                            <Button
-                                Grid.Column="1"
-                                Width="40"
-                                Height="40"
-                                Padding="0"
-                                Background="{ThemeResource AccentFillColorDefaultBrush}"
-                                Click="RipButton_Click"
-                                CornerRadius="20"
-                                ToolTipService.ToolTip="CDを取り込む">
-                                <FontIcon
-                                    FontSize="16"
-                                    Foreground="White"
-                                    Glyph="&#xE710;" />
-                            </Button>
                         </Grid>
 
                         <Grid Grid.Row="1" Margin="0,20,0,0">
