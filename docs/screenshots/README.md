@@ -70,4 +70,14 @@ powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
   -Images 001-home.png
 ```
 
+Current Android search/playback flow:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
+  -InputDirectory docs\screenshots\android\screens `
+  -OutputPath docs\screenshots\android\flows\search-playback-flow.png `
+  -Images 001-home.png,002-search-filter.png,003-queue-bookmark.png `
+  -Direction Vertical
+```
+
 Use stable names such as `001-home.png`, `002-import.png`, and overwrite them when the UI changes.
