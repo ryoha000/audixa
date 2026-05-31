@@ -195,7 +195,7 @@ public sealed class ContractCatalogExporter
             title = release.WorkTitle,
             originalTitle = (string?)null,
             kind = NormalizeWorkKind(release.WorkKind),
-            description = (string?)null,
+            description = string.IsNullOrWhiteSpace(release.Description) ? null : release.Description,
             creators = release.Creators.Select(creator => new
             {
                 id = EnsurePrefix(creator.Id, "creator_"),

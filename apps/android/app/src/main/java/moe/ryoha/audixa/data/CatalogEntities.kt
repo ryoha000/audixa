@@ -151,3 +151,114 @@ data class AssetEntity(
     val cachedAt: Long?,
     val lastAccessedAt: Long?
 )
+
+@Entity(
+    tableName = "work_search_index",
+    foreignKeys = [
+        ForeignKey(
+            entity = WorkEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["workId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("workId")]
+)
+data class WorkSearchIndexEntity(
+    @PrimaryKey val workId: String,
+    val searchText: String
+)
+
+@Entity(
+    tableName = "playback_states",
+    foreignKeys = [
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["trackId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = WorkEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["workId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("workId")]
+)
+data class PlaybackStateEntity(
+    @PrimaryKey val trackId: String,
+    val workId: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val playCount: Int,
+    val lastPlayedAt: Long?,
+    val completedAt: Long?,
+    val favorite: Boolean,
+    val skippedCount: Int,
+    val lastSkippedAt: Long?
+)
+
+@Entity(
+    tableName = "playback_history",
+    foreignKeys = [
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["trackId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = WorkEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["workId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("trackId"), Index("workId"), Index("playedAt")]
+)
+data class PlaybackHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val trackId: String,
+    val workId: String,
+    val playedAt: Long,
+    val positionMs: Long,
+    val durationMs: Long,
+    val event: String
+)
+
+@Entity(
+    tableName = "bookmarks",
+    foreignKeys = [
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["trackId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = WorkEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["workId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("trackId"), Index("workId"), Index("createdAt")]
+)
+data class BookmarkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val trackId: String,
+    val workId: String,
+    val positionMs: Long,
+    val memo: String,
+    val createdAt: Long
+)
+
+@Entity(tableName = "smart_collections")
+data class SmartCollectionEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val filter: String,
+    val createdAt: Long
+)

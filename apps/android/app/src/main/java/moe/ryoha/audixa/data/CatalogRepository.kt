@@ -2,6 +2,7 @@ package moe.ryoha.audixa.data
 
 import android.content.Context
 import androidx.core.content.edit
+import androidx.room.withTransaction
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -46,7 +47,161 @@ class CatalogRepository(
 
     suspend fun getWorks(): List<WorkEntity> = dao.getWorks()
 
+    suspend fun getWorkSearchRows(): List<WorkSearchRow> {
+        ensureDefaultSmartCollections()
+        return dao.getWorkSearchRows()
+    }
+
     suspend fun getTracks(workId: String): List<TrackEntity> = dao.getTracks(workId)
+
+    suspend fun getPlaybackState(trackId: String): PlaybackStateEntity? = dao.getPlaybackState(trackId)
+
+    suspend fun getPlaybackStates(workId: String): List<PlaybackStateEntity> = dao.getPlaybackStates(workId)
+
+    suspend fun getBookmarks(workId: String? = null): List<BookmarkRow> =
+        if (workId == null) dao.getBookmarks() else dao.getBookmarks(workId)
+
+    suspend fun getSmartCollections(): List<SmartCollectionEntity> {
+        ensureDefaultSmartCollections()
+        return dao.getSmartCollections()
+    }
+
+    suspend fun markPlaybackStarted(track: TrackEntity, positionMs: Long) {
+        val now = System.currentTimeMillis()
+        val current = dao.getPlaybackState(track.id)
+        val state = current?.copy(
+            positionMs = positionMs.coerceIn(0, track.durationMs.coerceAtLeast(0)),
+            durationMs = track.durationMs,
+            playCount = current.playCount + 1,
+            lastPlayedAt = now
+        ) ?: PlaybackStateEntity(
+            trackId = track.id,
+            workId = track.workId,
+            positionMs = positionMs.coerceIn(0, track.durationMs.coerceAtLeast(0)),
+            durationMs = track.durationMs,
+            playCount = 1,
+            lastPlayedAt = now,
+            completedAt = null,
+            favorite = false,
+            skippedCount = 0,
+            lastSkippedAt = null
+        )
+        database.withTransaction {
+            dao.upsertPlaybackState(state)
+            dao.insertPlaybackHistory(
+                PlaybackHistoryEntity(
+                    trackId = track.id,
+                    workId = track.workId,
+                    playedAt = now,
+                    positionMs = state.positionMs,
+                    durationMs = track.durationMs,
+                    event = "play"
+                )
+            )
+        }
+    }
+
+    suspend fun savePlaybackPosition(track: TrackEntity, positionMs: Long, event: String = "position") {
+        val now = System.currentTimeMillis()
+        val clamped = positionMs.coerceIn(0, track.durationMs.coerceAtLeast(0))
+        val completed = track.durationMs > 0 && clamped >= track.durationMs - 30_000
+        val current = dao.getPlaybackState(track.id)
+        val state = current?.copy(
+            positionMs = clamped,
+            durationMs = track.durationMs,
+            completedAt = if (completed) now else current.completedAt
+        ) ?: PlaybackStateEntity(
+            trackId = track.id,
+            workId = track.workId,
+            positionMs = clamped,
+            durationMs = track.durationMs,
+            playCount = 0,
+            lastPlayedAt = null,
+            completedAt = if (completed) now else null,
+            favorite = false,
+            skippedCount = 0,
+            lastSkippedAt = null
+        )
+        database.withTransaction {
+            dao.upsertPlaybackState(state)
+            dao.insertPlaybackHistory(
+                PlaybackHistoryEntity(
+                    trackId = track.id,
+                    workId = track.workId,
+                    playedAt = now,
+                    positionMs = clamped,
+                    durationMs = track.durationMs,
+                    event = event
+                )
+            )
+        }
+    }
+
+    suspend fun toggleFavorite(track: TrackEntity): Boolean {
+        val current = dao.getPlaybackState(track.id)
+        val nextFavorite = current?.favorite != true
+        val state = current?.copy(favorite = nextFavorite) ?: PlaybackStateEntity(
+            trackId = track.id,
+            workId = track.workId,
+            positionMs = 0,
+            durationMs = track.durationMs,
+            playCount = 0,
+            lastPlayedAt = null,
+            completedAt = null,
+            favorite = nextFavorite,
+            skippedCount = 0,
+            lastSkippedAt = null
+        )
+        dao.upsertPlaybackState(state)
+        return nextFavorite
+    }
+
+    suspend fun recordSkip(track: TrackEntity, positionMs: Long) {
+        val now = System.currentTimeMillis()
+        val current = dao.getPlaybackState(track.id)
+        val state = current?.copy(
+            positionMs = positionMs.coerceAtLeast(0),
+            durationMs = track.durationMs,
+            skippedCount = current.skippedCount + 1,
+            lastSkippedAt = now
+        ) ?: PlaybackStateEntity(
+            trackId = track.id,
+            workId = track.workId,
+            positionMs = positionMs.coerceAtLeast(0),
+            durationMs = track.durationMs,
+            playCount = 0,
+            lastPlayedAt = null,
+            completedAt = null,
+            favorite = false,
+            skippedCount = 1,
+            lastSkippedAt = now
+        )
+        database.withTransaction {
+            dao.upsertPlaybackState(state)
+            dao.insertPlaybackHistory(
+                PlaybackHistoryEntity(
+                    trackId = track.id,
+                    workId = track.workId,
+                    playedAt = now,
+                    positionMs = state.positionMs,
+                    durationMs = track.durationMs,
+                    event = "skip"
+                )
+            )
+        }
+    }
+
+    suspend fun addBookmark(track: TrackEntity, positionMs: Long, memo: String) {
+        dao.insertBookmark(
+            BookmarkEntity(
+                trackId = track.id,
+                workId = track.workId,
+                positionMs = positionMs.coerceAtLeast(0),
+                memo = memo.ifBlank { "Bookmark" },
+                createdAt = System.currentTimeMillis()
+            )
+        )
+    }
 
     suspend fun downloadAsset(assetId: String): File {
         ensureDeviceToken()
@@ -97,6 +252,20 @@ class CatalogRepository(
             putString("deviceToken", token)
         }
         return token
+    }
+
+    private suspend fun ensureDefaultSmartCollections() {
+        if (dao.getSmartCollections().isNotEmpty()) return
+        val now = System.currentTimeMillis()
+        dao.upsertSmartCollections(
+            listOf(
+                SmartCollectionEntity("recent", "最近追加", "recent", now),
+                SmartCollectionEntity("unplayed", "未再生", "unplayed", now + 1),
+                SmartCollectionEntity("in_progress", "途中まで再生", "in_progress", now + 2),
+                SmartCollectionEntity("frequent", "よく聴く", "frequent", now + 3),
+                SmartCollectionEntity("favorite", "Favorite", "favorite", now + 4)
+            )
+        )
     }
 
     private suspend fun enforceCacheLimit() {

@@ -82,13 +82,13 @@ Audixa は音楽専用ではなく、所有している音声 Work を取り込�
 
 ## Search and Playback Experience
 
-- [ ] 全文検索（title、creator、tag、description、track title）
-- [ ] kana / romanization / alias を考慮した検索
-- [ ] 最近追加、未再生、途中まで再生、よく聴く Work
-- [ ] 再生位置、再生履歴、お気に入り、スキップ履歴
-- [ ] 長尺音声向け bookmark / memo
-- [ ] playlist または smart collection
-- [ ] Track 単位と Work 単位の両方の再生キュー
+- [x] 全文検索（title、creator、tag、description、track title）
+- [x] kana / romanization / alias を考慮した検索
+- [x] 最近追加、未再生、途中まで再生、よく聴く Work
+- [x] 再生位置、再生履歴、お気に入り、スキップ履歴
+- [x] 長尺音声向け bookmark / memo
+- [x] playlist または smart collection
+- [x] Track 単位と Work 単位の両方の再生キュー
 
 ## Import Sources Beyond CD
 

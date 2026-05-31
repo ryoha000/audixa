@@ -84,8 +84,17 @@ public sealed class LibraryStore
         }
 
         release.Tags = new ObservableCollection<string>(NormalizeTags(release.Tags ?? []));
+        release.SearchAliases = new ObservableCollection<string>(NormalizeAliases(release.SearchAliases ?? []));
+        release.Description = release.Description?.Trim() ?? "";
         release.Creators ??= [];
         release.Assets ??= [];
+        release.Tracks ??= [];
+        release.PlaybackHistory = new ObservableCollection<LibraryPlaybackEvent>(
+            NormalizePlaybackEvents(release.PlaybackHistory ?? [], release.Tracks));
+        release.Bookmarks = new ObservableCollection<LibraryBookmark>(
+            NormalizeBookmarks(release.Bookmarks ?? [], release.Tracks));
+        release.Memos = new ObservableCollection<LibraryMemo>(
+            NormalizeMemos(release.Memos ?? [], release.Tracks));
 
         if (release.Creators.Count == 0 && !string.IsNullOrWhiteSpace(release.CreatorName))
         {
@@ -124,7 +133,38 @@ public sealed class LibraryStore
             ? string.IsNullOrWhiteSpace(release.CreatorName) ? "Unknown creator" : release.CreatorName.Trim()
             : string.Join(" / ", release.Creators.Select(creator => creator.Name));
 
+        foreach (var track in release.Tracks)
+        {
+            NormalizeTrack(track);
+        }
+
         return release;
+    }
+
+    private static void NormalizeTrack(LibraryTrack track)
+    {
+        if (string.IsNullOrWhiteSpace(track.Id))
+        {
+            track.Id = Guid.NewGuid().ToString("n");
+        }
+
+        track.DiscNumber = Math.Max(1, track.DiscNumber);
+        track.TrackNumber = Math.Max(0, track.TrackNumber);
+        track.Title = track.Title?.Trim() ?? "";
+        track.CreatorName = track.CreatorName?.Trim() ?? "";
+        track.Description = track.Description?.Trim() ?? "";
+        track.AssetPath = track.AssetPath?.Trim() ?? "";
+        track.DurationSeconds = Math.Max(0, track.DurationSeconds);
+        track.PlaybackPositionSeconds = Math.Max(0, Math.Min(track.PlaybackPositionSeconds, track.DurationSeconds));
+        track.PlayCount = Math.Max(0, track.PlayCount);
+        track.SkipCount = Math.Max(0, track.SkipCount);
+        track.SearchAliases = new ObservableCollection<string>(NormalizeAliases(track.SearchAliases ?? []));
+        track.PlaybackHistory = new ObservableCollection<LibraryPlaybackEvent>(
+            NormalizePlaybackEvents(track.PlaybackHistory ?? [], [track]));
+        track.Bookmarks = new ObservableCollection<LibraryBookmark>(
+            NormalizeBookmarks(track.Bookmarks ?? [], [track]));
+        track.Memos = new ObservableCollection<LibraryMemo>(
+            NormalizeMemos(track.Memos ?? [], [track]));
     }
 
     private static IEnumerable<string> NormalizeTags(IEnumerable<string> tags)
@@ -145,5 +185,101 @@ public sealed class LibraryStore
             .ToList();
 
         return normalized.Count == 0 ? ["other"] : normalized;
+    }
+
+    private static IEnumerable<string> NormalizeAliases(IEnumerable<string> aliases)
+    {
+        return aliases
+            .Select(alias => alias.Trim())
+            .Where(alias => alias.Length > 0)
+            .Distinct(StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(alias => alias, StringComparer.CurrentCultureIgnoreCase);
+    }
+
+    private static IEnumerable<LibraryPlaybackEvent> NormalizePlaybackEvents(
+        IEnumerable<LibraryPlaybackEvent> events,
+        IEnumerable<LibraryTrack> tracks)
+    {
+        var trackIds = tracks
+            .Where(track => !string.IsNullOrWhiteSpace(track.Id))
+            .Select(track => track.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return events
+            .Where(playbackEvent => playbackEvent is not null)
+            .Select(playbackEvent =>
+            {
+                if (string.IsNullOrWhiteSpace(playbackEvent.Id))
+                {
+                    playbackEvent.Id = "event_" + Guid.NewGuid().ToString("n");
+                }
+
+                playbackEvent.TrackId = playbackEvent.TrackId?.Trim() ?? "";
+                playbackEvent.Kind = string.IsNullOrWhiteSpace(playbackEvent.Kind)
+                    ? "play"
+                    : playbackEvent.Kind.Trim();
+                playbackEvent.PositionSeconds = Math.Max(0, playbackEvent.PositionSeconds);
+                return playbackEvent;
+            })
+            .Where(playbackEvent => playbackEvent.TrackId.Length == 0 || trackIds.Count == 0 || trackIds.Contains(playbackEvent.TrackId))
+            .OrderByDescending(playbackEvent => playbackEvent.OccurredAt)
+            .Take(200);
+    }
+
+    private static IEnumerable<LibraryBookmark> NormalizeBookmarks(
+        IEnumerable<LibraryBookmark> bookmarks,
+        IEnumerable<LibraryTrack> tracks)
+    {
+        var trackIds = tracks
+            .Where(track => !string.IsNullOrWhiteSpace(track.Id))
+            .Select(track => track.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return bookmarks
+            .Where(bookmark => bookmark is not null)
+            .Select(bookmark =>
+            {
+                if (string.IsNullOrWhiteSpace(bookmark.Id))
+                {
+                    bookmark.Id = "bookmark_" + Guid.NewGuid().ToString("n");
+                }
+
+                bookmark.TrackId = bookmark.TrackId?.Trim() ?? "";
+                bookmark.Title = bookmark.Title?.Trim() ?? "";
+                bookmark.Note = bookmark.Note?.Trim() ?? "";
+                bookmark.PositionSeconds = Math.Max(0, bookmark.PositionSeconds);
+                return bookmark;
+            })
+            .Where(bookmark => bookmark.TrackId.Length == 0 || trackIds.Count == 0 || trackIds.Contains(bookmark.TrackId))
+            .OrderBy(bookmark => bookmark.PositionSeconds)
+            .ThenBy(bookmark => bookmark.CreatedAt);
+    }
+
+    private static IEnumerable<LibraryMemo> NormalizeMemos(
+        IEnumerable<LibraryMemo> memos,
+        IEnumerable<LibraryTrack> tracks)
+    {
+        var trackIds = tracks
+            .Where(track => !string.IsNullOrWhiteSpace(track.Id))
+            .Select(track => track.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return memos
+            .Where(memo => memo is not null)
+            .Select(memo =>
+            {
+                if (string.IsNullOrWhiteSpace(memo.Id))
+                {
+                    memo.Id = "memo_" + Guid.NewGuid().ToString("n");
+                }
+
+                memo.TrackId = memo.TrackId?.Trim() ?? "";
+                memo.Text = memo.Text?.Trim() ?? "";
+                memo.PositionSeconds = Math.Max(0, memo.PositionSeconds);
+                return memo;
+            })
+            .Where(memo => memo.TrackId.Length == 0 || trackIds.Count == 0 || trackIds.Contains(memo.TrackId))
+            .OrderBy(memo => memo.PositionSeconds)
+            .ThenBy(memo => memo.CreatedAt);
     }
 }

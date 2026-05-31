@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Numerics;
+using System.Text;
 using Audixa.Desktop.Models;
 using Audixa.Desktop.Services;
 using Microsoft.UI.Xaml;
@@ -22,16 +24,21 @@ public sealed partial class MainPage : Page
     private readonly ExternalMetadataSearchService _externalMetadataSearchService = new();
     private readonly CoverArtArchiveService _coverArtService = new();
     private readonly ObservableCollection<LibraryRelease> _releases = [];
+    private readonly ObservableCollection<LibraryRelease> _visibleReleases = [];
     private readonly ObservableCollection<LibraryTrack> _leftTracks = [];
     private readonly ObservableCollection<LibraryTrack> _rightTracks = [];
 
     private LibraryRelease? _selectedRelease;
+    private LibraryRelease? _nowPlayingRelease;
+    private LibraryTrack? _nowPlayingTrack;
     private List<LibraryTrack> _playQueue = [];
     private int _playQueueIndex = -1;
+    private string _queueScope = "track";
     private bool _isImportCdFlowActive;
     private bool _isReleasePaneOpen = true;
     private PendingDeletedRelease? _pendingDeletedRelease;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _deleteUndoTimer;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _playbackProgressTimer;
     private CancellationTokenSource? _activeImportCancellation;
     private CdRipControl? _activeImportControl;
 
@@ -68,9 +75,15 @@ public sealed partial class MainPage : Page
         mediaPlayer.MediaEnded += MediaPlayer_MediaEnded;
         PlayerElement.SetMediaPlayer(mediaPlayer);
 
-        RecentReleasesView.ItemsSource = _releases;
+        RecentReleasesView.ItemsSource = _visibleReleases;
         LeftTrackList.ItemsSource = _leftTracks;
         RightTrackList.ItemsSource = _rightTracks;
+        SmartCollectionComboBox.SelectedIndex = 0;
+        QueueModeComboBox.SelectedIndex = 0;
+        _playbackProgressTimer = DispatcherQueue.CreateTimer();
+        _playbackProgressTimer.Interval = TimeSpan.FromSeconds(5);
+        _playbackProgressTimer.Tick += PlaybackProgressTimer_Tick;
+        _playbackProgressTimer.Start();
         SetReleasePaneOpen(isOpen: true);
 
         Loaded += MainPage_Loaded;
@@ -92,8 +105,8 @@ public sealed partial class MainPage : Page
             _releases.Add(release);
         }
 
+        ApplyLibraryFilters(selectFirstIfNeeded: true);
         UpdateLibrarySummary();
-        SelectRelease(_releases.FirstOrDefault());
         SetStatus("待機中");
     }
 
@@ -231,6 +244,7 @@ public sealed partial class MainPage : Page
             var imported = await CreateReleaseFromLocalPathAsync(sourcePath, sourceName);
             _releases.Insert(0, imported);
             await _libraryStore.SaveAsync(_releases);
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
             UpdateLibrarySummary();
             SelectRelease(imported);
             SetStatus("ローカル音声を取り込みました");
@@ -1175,6 +1189,7 @@ public sealed partial class MainPage : Page
             await SaveCoverArtAsync(release, selectedCoverArt, releaseDirectory);
             _releases.Insert(0, release);
             await _libraryStore.SaveAsync(_releases);
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
             UpdateLibrarySummary();
             SelectRelease(release);
             SetStatus("CD取り込みが完了しました");
@@ -1421,6 +1436,311 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        ApplyLibraryFilters(selectFirstIfNeeded: true);
+    }
+
+    private void SmartCollectionComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        ApplyLibraryFilters(selectFirstIfNeeded: true);
+    }
+
+    private void QueueModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        _queueScope = GetSelectedComboTag(QueueModeComboBox, "track");
+        QueueScopeText.Text = _queueScope == "work" ? "Queue: Work" : "Queue: Track";
+    }
+
+    private void ApplyLibraryFilters(bool selectFirstIfNeeded)
+    {
+        if (SearchBox is null || SmartCollectionComboBox is null)
+        {
+            return;
+        }
+
+        var query = SearchBox.Text.Trim();
+        var smartCollection = GetSelectedComboTag(SmartCollectionComboBox, "all");
+        var filtered = _releases
+            .Where(release => MatchesSearch(release, query))
+            .Where(release => MatchesSmartCollection(release, smartCollection));
+
+        filtered = smartCollection switch
+        {
+            "recent" => filtered.OrderByDescending(GetLastPlayedAt),
+            "frequent" => filtered.OrderByDescending(GetPlayCount),
+            _ => filtered.OrderByDescending(release => release.ImportedAt)
+                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase)
+        };
+
+        var selectedRelease = _selectedRelease;
+        _visibleReleases.Clear();
+        foreach (var release in filtered)
+        {
+            _visibleReleases.Add(release);
+        }
+
+        SearchResultText.Text = $"{_visibleReleases.Count} 件";
+
+        if (selectedRelease is not null && _visibleReleases.Contains(selectedRelease))
+        {
+            RecentReleasesView.SelectedItem = selectedRelease;
+            return;
+        }
+
+        if (selectFirstIfNeeded)
+        {
+            SelectRelease(_visibleReleases.FirstOrDefault());
+        }
+    }
+
+    private static string GetSelectedComboTag(ComboBox comboBox, string fallback)
+    {
+        return (comboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? fallback;
+    }
+
+    private static bool MatchesSearch(LibraryRelease release, string query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return true;
+        }
+
+        var queryTokens = CreateSearchTokens(query);
+        if (queryTokens.Count == 0)
+        {
+            return true;
+        }
+
+        var fields = new List<string?>
+        {
+            release.WorkTitle,
+            release.ReleaseTitle,
+            release.CreatorName,
+            release.CreatorLine,
+            release.Description,
+            release.Genre
+        };
+        fields.AddRange(release.Tags);
+        fields.AddRange(release.SearchAliases);
+        foreach (var creator in release.Creators)
+        {
+            fields.Add(creator.Name);
+            fields.AddRange(creator.Roles);
+        }
+
+        foreach (var track in release.Tracks)
+        {
+            fields.Add(track.Title);
+            fields.Add(track.CreatorName);
+            fields.Add(track.Description);
+            fields.AddRange(track.SearchAliases);
+        }
+
+        var searchable = CreateSearchableText(fields);
+        return queryTokens.All(token => searchable.Contains(token, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool MatchesSmartCollection(LibraryRelease release, string smartCollection)
+    {
+        return smartCollection switch
+        {
+            "recent" => GetLastPlayedAt(release) is not null,
+            "unplayed" => release.PlayCount == 0 && release.Tracks.All(track => track.PlayCount == 0),
+            "in_progress" => IsInProgress(release),
+            "frequent" => GetPlayCount(release) > 0,
+            "favorites" => release.IsFavorite || release.Tracks.Any(track => track.IsFavorite),
+            _ => true
+        };
+    }
+
+    private static DateTimeOffset? GetLastPlayedAt(LibraryRelease release)
+    {
+        return new[] { release.LastPlayedAt }
+            .Concat(release.Tracks.Select(track => track.LastPlayedAt))
+            .Where(value => value is not null)
+            .Max();
+    }
+
+    private static int GetPlayCount(LibraryRelease release)
+    {
+        return release.PlayCount + release.Tracks.Sum(track => track.PlayCount);
+    }
+
+    private static bool IsInProgress(LibraryRelease release)
+    {
+        if (release.PlaybackPositionSeconds > 0 && release.Tracks.Count > 0)
+        {
+            return true;
+        }
+
+        return release.Tracks.Any(track =>
+            track.PlaybackPositionSeconds > 0 &&
+            (track.DurationSeconds == 0 || track.PlaybackPositionSeconds < Math.Max(0, track.DurationSeconds - 30)));
+    }
+
+    private static IReadOnlyList<string> CreateSearchTokens(string value)
+    {
+        return CreateSearchableText([value])
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static string CreateSearchableText(IEnumerable<string?> values)
+    {
+        var tokens = new List<string>();
+        foreach (var value in values)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                continue;
+            }
+
+            var normalized = NormalizeSearchText(value);
+            if (normalized.Length == 0)
+            {
+                continue;
+            }
+
+            tokens.Add(normalized);
+            var romanized = RomanizeKana(normalized);
+            if (!string.Equals(normalized, romanized, StringComparison.Ordinal))
+            {
+                tokens.Add(romanized);
+            }
+        }
+
+        return string.Join(' ', tokens);
+    }
+
+    private static string NormalizeSearchText(string value)
+    {
+        var normalized = value.Normalize(NormalizationForm.FormKC).ToLowerInvariant();
+        var builder = new StringBuilder(normalized.Length);
+        foreach (var character in normalized)
+        {
+            var current = character;
+            if (current is >= '\u30A1' and <= '\u30F6')
+            {
+                current = (char)(current - 0x60);
+            }
+
+            builder.Append(char.IsLetterOrDigit(current) || IsKana(current) ? current : ' ');
+        }
+
+        return string.Join(' ', builder.ToString()
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
+
+    private static bool IsKana(char value)
+    {
+        return value is >= '\u3040' and <= '\u309F';
+    }
+
+    private static string RomanizeKana(string value)
+    {
+        var builder = new StringBuilder(value.Length);
+        for (var index = 0; index < value.Length; index++)
+        {
+            var current = value[index];
+            if (current == 'っ' && index + 1 < value.Length)
+            {
+                var next = RomanizeKanaSyllable(value[index + 1].ToString());
+                if (next.Length > 0)
+                {
+                    builder.Append(next[0]);
+                }
+
+                continue;
+            }
+
+            if (index + 1 < value.Length)
+            {
+                var pair = value.Substring(index, 2);
+                var romanizedPair = RomanizeKanaSyllable(pair);
+                if (romanizedPair.Length > 0)
+                {
+                    builder.Append(romanizedPair);
+                    index++;
+                    continue;
+                }
+            }
+
+            var romanized = RomanizeKanaSyllable(current.ToString());
+            builder.Append(romanized.Length == 0 ? current : romanized);
+        }
+
+        return builder.ToString();
+    }
+
+    private static string RomanizeKanaSyllable(string value)
+    {
+        return value switch
+        {
+            "きゃ" => "kya", "きゅ" => "kyu", "きょ" => "kyo",
+            "しゃ" => "sha", "しゅ" => "shu", "しょ" => "sho",
+            "ちゃ" => "cha", "ちゅ" => "chu", "ちょ" => "cho",
+            "にゃ" => "nya", "にゅ" => "nyu", "にょ" => "nyo",
+            "ひゃ" => "hya", "ひゅ" => "hyu", "ひょ" => "hyo",
+            "みゃ" => "mya", "みゅ" => "myu", "みょ" => "myo",
+            "りゃ" => "rya", "りゅ" => "ryu", "りょ" => "ryo",
+            "ぎゃ" => "gya", "ぎゅ" => "gyu", "ぎょ" => "gyo",
+            "じゃ" => "ja", "じゅ" => "ju", "じょ" => "jo",
+            "びゃ" => "bya", "びゅ" => "byu", "びょ" => "byo",
+            "ぴゃ" => "pya", "ぴゅ" => "pyu", "ぴょ" => "pyo",
+            "あ" => "a", "い" => "i", "う" => "u", "え" => "e", "お" => "o",
+            "か" => "ka", "き" => "ki", "く" => "ku", "け" => "ke", "こ" => "ko",
+            "さ" => "sa", "し" => "shi", "す" => "su", "せ" => "se", "そ" => "so",
+            "た" => "ta", "ち" => "chi", "つ" => "tsu", "て" => "te", "と" => "to",
+            "な" => "na", "に" => "ni", "ぬ" => "nu", "ね" => "ne", "の" => "no",
+            "は" => "ha", "ひ" => "hi", "ふ" => "fu", "へ" => "he", "ほ" => "ho",
+            "ま" => "ma", "み" => "mi", "む" => "mu", "め" => "me", "も" => "mo",
+            "や" => "ya", "ゆ" => "yu", "よ" => "yo",
+            "ら" => "ra", "り" => "ri", "る" => "ru", "れ" => "re", "ろ" => "ro",
+            "わ" => "wa", "を" => "wo", "ん" => "n",
+            "が" => "ga", "ぎ" => "gi", "ぐ" => "gu", "げ" => "ge", "ご" => "go",
+            "ざ" => "za", "じ" => "ji", "ず" => "zu", "ぜ" => "ze", "ぞ" => "zo",
+            "だ" => "da", "ぢ" => "ji", "づ" => "zu", "で" => "de", "ど" => "do",
+            "ば" => "ba", "び" => "bi", "ぶ" => "bu", "べ" => "be", "ぼ" => "bo",
+            "ぱ" => "pa", "ぴ" => "pi", "ぷ" => "pu", "ぺ" => "pe", "ぽ" => "po",
+            "ぁ" => "a", "ぃ" => "i", "ぅ" => "u", "ぇ" => "e", "ぉ" => "o",
+            "ゃ" => "ya", "ゅ" => "yu", "ょ" => "yo", "ー" => "",
+            _ => ""
+        };
+    }
+
+    private static string CreateReleaseStatsText(LibraryRelease release)
+    {
+        var parts = new List<string>
+        {
+            $"{release.TrackCount} トラック / {release.TotalDurationText}"
+        };
+
+        if (release.IsFavorite)
+        {
+            parts.Add("Favorite");
+        }
+
+        var playCount = GetPlayCount(release);
+        if (playCount > 0)
+        {
+            parts.Add($"{playCount} plays");
+        }
+
+        if (GetLastPlayedAt(release) is { } lastPlayedAt)
+        {
+            parts.Add($"Last {lastPlayedAt:yyyy/MM/dd HH:mm}");
+        }
+
+        if (IsInProgress(release))
+        {
+            parts.Add("In progress");
+        }
+
+        return string.Join(" · ", parts);
+    }
+
     private void SelectRelease(LibraryRelease? release)
     {
         _selectedRelease = release;
@@ -1435,6 +1755,9 @@ public sealed partial class MainPage : Page
             SelectedMetadataText.Text = "音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じリリースとして扱います。";
             SelectedReleaseStatsText.Text = "リリースが選択されていません";
             PlayReleaseButton.IsEnabled = false;
+            FavoriteReleaseButton.IsEnabled = false;
+            AddReleaseBookmarkButton.IsEnabled = false;
+            ShowReleaseNotesButton.IsEnabled = false;
             EditReleaseMetadataButton.IsEnabled = false;
             SelectedCoverImage.Source = null;
             return;
@@ -1443,8 +1766,11 @@ public sealed partial class MainPage : Page
         SelectedReleaseTitleText.Text = release.ReleaseTitle;
         SelectedCreatorText.Text = release.CreatorLine;
         SelectedMetadataText.Text = release.MetadataLine;
-        SelectedReleaseStatsText.Text = $"{release.TrackCount} トラック / {release.TotalDurationText}";
+        SelectedReleaseStatsText.Text = CreateReleaseStatsText(release);
         PlayReleaseButton.IsEnabled = release.Tracks.Count > 0;
+        FavoriteReleaseButton.IsEnabled = true;
+        AddReleaseBookmarkButton.IsEnabled = release.Tracks.Count > 0;
+        ShowReleaseNotesButton.IsEnabled = true;
         EditReleaseMetadataButton.IsEnabled = true;
         SelectedCoverImage.Source = CreateBitmapImage(release.CoverAssetPath);
 
@@ -1478,6 +1804,212 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async void FavoriteReleaseButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedRelease is null)
+        {
+            return;
+        }
+
+        _selectedRelease.IsFavorite = !_selectedRelease.IsFavorite;
+        await SaveLibraryStateAsync();
+        SelectRelease(_selectedRelease);
+        ApplyLibraryFilters(selectFirstIfNeeded: false);
+    }
+
+    private async void FavoriteTrackMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem { Tag: LibraryTrack track })
+        {
+            return;
+        }
+
+        track.IsFavorite = !track.IsFavorite;
+        await SaveLibraryStateAsync();
+        SelectRelease(FindReleaseForTrack(track) ?? _selectedRelease);
+        ApplyLibraryFilters(selectFirstIfNeeded: false);
+    }
+
+    private async void SkipTrackMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem { Tag: LibraryTrack track })
+        {
+            return;
+        }
+
+        var release = FindReleaseForTrack(track);
+        track.SkipCount++;
+        track.LastSkippedAt = DateTimeOffset.Now;
+        track.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
+        {
+            TrackId = track.Id,
+            PositionSeconds = track.PlaybackPositionSeconds,
+            Kind = "skip"
+        });
+
+        if (release is not null)
+        {
+            release.SkipCount++;
+            release.LastSkippedAt = DateTimeOffset.Now;
+            release.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
+            {
+                TrackId = track.Id,
+                PositionSeconds = track.PlaybackPositionSeconds,
+                Kind = "skip"
+            });
+        }
+
+        await SaveLibraryStateAsync();
+        SetStatus("スキップ履歴を記録しました");
+        SelectRelease(release ?? _selectedRelease);
+    }
+
+    private async void AddBookmarkMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { Tag: LibraryTrack track })
+        {
+            await AddBookmarkOrMemoAsync(track, isMemo: false);
+        }
+    }
+
+    private async void AddMemoMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { Tag: LibraryTrack track })
+        {
+            await AddBookmarkOrMemoAsync(track, isMemo: true);
+        }
+    }
+
+    private async void AddReleaseBookmarkButton_Click(object sender, RoutedEventArgs e)
+    {
+        var track = _nowPlayingTrack is not null && ReferenceEquals(_nowPlayingRelease, _selectedRelease)
+            ? _nowPlayingTrack
+            : _selectedRelease?.Tracks.FirstOrDefault();
+        if (track is not null)
+        {
+            await AddBookmarkOrMemoAsync(track, isMemo: false);
+        }
+    }
+
+    private async void ShowTrackNotesMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { Tag: LibraryTrack track })
+        {
+            await ShowNotesAsync(FindReleaseForTrack(track), track);
+        }
+    }
+
+    private async void ShowReleaseNotesButton_Click(object sender, RoutedEventArgs e)
+    {
+        await ShowNotesAsync(_selectedRelease, null);
+    }
+
+    private async Task AddBookmarkOrMemoAsync(LibraryTrack track, bool isMemo)
+    {
+        var release = FindReleaseForTrack(track);
+        var position = ReferenceEquals(track, _nowPlayingTrack)
+            ? CurrentPlaybackPositionSeconds()
+            : Math.Max(0, track.PlaybackPositionSeconds);
+        var input = new TextBox
+        {
+            Header = isMemo ? "Memo" : "Bookmark note",
+            PlaceholderText = isMemo ? "メモ内容" : "場面名や補足",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 96
+        };
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = isMemo ? "メモを追加" : "ブックマークを追加",
+            Content = input,
+            PrimaryButtonText = "保存",
+            CloseButtonText = "キャンセル",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        if (isMemo)
+        {
+            var memo = new LibraryMemo
+            {
+                TrackId = track.Id,
+                PositionSeconds = position,
+                Text = string.IsNullOrWhiteSpace(input.Text) ? $"{track.Title} {FormatDurationText(position)}" : input.Text.Trim()
+            };
+            track.Memos.Add(memo);
+            release?.Memos.Add(memo);
+        }
+        else
+        {
+            var bookmark = new LibraryBookmark
+            {
+                TrackId = track.Id,
+                PositionSeconds = position,
+                Title = string.IsNullOrWhiteSpace(input.Text) ? $"{track.Title} {FormatDurationText(position)}" : input.Text.Trim(),
+                Note = input.Text.Trim()
+            };
+            track.Bookmarks.Add(bookmark);
+            release?.Bookmarks.Add(bookmark);
+        }
+
+        await SaveLibraryStateAsync();
+        SetStatus(isMemo ? "メモを保存しました" : "ブックマークを保存しました");
+    }
+
+    private async Task ShowNotesAsync(LibraryRelease? release, LibraryTrack? track)
+    {
+        if (release is null)
+        {
+            return;
+        }
+
+        var notes = new StackPanel { Spacing = 10 };
+        IEnumerable<LibraryBookmark> bookmarks = track is null ? release.Bookmarks : track.Bookmarks;
+        IEnumerable<LibraryMemo> memos = track is null ? release.Memos : track.Memos;
+
+        foreach (var bookmark in bookmarks.OrderBy(item => item.PositionSeconds))
+        {
+            notes.Children.Add(new TextBlock
+            {
+                Text = $"🔖 {FormatDurationText(bookmark.PositionSeconds)} · {bookmark.Title}",
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+
+        foreach (var memo in memos.OrderBy(item => item.PositionSeconds))
+        {
+            notes.Children.Add(new TextBlock
+            {
+                Text = $"Memo {FormatDurationText(memo.PositionSeconds)} · {memo.Text}",
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+
+        if (notes.Children.Count == 0)
+        {
+            notes.Children.Add(new TextBlock { Text = "ブックマークとメモはまだありません。" });
+        }
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = track is null ? "Work のブックマークとメモ" : "Track のブックマークとメモ",
+            Content = new ScrollViewer
+            {
+                MaxHeight = 420,
+                Content = notes
+            },
+            CloseButtonText = "閉じる"
+        };
+        await dialog.ShowAsync();
+    }
+
     private async Task ShowReleaseMetadataEditorAsync(LibraryRelease release)
     {
         if (!_releases.Contains(release))
@@ -1489,6 +2021,8 @@ public sealed partial class MainPage : Page
         var originalCreatorName = release.CreatorName;
         var originalCreators = CloneCreators(release.Creators);
         var originalTags = release.Tags.ToList();
+        var originalDescription = release.Description;
+        var originalAliases = release.SearchAliases.ToList();
 
         var kindBox = new ComboBox
         {
@@ -1502,6 +2036,21 @@ public sealed partial class MainPage : Page
             Header = "Tags",
             Text = string.Join(", ", release.Tags),
             PlaceholderText = "comma / newline separated"
+        };
+        var descriptionBox = new TextBox
+        {
+            Header = "Description",
+            Text = release.Description,
+            PlaceholderText = "Searchable notes, synopsis, edition details",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 78
+        };
+        var aliasesBox = new TextBox
+        {
+            Header = "Search aliases",
+            Text = string.Join(", ", release.SearchAliases),
+            PlaceholderText = "読み、ローマ字、別名を comma / newline separated"
         };
         var creatorRowsPanel = new StackPanel { Spacing = 12 };
         var creatorRows = new List<CreatorEditorRow>();
@@ -1616,6 +2165,8 @@ public sealed partial class MainPage : Page
         contentPanel.Children.Add(creatorRowsPanel);
         contentPanel.Children.Add(addCreatorButton);
         contentPanel.Children.Add(tagsBox);
+        contentPanel.Children.Add(descriptionBox);
+        contentPanel.Children.Add(aliasesBox);
         contentPanel.Children.Add(validationText);
 
         var dialog = new ContentDialog
@@ -1664,10 +2215,13 @@ public sealed partial class MainPage : Page
         release.Creators = new ObservableCollection<LibraryCreator>(ReadCreatorRows(creatorRows));
         release.CreatorName = string.Join(" / ", release.Creators.Select(creator => creator.Name));
         release.Tags = new ObservableCollection<string>(ParseTags(tagsBox.Text));
+        release.Description = descriptionBox.Text.Trim();
+        release.SearchAliases = new ObservableCollection<string>(ParseTags(aliasesBox.Text));
 
         try
         {
             await _libraryStore.SaveAsync(_releases);
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
             RefreshRecentReleaseBindings();
             SelectRelease(release);
             SetStatus("メタデータを保存しました");
@@ -1678,6 +2232,9 @@ public sealed partial class MainPage : Page
             release.CreatorName = originalCreatorName;
             release.Creators = new ObservableCollection<LibraryCreator>(originalCreators);
             release.Tags = new ObservableCollection<string>(originalTags);
+            release.Description = originalDescription;
+            release.SearchAliases = new ObservableCollection<string>(originalAliases);
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
             RefreshRecentReleaseBindings();
             SelectRelease(release);
             await ShowErrorAsync("メタデータを保存できませんでした", ex.Message);
@@ -1964,12 +2521,16 @@ public sealed partial class MainPage : Page
 
     private void StopPlayback()
     {
+        SaveCurrentPlaybackPosition();
         PlayerElement.MediaPlayer.Pause();
         PlayerElement.MediaPlayer.Source = null;
+        _nowPlayingRelease = null;
+        _nowPlayingTrack = null;
         _playQueue = [];
         _playQueueIndex = -1;
         NowPlayingTitleText.Text = "停止中";
         NowPlayingReleaseText.Text = "リリースまたはトラックを選択";
+        QueueScopeText.Text = _queueScope == "work" ? "Queue: Work" : "Queue: Track";
     }
 
     private void PlayReleaseButton_Click(object sender, RoutedEventArgs e)
@@ -2009,13 +2570,13 @@ public sealed partial class MainPage : Page
 
     private void PlayTrack(LibraryTrack track)
     {
-        if (_selectedRelease is not null)
+        if (_queueScope == "work" && FindReleaseForTrack(track) is { } workRelease)
         {
-            var selectedReleaseTracks = _selectedRelease.Tracks.ToList();
-            var index = selectedReleaseTracks.FindIndex(candidate => candidate.Id == track.Id);
+            var workTracks = workRelease.Tracks.ToList();
+            var index = workTracks.FindIndex(candidate => candidate.Id == track.Id);
             if (index >= 0)
             {
-                PlayQueue(selectedReleaseTracks, index);
+                PlayQueue(workTracks, index);
                 return;
             }
         }
@@ -2030,6 +2591,7 @@ public sealed partial class MainPage : Page
             return;
         }
 
+        SaveCurrentPlaybackPosition();
         _playQueue = tracks;
         _playQueueIndex = startIndex;
         PlayCurrentQueueItem();
@@ -2039,9 +2601,11 @@ public sealed partial class MainPage : Page
     {
         DispatcherQueue.TryEnqueue(() =>
         {
+            CompleteCurrentPlaybackItem();
             if (_playQueueIndex + 1 >= _playQueue.Count)
             {
                 SetStatus("待機中");
+                _ = SaveLibraryStateAsync();
                 return;
             }
 
@@ -2058,20 +2622,136 @@ public sealed partial class MainPage : Page
         }
 
         var track = _playQueue[_playQueueIndex];
+        var release = FindReleaseForTrack(track);
         if (!File.Exists(track.AssetPath))
         {
             _ = ShowErrorAsync("トラックファイルが見つかりません", track.AssetPath);
             return;
         }
 
+        _nowPlayingTrack = track;
+        _nowPlayingRelease = release;
+        RecordPlaybackStart(release, track);
         PlayerElement.MediaPlayer.Source = MediaSource.CreateFromUri(new Uri(track.AssetPath));
+        if (track.PlaybackPositionSeconds > 0 && (track.DurationSeconds == 0 || track.PlaybackPositionSeconds < track.DurationSeconds - 5))
+        {
+            PlayerElement.MediaPlayer.PlaybackSession.Position = TimeSpan.FromSeconds(track.PlaybackPositionSeconds);
+        }
+
         PlayerElement.MediaPlayer.Play();
 
         NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
-        NowPlayingReleaseText.Text = _selectedRelease is null
+        NowPlayingReleaseText.Text = release is null
             ? "ローカルライブラリ"
-            : $"{_selectedRelease.ReleaseTitle} · {_selectedRelease.CreatorName}";
+            : $"{release.ReleaseTitle} · {release.CreatorName}";
+        QueueScopeText.Text = _queueScope == "work"
+            ? $"Queue: Work {_playQueueIndex + 1}/{_playQueue.Count}"
+            : $"Queue: Track {_playQueueIndex + 1}/{_playQueue.Count}";
         SetStatus("再生中");
+        _ = SaveLibraryStateAsync();
+    }
+
+    private void PlaybackProgressTimer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (_nowPlayingTrack is null ||
+            PlayerElement.MediaPlayer.PlaybackSession.PlaybackState != MediaPlaybackState.Playing)
+        {
+            return;
+        }
+
+        SaveCurrentPlaybackPosition();
+        _ = SaveLibraryStateAsync();
+    }
+
+    private void SaveCurrentPlaybackPosition()
+    {
+        if (_nowPlayingTrack is null)
+        {
+            return;
+        }
+
+        var position = CurrentPlaybackPositionSeconds();
+        _nowPlayingTrack.PlaybackPositionSeconds = position;
+        if (_nowPlayingRelease is not null)
+        {
+            _nowPlayingRelease.LastPlayedTrackId = _nowPlayingTrack.Id;
+            _nowPlayingRelease.PlaybackPositionSeconds = position;
+        }
+    }
+
+    private int CurrentPlaybackPositionSeconds()
+    {
+        return Math.Max(0, (int)Math.Round(PlayerElement.MediaPlayer.PlaybackSession.Position.TotalSeconds));
+    }
+
+    private void RecordPlaybackStart(LibraryRelease? release, LibraryTrack track)
+    {
+        var now = DateTimeOffset.Now;
+        track.PlayCount++;
+        track.LastPlayedAt = now;
+        track.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
+        {
+            TrackId = track.Id,
+            PositionSeconds = Math.Max(0, track.PlaybackPositionSeconds),
+            OccurredAt = now,
+            Kind = "play"
+        });
+
+        if (release is null)
+        {
+            return;
+        }
+
+        release.PlayCount++;
+        release.LastPlayedAt = now;
+        release.LastPlayedTrackId = track.Id;
+        release.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
+        {
+            TrackId = track.Id,
+            PositionSeconds = Math.Max(0, track.PlaybackPositionSeconds),
+            OccurredAt = now,
+            Kind = "play"
+        });
+    }
+
+    private void CompleteCurrentPlaybackItem()
+    {
+        if (_nowPlayingTrack is null)
+        {
+            return;
+        }
+
+        _nowPlayingTrack.PlaybackPositionSeconds = 0;
+        if (_nowPlayingRelease is not null)
+        {
+            _nowPlayingRelease.PlaybackPositionSeconds = 0;
+        }
+    }
+
+    private LibraryRelease? FindReleaseForTrack(LibraryTrack track)
+    {
+        return _releases.FirstOrDefault(release => release.Tracks.Any(candidate => candidate.Id == track.Id));
+    }
+
+    private async Task SaveLibraryStateAsync()
+    {
+        try
+        {
+            await _libraryStore.SaveAsync(_releases);
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
+        }
+        catch
+        {
+            // Playback state is useful but should not interrupt playback.
+        }
+    }
+
+    private static string FormatDurationText(int seconds)
+    {
+        var duration = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return duration.TotalHours >= 1
+            ? $"{(int)duration.TotalHours}:{duration.Minutes:00}:{duration.Seconds:00}"
+            : $"{duration.Minutes}:{duration.Seconds:00}";
     }
 
     private void OpenLibraryFolder_Click(object sender, RoutedEventArgs e)

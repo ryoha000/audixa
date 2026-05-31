@@ -1,6 +1,7 @@
 package moe.ryoha.audixa.data
 
 import android.content.Context
+import androidx.room.Embedded
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Insert
@@ -10,6 +11,21 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.withTransaction
+
+data class WorkSearchRow(
+    @Embedded val work: WorkEntity,
+    val searchText: String?,
+    val playCount: Long,
+    val lastPlayedAt: Long?,
+    val favorite: Boolean,
+    val inProgress: Boolean
+)
+
+data class BookmarkRow(
+    @Embedded val bookmark: BookmarkEntity,
+    val trackTitle: String,
+    val workTitle: String
+)
 
 @Dao
 interface CatalogDao {
@@ -22,8 +38,79 @@ interface CatalogDao {
     @Query("SELECT * FROM works ORDER BY updatedAt DESC, title COLLATE NOCASE")
     suspend fun getWorks(): List<WorkEntity>
 
+    @Query(
+        """
+        SELECT
+            works.*,
+            work_search_index.searchText AS searchText,
+            COALESCE(SUM(playback_states.playCount), 0) AS playCount,
+            MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
+            COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
+            COALESCE(MAX(
+                CASE
+                    WHEN playback_states.positionMs > 0
+                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
+                    THEN 1 ELSE 0
+                END
+            ), 0) AS inProgress
+        FROM works
+        LEFT JOIN work_search_index ON work_search_index.workId = works.id
+        LEFT JOIN playback_states ON playback_states.workId = works.id
+        GROUP BY works.id
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE
+        """
+    )
+    suspend fun getWorkSearchRows(): List<WorkSearchRow>
+
     @Query("SELECT * FROM tracks WHERE workId = :workId ORDER BY trackIndex")
     suspend fun getTracks(workId: String): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE id = :trackId")
+    suspend fun getTrack(trackId: String): TrackEntity?
+
+    @Query("SELECT * FROM playback_states WHERE trackId = :trackId")
+    suspend fun getPlaybackState(trackId: String): PlaybackStateEntity?
+
+    @Query("SELECT * FROM playback_states WHERE workId = :workId")
+    suspend fun getPlaybackStates(workId: String): List<PlaybackStateEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlaybackState(state: PlaybackStateEntity)
+
+    @Insert
+    suspend fun insertPlaybackHistory(history: PlaybackHistoryEntity)
+
+    @Insert
+    suspend fun insertBookmark(bookmark: BookmarkEntity)
+
+    @Query(
+        """
+        SELECT bookmarks.*, tracks.title AS trackTitle, works.title AS workTitle
+        FROM bookmarks
+        INNER JOIN tracks ON tracks.id = bookmarks.trackId
+        INNER JOIN works ON works.id = bookmarks.workId
+        ORDER BY bookmarks.createdAt DESC
+        """
+    )
+    suspend fun getBookmarks(): List<BookmarkRow>
+
+    @Query(
+        """
+        SELECT bookmarks.*, tracks.title AS trackTitle, works.title AS workTitle
+        FROM bookmarks
+        INNER JOIN tracks ON tracks.id = bookmarks.trackId
+        INNER JOIN works ON works.id = bookmarks.workId
+        WHERE bookmarks.workId = :workId
+        ORDER BY bookmarks.createdAt DESC
+        """
+    )
+    suspend fun getBookmarks(workId: String): List<BookmarkRow>
+
+    @Query("SELECT * FROM smart_collections ORDER BY createdAt, name COLLATE NOCASE")
+    suspend fun getSmartCollections(): List<SmartCollectionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSmartCollections(items: List<SmartCollectionEntity>)
 
     @Query("SELECT * FROM assets WHERE id = :assetId")
     suspend fun getAsset(assetId: String): AssetEntity?
@@ -52,6 +139,9 @@ interface CatalogDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAssets(items: List<AssetEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSearchIndex(items: List<WorkSearchIndexEntity>)
+
     @Query("UPDATE assets SET localPath = :localPath, cachedAt = :cachedAt, lastAccessedAt = :lastAccessedAt WHERE id = :assetId")
     suspend fun markAssetCached(assetId: String, localPath: String, cachedAt: Long, lastAccessedAt: Long)
 
@@ -68,9 +158,14 @@ interface CatalogDao {
         TrackEntity::class,
         CreatorEntity::class,
         WorkCreatorCrossRef::class,
-        AssetEntity::class
+        AssetEntity::class,
+        WorkSearchIndexEntity::class,
+        PlaybackStateEntity::class,
+        PlaybackHistoryEntity::class,
+        BookmarkEntity::class,
+        SmartCollectionEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AudixaDatabase : RoomDatabase() {
@@ -86,7 +181,9 @@ abstract class AudixaDatabase : RoomDatabase() {
                     context.applicationContext,
                     AudixaDatabase::class.java,
                     "audixa.db"
-                ).build().also { instance = it }
+                ).fallbackToDestructiveMigration()
+                    .build()
+                    .also { instance = it }
             }
     }
 }
@@ -170,6 +267,22 @@ suspend fun AudixaDatabase.replaceCatalog(
                     )
                 }
             }
+        })
+        catalogDao().upsertSearchIndex(works.map { work ->
+            WorkSearchIndexEntity(
+                workId = work.id,
+                searchText = SearchNormalizer.expand(
+                    listOf(
+                        work.title,
+                        work.originalTitle.orEmpty(),
+                        work.description.orEmpty(),
+                        work.kind,
+                        work.tags.joinToString(" "),
+                        work.creators.joinToString(" ") { "${it.name} ${it.roles.joinToString(" ")}" },
+                        work.tracks.joinToString(" ") { "${it.title} ${it.contentTags.joinToString(" ")}" }
+                    ).joinToString(" ")
+                )
+            )
         })
     }
 }

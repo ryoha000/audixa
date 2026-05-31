@@ -10,6 +10,8 @@ public sealed class LibraryRelease
     public string WorkKind { get; set; } = "other";
     public string ReleaseTitle { get; set; } = "Untitled release";
     public string CreatorName { get; set; } = "Unknown creator";
+    public string Description { get; set; } = "";
+    public ObservableCollection<string> SearchAliases { get; set; } = [];
     public ObservableCollection<LibraryCreator> Creators { get; set; } = [];
     public ObservableCollection<string> Tags { get; set; } = [];
     public ObservableCollection<LibraryAsset> Assets { get; set; } = [];
@@ -20,6 +22,16 @@ public sealed class LibraryRelease
     public string? SourceDrive { get; set; }
     public string? CoverAssetPath { get; set; }
     public ObservableCollection<LibraryTrack> Tracks { get; set; } = [];
+    public bool IsFavorite { get; set; }
+    public int PlayCount { get; set; }
+    public int SkipCount { get; set; }
+    public string? LastPlayedTrackId { get; set; }
+    public int PlaybackPositionSeconds { get; set; }
+    public DateTimeOffset? LastPlayedAt { get; set; }
+    public DateTimeOffset? LastSkippedAt { get; set; }
+    public ObservableCollection<LibraryPlaybackEvent> PlaybackHistory { get; set; } = [];
+    public ObservableCollection<LibraryBookmark> Bookmarks { get; set; } = [];
+    public ObservableCollection<LibraryMemo> Memos { get; set; } = [];
 
     [JsonIgnore]
     public string? CoverAssetUri => string.IsNullOrWhiteSpace(CoverAssetPath)
@@ -153,8 +165,19 @@ public sealed class LibraryTrack
     public int TrackNumber { get; set; }
     public string Title { get; set; } = "";
     public string CreatorName { get; set; } = "";
+    public string Description { get; set; } = "";
+    public ObservableCollection<string> SearchAliases { get; set; } = [];
     public int DurationSeconds { get; set; }
     public string AssetPath { get; set; } = "";
+    public bool IsFavorite { get; set; }
+    public int PlayCount { get; set; }
+    public int SkipCount { get; set; }
+    public int PlaybackPositionSeconds { get; set; }
+    public DateTimeOffset? LastPlayedAt { get; set; }
+    public DateTimeOffset? LastSkippedAt { get; set; }
+    public ObservableCollection<LibraryPlaybackEvent> PlaybackHistory { get; set; } = [];
+    public ObservableCollection<LibraryBookmark> Bookmarks { get; set; } = [];
+    public ObservableCollection<LibraryMemo> Memos { get; set; } = [];
 
     public string DurationText
     {
@@ -169,4 +192,32 @@ public sealed class LibraryTrack
             return $"{duration.Minutes}:{duration.Seconds:00}";
         }
     }
+}
+
+public sealed class LibraryPlaybackEvent
+{
+    public string Id { get; set; } = "event_" + Guid.NewGuid().ToString("n");
+    public string TrackId { get; set; } = "";
+    public int PositionSeconds { get; set; }
+    public DateTimeOffset OccurredAt { get; set; } = DateTimeOffset.Now;
+    public string Kind { get; set; } = "play";
+}
+
+public sealed class LibraryBookmark
+{
+    public string Id { get; set; } = "bookmark_" + Guid.NewGuid().ToString("n");
+    public string TrackId { get; set; } = "";
+    public int PositionSeconds { get; set; }
+    public string Title { get; set; } = "";
+    public string Note { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
+}
+
+public sealed class LibraryMemo
+{
+    public string Id { get; set; } = "memo_" + Guid.NewGuid().ToString("n");
+    public string TrackId { get; set; } = "";
+    public int PositionSeconds { get; set; }
+    public string Text { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
 }
