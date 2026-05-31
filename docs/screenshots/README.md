@@ -80,4 +80,34 @@ powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
   -Direction Vertical
 ```
 
+Current Android smart collection flow:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
+  -InputDirectory docs\screenshots\android\screens `
+  -OutputPath docs\screenshots\android\flows\smart-collections-flow.png `
+  -Images 001-home.png,004-smart-collections.png `
+  -Direction Vertical
+```
+
+Current Android playback queue flow:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
+  -InputDirectory docs\screenshots\android\screens `
+  -OutputPath docs\screenshots\android\flows\playback-queue-flow.png `
+  -Images 001-home.png,005-playback-queue.png `
+  -Direction Vertical
+```
+
+Current Android bookmark/memo flow:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
+  -InputDirectory docs\screenshots\android\screens `
+  -OutputPath docs\screenshots\android\flows\bookmark-memo-flow.png `
+  -Images 001-home.png,006-bookmark-memo.png `
+  -Direction Vertical
+```
+
 Use stable names such as `001-home.png`, `002-import.png`, and overwrite them when the UI changes.
