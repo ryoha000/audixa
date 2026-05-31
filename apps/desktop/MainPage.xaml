@@ -19,8 +19,17 @@
             <Setter Property="BorderThickness" Value="0" />
         </Style>
 
+        <Style x:Key="ReleaseTileItemContainerStyle" TargetType="GridViewItem">
+            <Setter Property="Width" Value="156" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0,0,18,0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        </Style>
+
         <DataTemplate x:Key="ReleaseTileTemplate">
-            <Grid Width="156" Margin="0,0,18,0">
+            <Grid Width="156">
                 <Grid.ContextFlyout>
                     <MenuFlyout>
                         <MenuFlyoutItem
@@ -203,8 +212,8 @@
 
         <Grid Grid.Row="0" Grid.Column="1">
             <Grid.RowDefinitions>
-                <RowDefinition Height="236" />
                 <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
             <Grid Padding="32,22,32,16">
@@ -326,128 +335,149 @@
                     Margin="0,14,0,0"
                     IsItemClickEnabled="True"
                     ItemClick="RecentReleasesView_ItemClick"
+                    ItemContainerStyle="{StaticResource ReleaseTileItemContainerStyle}"
                     ItemTemplate="{StaticResource ReleaseTileTemplate}"
+                    ScrollViewer.VerticalScrollBarVisibility="Auto"
                     SelectionMode="Single" />
             </Grid>
 
             <Border
+                x:Name="SelectedReleasePane"
                 Grid.Row="1"
+                MaxHeight="452"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                 BorderThickness="0,1,0,0">
-                <Grid Padding="32,28,32,28">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="344" />
-                        <ColumnDefinition Width="40" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
+                <ScrollViewer
+                    HorizontalScrollBarVisibility="Disabled"
+                    VerticalScrollBarVisibility="Auto">
+                    <Grid Padding="32,22,32,22">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="344" />
+                            <ColumnDefinition Width="40" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Column="0">
-                        <Border
-                            Width="344"
-                            Height="344"
-                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            CornerRadius="6">
-                            <Grid>
-                                <FontIcon
-                                    FontSize="130"
-                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                    Glyph="&#xE8D6;" />
-                                <Image
-                                    x:Name="SelectedCoverImage"
-                                    Stretch="UniformToFill" />
-                                <Button
-                                    x:Name="PlayReleaseButton"
-                                    Width="64"
-                                    Height="64"
-                                    Padding="0"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center"
-                                    Click="PlayReleaseButton_Click"
-                                    CornerRadius="32"
-                                    ToolTipService.ToolTip="リリースを再生">
+                        <StackPanel Grid.Column="0">
+                            <Border
+                                Width="344"
+                                Height="344"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6">
+                                <Grid>
                                     <FontIcon
-                                        Margin="4,0,0,0"
-                                        FontSize="28"
-                                        Glyph="&#xE768;" />
+                                        FontSize="130"
+                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                        Glyph="&#xE8D6;" />
+                                    <Image
+                                        x:Name="SelectedCoverImage"
+                                        Stretch="UniformToFill" />
+                                    <Button
+                                        x:Name="PlayReleaseButton"
+                                        Width="64"
+                                        Height="64"
+                                        Padding="0"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Click="PlayReleaseButton_Click"
+                                        CornerRadius="32"
+                                        ToolTipService.ToolTip="リリースを再生">
+                                        <FontIcon
+                                            Margin="4,0,0,0"
+                                            FontSize="28"
+                                            Glyph="&#xE768;" />
+                                    </Button>
+                                </Grid>
+                            </Border>
+
+                            <Grid Margin="0,12,0,0">
+                                <TextBlock
+                                    x:Name="SelectedReleaseStatsText"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="リリースが選択されていません" />
+                                <Button
+                                    HorizontalAlignment="Right"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Click="ShuffleButton_Click"
+                                    ToolTipService.ToolTip="シャッフル再生">
+                                    <FontIcon
+                                        FontSize="16"
+                                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                        Glyph="&#xE8B1;" />
                                 </Button>
                             </Grid>
-                        </Border>
+                        </StackPanel>
 
-                        <Grid Margin="0,12,0,0">
-                            <TextBlock
-                                x:Name="SelectedReleaseStatsText"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                Text="リリースが選択されていません" />
-                            <Button
-                                HorizontalAlignment="Right"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                Click="ShuffleButton_Click"
-                                ToolTipService.ToolTip="シャッフル再生">
-                                <FontIcon
-                                    FontSize="16"
-                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                    Glyph="&#xE8B1;" />
-                            </Button>
-                        </Grid>
-                    </StackPanel>
+                        <Grid Grid.Column="2">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
 
-                    <Grid Grid.Column="2">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
 
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock
+                                        x:Name="SelectedReleaseTitleText"
+                                        FontSize="25"
+                                        FontWeight="SemiBold"
+                                        Text="リリースがありません"
+                                        TextWrapping="WrapWholeWords" />
+                                    <TextBlock
+                                        x:Name="SelectedCreatorText"
+                                        Margin="0,1,0,0"
+                                        FontSize="23"
+                                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                        Text="CDを取り込んでライブラリを開始" />
+                                    <TextBlock
+                                        x:Name="SelectedMetadataText"
+                                        Margin="0,8,0,0"
+                                        FontSize="12"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じリリースとして扱います。" />
+                                </StackPanel>
+                                <Button
+                                    x:Name="CloseReleasePaneButton"
+                                    Grid.Column="1"
+                                    Width="36"
+                                    Height="32"
+                                    Padding="0"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Click="CloseReleasePaneButton_Click"
+                                    ToolTipService.ToolTip="再生ペインを閉じる">
+                                    <FontIcon FontSize="14" Glyph="&#xE711;" />
+                                </Button>
+                            </Grid>
 
-                            <StackPanel>
-                                <TextBlock
-                                    x:Name="SelectedReleaseTitleText"
-                                    FontSize="25"
-                                    FontWeight="SemiBold"
-                                    Text="リリースがありません"
-                                    TextWrapping="WrapWholeWords" />
-                                <TextBlock
-                                    x:Name="SelectedCreatorText"
-                                    Margin="0,1,0,0"
-                                    FontSize="23"
-                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                    Text="CDを取り込んでライブラリを開始" />
-                                <TextBlock
-                                    x:Name="SelectedMetadataText"
-                                    Margin="0,8,0,0"
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じリリースとして扱います。" />
-                            </StackPanel>
-                        </Grid>
+                            <Grid Grid.Row="1" Margin="0,20,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="48" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
 
-                        <Grid Grid.Row="1" Margin="0,20,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="48" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-
-                            <ListView
-                                x:Name="LeftTrackList"
-                                ItemTemplate="{StaticResource TrackRowTemplate}"
-                                SelectionMode="Single" />
-                            <ListView
-                                x:Name="RightTrackList"
-                                Grid.Column="2"
-                                ItemTemplate="{StaticResource TrackRowTemplate}"
-                                SelectionMode="Single" />
+                                <ListView
+                                    x:Name="LeftTrackList"
+                                    ItemTemplate="{StaticResource TrackRowTemplate}"
+                                    SelectionMode="Single" />
+                                <ListView
+                                    x:Name="RightTrackList"
+                                    Grid.Column="2"
+                                    ItemTemplate="{StaticResource TrackRowTemplate}"
+                                    SelectionMode="Single" />
+                            </Grid>
                         </Grid>
                     </Grid>
-                </Grid>
+                </ScrollViewer>
             </Border>
+
         </Grid>
 
         <Border

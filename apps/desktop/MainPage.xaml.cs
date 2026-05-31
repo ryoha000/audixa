@@ -28,6 +28,7 @@ public sealed partial class MainPage : Page
     private List<LibraryTrack> _playQueue = [];
     private int _playQueueIndex = -1;
     private bool _isImportCdFlowActive;
+    private bool _isReleasePaneOpen = true;
     private PendingDeletedRelease? _pendingDeletedRelease;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _deleteUndoTimer;
 
@@ -42,6 +43,7 @@ public sealed partial class MainPage : Page
         RecentReleasesView.ItemsSource = _releases;
         LeftTrackList.ItemsSource = _leftTracks;
         RightTrackList.ItemsSource = _rightTracks;
+        SetReleasePaneOpen(isOpen: true);
 
         Loaded += MainPage_Loaded;
     }
@@ -73,6 +75,17 @@ public sealed partial class MainPage : Page
         {
             SelectRelease(release);
         }
+    }
+
+    private void CloseReleasePaneButton_Click(object sender, RoutedEventArgs e)
+    {
+        SetReleasePaneOpen(isOpen: false);
+    }
+
+    private void SetReleasePaneOpen(bool isOpen)
+    {
+        _isReleasePaneOpen = isOpen;
+        SelectedReleasePane.Visibility = isOpen ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void DeleteReleaseMenuItem_Click(object sender, RoutedEventArgs e)
@@ -228,12 +241,36 @@ public sealed partial class MainPage : Page
             TextWrapping = TextWrapping.Wrap
         };
         var importPreviewStarted = false;
+        var importPreviewVersion = 0;
+        CancellationTokenSource? importPreviewCancellation = null;
         var importPlaybackStatusText = new TextBlock
         {
             FontSize = 12,
-            Text = "トラックを選択するとCDから一時WAVを作成して下部プレイヤーで再生します。",
+            Text = "トラックを選択するとCDからプレビューを作成して再生します。",
             TextWrapping = TextWrapping.Wrap
         };
+        var previewStopButton = new Button
+        {
+            IsEnabled = false,
+            MinWidth = 88,
+            Padding = new Thickness(10, 5, 10, 5)
+        };
+        ToolTipService.SetToolTip(previewStopButton, "プレビューを停止");
+        var previewStopContent = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8
+        };
+        previewStopContent.Children.Add(new FontIcon
+        {
+            FontSize = 13,
+            Glyph = "\uE71A"
+        });
+        previewStopContent.Children.Add(new TextBlock
+        {
+            Text = "停止"
+        });
+        previewStopButton.Content = previewStopContent;
         var trackPreviewList = new ListView
         {
             Header = "トラック",
@@ -300,8 +337,35 @@ public sealed partial class MainPage : Page
             }, () => dialogIsOpen);
         }
 
+        void StopImportTrackPreview(string statusText)
+        {
+            importPreviewVersion++;
+            importPreviewCancellation?.Cancel();
+            importPreviewCancellation?.Dispose();
+            importPreviewCancellation = null;
+
+            PlayerElement.MediaPlayer.Pause();
+            PlayerElement.MediaPlayer.Source = null;
+            importPreviewStarted = false;
+            previewStopButton.IsEnabled = false;
+            trackPreviewList.SelectedItem = null;
+            importPlaybackStatusText.Text = statusText;
+            NowPlayingTitleText.Text = "停止中";
+            NowPlayingReleaseText.Text = "リリースまたはトラックを選択";
+            SetStatus("待機中");
+        }
+
         async Task PlayImportTrackPreviewAsync(ImportTrackPreview track)
         {
+            importPreviewVersion++;
+            importPreviewCancellation?.Cancel();
+            importPreviewCancellation?.Dispose();
+            importPreviewCancellation = new CancellationTokenSource();
+            var cancellationToken = importPreviewCancellation.Token;
+            var previewVersion = importPreviewVersion;
+            previewStopButton.IsEnabled = true;
+            importPreviewStarted = true;
+
             try
             {
                 var drive = driveBox.SelectedItem as CompactDiscDrive ?? selectedDrive;
@@ -322,9 +386,16 @@ public sealed partial class MainPage : Page
                     drive,
                     track.TrackNumber,
                     previewDirectory,
-                    progress);
+                    progress,
+                    cancellationToken);
 
-                importPreviewStarted = true;
+                if (cancellationToken.IsCancellationRequested ||
+                    previewVersion != importPreviewVersion ||
+                    !dialogIsOpen)
+                {
+                    return;
+                }
+
                 PlayerElement.MediaPlayer.Source = MediaSource.CreateFromUri(new Uri(previewPath));
                 PlayerElement.MediaPlayer.Play();
                 NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
@@ -332,9 +403,19 @@ public sealed partial class MainPage : Page
                 importPlaybackStatusText.Text = $"再生中: {track.TrackNumber:00}. {track.Title}";
                 SetStatus("CDトラックをプレビュー再生中");
             }
+            catch (OperationCanceledException)
+            {
+                if (previewVersion == importPreviewVersion)
+                {
+                    importPlaybackStatusText.Text = "プレビューを停止しました。";
+                    previewStopButton.IsEnabled = false;
+                }
+            }
             catch (Exception ex)
             {
                 importPlaybackStatusText.Text = "プレビュー再生に失敗しました。";
+                previewStopButton.IsEnabled = false;
+                importPreviewStarted = false;
                 await ShowErrorAsync("トラックを再生できませんでした", ex.Message);
                 SetStatus("待機中");
             }
@@ -389,6 +470,10 @@ public sealed partial class MainPage : Page
         {
             selectedCoverArt = coverBox.SelectedItem is CoverOption option ? option.Image : null;
             UpdateCoverPreview(selectedCoverArt);
+        };
+        previewStopButton.Click += (_, _) =>
+        {
+            StopImportTrackPreview("プレビューを停止しました。");
         };
         selectedCoverArt = coverBox.SelectedItem is CoverOption initialCoverOption ? initialCoverOption.Image : null;
         UpdateCoverPreview(selectedCoverArt);
@@ -592,10 +677,10 @@ public sealed partial class MainPage : Page
 
         var availableWidth = ActualWidth > 0 ? ActualWidth : 1280;
         var availableHeight = ActualHeight > 0 ? ActualHeight : 720;
-        var dialogWidth = Math.Min(Math.Max(availableWidth - 160, 720), 1240);
-        var dialogHeight = Math.Min(Math.Max(availableHeight - 120, 480), 860);
+        var dialogWidth = Math.Min(Math.Max(availableWidth - 96, 760), 1240);
+        var dialogHeight = Math.Min(Math.Max(availableHeight - 72, 540), 900);
         var contentWidth = Math.Max(672, dialogWidth - 48);
-        var contentHeight = Math.Max(340, dialogHeight - 150);
+        var contentHeight = Math.Max(420, dialogHeight - 132);
         var form = new Grid
         {
             Width = contentWidth,
@@ -629,16 +714,20 @@ public sealed partial class MainPage : Page
 
         var mainGrid = new Grid { ColumnSpacing = 18 };
         Grid.SetRow(mainGrid, 1);
-        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
+        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
         mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(360) });
         form.Children.Add(mainGrid);
 
-        var coverPanel = new StackPanel { Spacing = 10 };
+        var coverPanel = new Grid { RowSpacing = 8 };
+        coverPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        coverPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        coverPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        coverPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var coverFrame = new Border
         {
-            Width = 260,
-            Height = 260,
+            Width = 220,
+            Height = 220,
             Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
             BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.DimGray),
             BorderThickness = new Thickness(1),
@@ -656,11 +745,26 @@ public sealed partial class MainPage : Page
                 }
             }
         };
+        coverBox.MaxDropDownHeight = Math.Max(160, contentHeight / 2);
         coverPanel.Children.Add(coverFrame);
+        Grid.SetRow(coverPreviewStatusText, 1);
         coverPanel.Children.Add(coverPreviewStatusText);
+        Grid.SetRow(coverBox, 2);
         coverPanel.Children.Add(coverBox);
-        coverPanel.Children.Add(importPlaybackStatusText);
-        mainGrid.Children.Add(coverPanel);
+        var previewControlPanel = new Grid { ColumnSpacing = 8 };
+        previewControlPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        previewControlPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        previewControlPanel.Children.Add(importPlaybackStatusText);
+        Grid.SetColumn(previewStopButton, 1);
+        previewControlPanel.Children.Add(previewStopButton);
+        Grid.SetRow(previewControlPanel, 3);
+        coverPanel.Children.Add(previewControlPanel);
+        mainGrid.Children.Add(new ScrollViewer
+        {
+            Content = coverPanel,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        });
 
         Grid.SetColumn(metadataList, 1);
         mainGrid.Children.Add(metadataList);
@@ -726,10 +830,12 @@ public sealed partial class MainPage : Page
         {
             if (importPreviewStarted)
             {
-                PlayerElement.MediaPlayer.Pause();
-                PlayerElement.MediaPlayer.Source = null;
-                NowPlayingTitleText.Text = "停止中";
-                NowPlayingReleaseText.Text = "リリースまたはトラックを選択";
+                StopImportTrackPreview("プレビューを停止しました。");
+            }
+            else
+            {
+                importPreviewCancellation?.Dispose();
+                importPreviewCancellation = null;
             }
         }
 
@@ -1012,6 +1118,8 @@ public sealed partial class MainPage : Page
         {
             _rightTracks.Add(track);
         }
+
+        SetReleasePaneOpen(isOpen: true);
     }
 
     private async Task ConfirmDeleteReleaseAsync(LibraryRelease release)
@@ -1651,11 +1759,6 @@ public sealed partial class MainPage : Page
                             FontSize="12"
                             Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                             Text="{Binding DetailText}"
-                            TextTrimming="CharacterEllipsis" />
-                        <TextBlock
-                            FontSize="12"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Text="{Binding ReasonText}"
                             TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <TextBlock
