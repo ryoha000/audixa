@@ -33,6 +33,14 @@
                 <Grid.ContextFlyout>
                     <MenuFlyout>
                         <MenuFlyoutItem
+                            Click="EditReleaseMetadataMenuItem_Click"
+                            Tag="{Binding}"
+                            Text="メタデータを編集">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE70F;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem
                             Click="DeleteReleaseMenuItem_Click"
                             Tag="{Binding}"
                             Text="リリースを削除">
@@ -180,6 +188,14 @@
                             <TextBlock Text="CDを取り込む" />
                         </StackPanel>
                     </Button>
+                    <Button
+                        Click="ImportFilesButton_Click"
+                        Style="{StaticResource SidebarButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon FontSize="15" Glyph="&#xE8B7;" />
+                            <TextBlock Text="ファイルを取り込む" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
 
                 <StackPanel Grid.Row="3">
@@ -308,6 +324,7 @@
                             <Grid Grid.Row="2" Margin="0,8,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="220" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock
@@ -317,9 +334,48 @@
                                     Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                     Text="開始しています"
                                     TextTrimming="CharacterEllipsis" />
+                                <StackPanel
+                                    Grid.Column="1"
+                                    Margin="10,0"
+                                    Orientation="Horizontal"
+                                    Spacing="6">
+                                    <Button
+                                        x:Name="PauseImportJobButton"
+                                        Width="32"
+                                        Height="28"
+                                        Padding="0"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Click="PauseImportJobButton_Click"
+                                        ToolTipService.ToolTip="一時停止">
+                                        <FontIcon FontSize="13" Glyph="&#xE769;" />
+                                    </Button>
+                                    <Button
+                                        x:Name="ResumeImportJobButton"
+                                        Width="32"
+                                        Height="28"
+                                        Padding="0"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Click="ResumeImportJobButton_Click"
+                                        ToolTipService.ToolTip="再開">
+                                        <FontIcon FontSize="13" Glyph="&#xE768;" />
+                                    </Button>
+                                    <Button
+                                        x:Name="CancelImportJobButton"
+                                        Width="32"
+                                        Height="28"
+                                        Padding="0"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Click="CancelImportJobButton_Click"
+                                        ToolTipService.ToolTip="キャンセル">
+                                        <FontIcon FontSize="13" Glyph="&#xE711;" />
+                                    </Button>
+                                </StackPanel>
                                 <ProgressBar
                                     x:Name="ImportJobProgressBar"
-                                    Grid.Column="1"
+                                    Grid.Column="2"
                                     Height="4"
                                     VerticalAlignment="Center"
                                     Maximum="1" />
@@ -420,6 +476,7 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
 
                                 <StackPanel>
@@ -443,8 +500,21 @@
                                         Text="音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じリリースとして扱います。" />
                                 </StackPanel>
                                 <Button
-                                    x:Name="CloseReleasePaneButton"
+                                    x:Name="EditReleaseMetadataButton"
                                     Grid.Column="1"
+                                    Width="36"
+                                    Height="32"
+                                    Padding="0"
+                                    Margin="0,0,6,0"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Click="EditReleaseMetadataButton_Click"
+                                    ToolTipService.ToolTip="メタデータを編集">
+                                    <FontIcon FontSize="14" Glyph="&#xE70F;" />
+                                </Button>
+                                <Button
+                                    x:Name="CloseReleasePaneButton"
+                                    Grid.Column="2"
                                     Width="36"
                                     Height="32"
                                     Padding="0"

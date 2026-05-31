@@ -24,6 +24,8 @@ paths:
   /v1/library/manifest:
     get:
       operationId: getLibraryManifest
+      security:
+        - bearerDevice: []
       responses:
         "200":
           description: Current sync manifest for the authenticated library.
@@ -34,6 +36,8 @@ paths:
   /v1/works/{workId}:
     get:
       operationId: getWork
+      security:
+        - bearerDevice: []
       parameters:
         - name: workId
           in: path
@@ -53,6 +57,8 @@ paths:
   /v1/assets/upload-url:
     post:
       operationId: createAssetUploadUrl
+      security:
+        - bearerDevice: []
       requestBody:
         required: true
         content:
@@ -93,6 +99,8 @@ paths:
   /v1/assets/{assetId}/download-url:
     get:
       operationId: createAssetDownloadUrl
+      security:
+        - bearerDevice: []
       parameters:
         - name: assetId
           in: path
@@ -142,7 +150,57 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [deviceId]
+                required: [deviceId, deviceToken, expiresAt]
                 properties:
                   deviceId:
                     type: string
+                    pattern: "^device_[a-z0-9][a-z0-9_-]*$"
+                  deviceToken:
+                    type: string
+                    minLength: 1
+                  expiresAt:
+                    type: string
+                    format: date-time
+  /v1/assets/proxy/upload:
+    put:
+      operationId: proxyAssetUpload
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Uploaded asset confirmation.
+  /v1/assets/proxy/download:
+    get:
+      operationId: proxyAssetDownload
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Asset bytes.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+components:
+  securitySchemes:
+    bearerDevice:
+      type: http
+      scheme: bearer

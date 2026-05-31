@@ -6,6 +6,8 @@ namespace Audixa.Desktop.Services;
 
 public sealed class LibraryStore
 {
+    private readonly ContractCatalogExporter _contractCatalogExporter = new();
+
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         WriteIndented = true,
@@ -38,6 +40,7 @@ public sealed class LibraryStore
 
         return new ObservableCollection<LibraryRelease>(
             (releases ?? [])
+            .Select(NormalizeRelease)
             .OrderByDescending(release => release.ImportedAt)
             .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase));
     }
@@ -58,6 +61,7 @@ public sealed class LibraryStore
         }
 
         File.Move(tempPath, LibraryPath, overwrite: true);
+        await _contractCatalogExporter.ExportAsync(RootPath, releases.Select(NormalizeRelease), cancellationToken);
     }
 
     public string CreateReleaseDirectory(string releaseId)
@@ -70,5 +74,76 @@ public sealed class LibraryStore
     public string GetReleaseDirectory(string releaseId)
     {
         return Path.Combine(ReleasesPath, releaseId);
+    }
+
+    private static LibraryRelease NormalizeRelease(LibraryRelease release)
+    {
+        if (string.IsNullOrWhiteSpace(release.WorkKind))
+        {
+            release.WorkKind = "other";
+        }
+
+        release.Tags = new ObservableCollection<string>(NormalizeTags(release.Tags ?? []));
+        release.Creators ??= [];
+        release.Assets ??= [];
+
+        if (release.Creators.Count == 0 && !string.IsNullOrWhiteSpace(release.CreatorName))
+        {
+            release.Creators.Add(new LibraryCreator
+            {
+                Name = release.CreatorName.Trim(),
+                Roles = ["other"]
+            });
+        }
+
+        foreach (var creator in release.Creators)
+        {
+            if (string.IsNullOrWhiteSpace(creator.Id))
+            {
+                creator.Id = "creator_" + Guid.NewGuid().ToString("n");
+            }
+
+            creator.Name = string.IsNullOrWhiteSpace(creator.Name) ? "Unknown creator" : creator.Name.Trim();
+            creator.Roles = new ObservableCollection<string>(NormalizeRoles(creator.Roles ?? []));
+        }
+
+        foreach (var asset in release.Assets)
+        {
+            if (string.IsNullOrWhiteSpace(asset.Id))
+            {
+                asset.Id = "asset_" + Guid.NewGuid().ToString("n");
+            }
+
+            asset.Kind = string.IsNullOrWhiteSpace(asset.Kind) ? "metadata" : asset.Kind.Trim();
+            asset.Path = string.IsNullOrWhiteSpace(asset.Path) ? "" : asset.Path.Trim();
+            asset.MimeType = string.IsNullOrWhiteSpace(asset.MimeType) ? "application/octet-stream" : asset.MimeType.Trim();
+            asset.StorageKey = string.IsNullOrWhiteSpace(asset.StorageKey) ? "" : asset.StorageKey.Trim();
+        }
+
+        release.CreatorName = release.Creators.Count == 0
+            ? string.IsNullOrWhiteSpace(release.CreatorName) ? "Unknown creator" : release.CreatorName.Trim()
+            : string.Join(" / ", release.Creators.Select(creator => creator.Name));
+
+        return release;
+    }
+
+    private static IEnumerable<string> NormalizeTags(IEnumerable<string> tags)
+    {
+        return tags
+            .Select(tag => tag.Trim())
+            .Where(tag => tag.Length > 0)
+            .Distinct(StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(tag => tag, StringComparer.CurrentCultureIgnoreCase);
+    }
+
+    private static IEnumerable<string> NormalizeRoles(IEnumerable<string> roles)
+    {
+        var normalized = roles
+            .Select(role => role.Trim())
+            .Where(role => role.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return normalized.Count == 0 ? ["other"] : normalized;
     }
 }

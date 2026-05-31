@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Media.Core;
 using Windows.Media.Playback;
+using Windows.Storage.Pickers;
 using Windows.System;
 
 namespace Audixa.Desktop;
@@ -31,6 +32,33 @@ public sealed partial class MainPage : Page
     private bool _isReleasePaneOpen = true;
     private PendingDeletedRelease? _pendingDeletedRelease;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _deleteUndoTimer;
+    private CancellationTokenSource? _activeImportCancellation;
+    private CdRipControl? _activeImportControl;
+
+    private static readonly IReadOnlyList<WorkKindOption> WorkKindOptions =
+    [
+        new("music", "Music"),
+        new("spoken_word", "Spoken word"),
+        new("drama", "Drama"),
+        new("asmr", "ASMR"),
+        new("audiobook", "Audiobook"),
+        new("sound_effect", "Sound effect"),
+        new("other", "Other")
+    ];
+
+    private static readonly IReadOnlyList<CreatorRoleOption> CreatorRoleOptions =
+    [
+        new("author", "Author"),
+        new("circle", "Circle"),
+        new("label", "Label"),
+        new("narrator", "Narrator"),
+        new("voice_actor", "Voice actor"),
+        new("composer", "Composer"),
+        new("performer", "Performer"),
+        new("producer", "Producer"),
+        new("publisher", "Publisher"),
+        new("other", "Other")
+    ];
 
     public MainPage()
     {
@@ -125,6 +153,216 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async void ImportFilesButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Control control)
+        {
+            control.IsEnabled = false;
+        }
+
+        try
+        {
+            await ImportLocalFilesAsync();
+        }
+        finally
+        {
+            if (sender is Control clickedControl)
+            {
+                clickedControl.IsEnabled = true;
+            }
+        }
+    }
+
+    private async Task ImportLocalFilesAsync()
+    {
+        var choiceDialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "ローカル音声を取り込む",
+            Content = "フォルダまたはZIPから、音声と同梱Assetをリリースとして取り込みます。",
+            PrimaryButtonText = "フォルダ",
+            SecondaryButtonText = "ZIP",
+            CloseButtonText = "キャンセル",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        var choice = await choiceDialog.ShowAsync();
+        if (choice == ContentDialogResult.None)
+        {
+            return;
+        }
+
+        string sourcePath;
+        string sourceName;
+        string? tempExtractPath = null;
+        if (choice == ContentDialogResult.Primary)
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            InitializePicker(picker);
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder is null)
+            {
+                return;
+            }
+
+            sourcePath = folder.Path;
+            sourceName = folder.Name;
+        }
+        else
+        {
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add(".zip");
+            InitializePicker(picker);
+            var file = await picker.PickSingleFileAsync();
+            if (file is null)
+            {
+                return;
+            }
+
+            tempExtractPath = Path.Combine(Path.GetTempPath(), "Audixa", "zip-import", Guid.NewGuid().ToString("n"));
+            Directory.CreateDirectory(tempExtractPath);
+            System.IO.Compression.ZipFile.ExtractToDirectory(file.Path, tempExtractPath);
+            sourcePath = tempExtractPath;
+            sourceName = Path.GetFileNameWithoutExtension(file.Name);
+        }
+
+        try
+        {
+            var imported = await CreateReleaseFromLocalPathAsync(sourcePath, sourceName);
+            _releases.Insert(0, imported);
+            await _libraryStore.SaveAsync(_releases);
+            UpdateLibrarySummary();
+            SelectRelease(imported);
+            SetStatus("ローカル音声を取り込みました");
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorAsync("ローカル音声を取り込めませんでした", ex.Message);
+        }
+        finally
+        {
+            if (tempExtractPath is not null && Directory.Exists(tempExtractPath))
+            {
+                Directory.Delete(tempExtractPath, recursive: true);
+            }
+        }
+    }
+
+    private async Task<LibraryRelease> CreateReleaseFromLocalPathAsync(string sourcePath, string sourceName)
+    {
+        var files = Directory.EnumerateFiles(sourcePath, "*", SearchOption.AllDirectories)
+            .OrderBy(path => path, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+        var audioFiles = files.Where(IsImportableAudioFile).ToList();
+        if (audioFiles.Count == 0)
+        {
+            throw new InvalidOperationException("取り込み可能な音声ファイルが見つかりませんでした。");
+        }
+
+        var releaseId = Guid.NewGuid().ToString("n");
+        var releaseDirectory = _libraryStore.CreateReleaseDirectory(releaseId);
+        var release = new LibraryRelease
+        {
+            Id = releaseId,
+            WorkTitle = sourceName,
+            WorkKind = "other",
+            ReleaseTitle = sourceName,
+            CreatorName = "Unknown creator",
+            Creators = [new LibraryCreator { Name = "Unknown creator", Roles = ["other"] }],
+            ReleaseKind = "file_import",
+            ImportedAt = DateTimeOffset.Now,
+            Tracks = []
+        };
+
+        var trackIndex = 1;
+        foreach (var audioFile in audioFiles)
+        {
+            var destination = CopyImportAsset(audioFile, releaseDirectory, "audio", trackIndex);
+            release.Tracks.Add(new LibraryTrack
+            {
+                DiscNumber = 1,
+                TrackNumber = trackIndex,
+                Title = Path.GetFileNameWithoutExtension(audioFile),
+                CreatorName = release.CreatorName,
+                DurationSeconds = 0,
+                AssetPath = destination
+            });
+            trackIndex++;
+        }
+
+        var extraIndex = 1;
+        foreach (var assetFile in files.Except(audioFiles, StringComparer.OrdinalIgnoreCase).Where(IsImportableCompanionAsset))
+        {
+            var kind = GetCompanionAssetKind(assetFile);
+            var destination = CopyImportAsset(assetFile, releaseDirectory, kind, extraIndex);
+            var asset = await ContractCatalogExporter.CreateAssetAsync(release, destination, kind, extraIndex);
+            release.Assets.Add(asset);
+            if (kind == "cover_image" && string.IsNullOrWhiteSpace(release.CoverAssetPath))
+            {
+                release.CoverAssetPath = destination;
+            }
+
+            extraIndex++;
+        }
+
+        return release;
+    }
+
+    private static string CopyImportAsset(string sourcePath, string releaseDirectory, string kind, int index)
+    {
+        var kindDirectory = Path.Combine(releaseDirectory, kind);
+        Directory.CreateDirectory(kindDirectory);
+        var destination = Path.Combine(kindDirectory, $"{index:000}-{SanitizeLocalFileName(Path.GetFileName(sourcePath))}");
+        File.Copy(sourcePath, destination, overwrite: true);
+        return destination;
+    }
+
+    private static bool IsImportableAudioFile(string path)
+    {
+        return Path.GetExtension(path).ToLowerInvariant() is ".wav" or ".flac" or ".opus" or ".ogg" or ".mp3" or ".m4a";
+    }
+
+    private static bool IsImportableCompanionAsset(string path)
+    {
+        return Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp" or ".pdf" or ".cue" or ".lrc" or ".txt" or ".json";
+    }
+
+    private static string GetCompanionAssetKind(string path)
+    {
+        var fileName = Path.GetFileName(path).ToLowerInvariant();
+        return Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".jpg" or ".jpeg" or ".png" or ".webp" => "cover_image",
+            ".pdf" => "booklet",
+            ".cue" => "cue_sheet",
+            ".lrc" or ".txt" when fileName.Contains("lyric", StringComparison.Ordinal) || fileName.Contains("歌詞", StringComparison.Ordinal) => "metadata",
+            ".txt" when fileName.Contains("script", StringComparison.Ordinal) || fileName.Contains("台本", StringComparison.Ordinal) => "metadata",
+            _ => "metadata"
+        };
+    }
+
+    private static string SanitizeLocalFileName(string value)
+    {
+        foreach (var invalid in Path.GetInvalidFileNameChars())
+        {
+            value = value.Replace(invalid, '_');
+        }
+
+        return value;
+    }
+
+    private static void InitializePicker(object picker)
+    {
+        if (App.MainWindow is null)
+        {
+            return;
+        }
+
+        WinRT.Interop.InitializeWithWindow.Initialize(
+            picker,
+            WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+    }
+
     private async Task ImportCdAsync()
     {
         IReadOnlyList<CompactDiscDrive> drives;
@@ -158,6 +396,9 @@ public sealed partial class MainPage : Page
         var defaultWorkTitle = defaultTitle;
         var defaultReleaseTitle = defaultTitle;
         var defaultCreatorName = "不明なクリエイター";
+        var defaultWorkKind = InferWorkKind(discMetadata);
+        var defaultCreatorRole = InferCreatorRole(discMetadata);
+        var defaultTags = InferTags(discMetadata);
         CoverArtImage? selectedCoverArt = null;
         var coverSelectionVersion = 0;
         var dialogIsOpen = false;
@@ -190,6 +431,26 @@ public sealed partial class MainPage : Page
             Header = "クリエイター",
             Text = defaultCreatorName,
             PlaceholderText = "クリエイター、サークル、ナレーター、レーベル、出版社"
+        };
+        var workKindBox = new ComboBox
+        {
+            Header = "Work kind",
+            ItemsSource = WorkKindOptions,
+            SelectedItem = FindWorkKindOption(defaultWorkKind),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var creatorRoleBox = new ComboBox
+        {
+            Header = "Creator role",
+            ItemsSource = CreatorRoleOptions,
+            SelectedItem = FindCreatorRoleOption(defaultCreatorRole),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var tagsBox = new TextBox
+        {
+            Header = "Tags",
+            Text = string.Join(", ", defaultTags),
+            PlaceholderText = "例: spoken-word, cd-import"
         };
         var coverOptions = CreateCoverOptions([]);
         var metadataSearchBox = new TextBox
@@ -306,6 +567,9 @@ public sealed partial class MainPage : Page
             defaultWorkTitle = option.Metadata?.WorkTitle ?? defaultTitle;
             defaultReleaseTitle = option.Metadata?.ReleaseTitle ?? defaultTitle;
             defaultCreatorName = option.Metadata?.CreatorName ?? "不明なクリエイター";
+            defaultWorkKind = InferWorkKind(option.Metadata);
+            defaultCreatorRole = InferCreatorRole(option.Metadata);
+            defaultTags = InferTags(option.Metadata);
             if (updateFields)
             {
                 try
@@ -314,6 +578,9 @@ public sealed partial class MainPage : Page
                     workTitleBox.Text = defaultWorkTitle;
                     releaseTitleBox.Text = defaultReleaseTitle;
                     creatorBox.Text = defaultCreatorName;
+                    workKindBox.SelectedItem = FindWorkKindOption(defaultWorkKind);
+                    creatorRoleBox.SelectedItem = FindCreatorRoleOption(defaultCreatorRole);
+                    tagsBox.Text = string.Join(", ", defaultTags);
                 }
                 finally
                 {
@@ -436,6 +703,27 @@ public sealed partial class MainPage : Page
             }
         };
         creatorBox.TextChanged += (_, _) =>
+        {
+            if (!suppressFieldEditTracking)
+            {
+                userEditedFields = true;
+            }
+        };
+        workKindBox.SelectionChanged += (_, _) =>
+        {
+            if (!suppressFieldEditTracking)
+            {
+                userEditedFields = true;
+            }
+        };
+        creatorRoleBox.SelectionChanged += (_, _) =>
+        {
+            if (!suppressFieldEditTracking)
+            {
+                userEditedFields = true;
+            }
+        };
+        tagsBox.TextChanged += (_, _) =>
         {
             if (!suppressFieldEditTracking)
             {
@@ -779,6 +1067,9 @@ public sealed partial class MainPage : Page
         fieldsPanel.Children.Add(workTitleBox);
         fieldsPanel.Children.Add(releaseTitleBox);
         fieldsPanel.Children.Add(creatorBox);
+        fieldsPanel.Children.Add(workKindBox);
+        fieldsPanel.Children.Add(creatorRoleBox);
+        fieldsPanel.Children.Add(tagsBox);
         detailPanel.Children.Add(fieldsPanel);
         Grid.SetRow(trackPreviewList, 1);
         detailPanel.Children.Add(trackPreviewList);
@@ -853,13 +1144,21 @@ public sealed partial class MainPage : Page
         var releaseId = Guid.NewGuid().ToString("n");
         var releaseDirectory = _libraryStore.CreateReleaseDirectory(releaseId);
         discMetadata = await ResolveSelectedMetadataDetailAsync(selectedDrive, discMetadata);
+        using var ripControl = new CdRipControl();
+        using var ripCancellation = new CancellationTokenSource();
+        _activeImportControl = ripControl;
+        _activeImportCancellation = ripCancellation;
         var request = new CdRipRequest(
             selectedDrive,
             NormalizeRequired(workTitleBox.Text, defaultWorkTitle),
             NormalizeRequired(releaseTitleBox.Text, defaultReleaseTitle),
             NormalizeRequired(creatorBox.Text, defaultCreatorName),
+            (workKindBox.SelectedItem as WorkKindOption)?.Value ?? defaultWorkKind,
+            [(creatorRoleBox.SelectedItem as CreatorRoleOption)?.Value ?? defaultCreatorRole],
+            ParseTags(tagsBox.Text),
             releaseDirectory,
-            discMetadata);
+            discMetadata,
+            ripControl);
 
         try
         {
@@ -872,13 +1171,18 @@ public sealed partial class MainPage : Page
                 SetStatus(ripProgress.Message);
             });
 
-            var release = await Task.Run(() => _cdRippingService.RipAsync(request, progress).GetAwaiter().GetResult());
+            var release = await Task.Run(() => _cdRippingService.RipAsync(request, progress, ripCancellation.Token).GetAwaiter().GetResult(), ripCancellation.Token);
             await SaveCoverArtAsync(release, selectedCoverArt, releaseDirectory);
             _releases.Insert(0, release);
             await _libraryStore.SaveAsync(_releases);
             UpdateLibrarySummary();
             SelectRelease(release);
             SetStatus("CD取り込みが完了しました");
+        }
+        catch (OperationCanceledException)
+        {
+            SetStatus("CD取り込みをキャンセルしました");
+            await ShowMessageAsync("CD取り込みをキャンセルしました", "途中まで作成されたファイルはリリース保存フォルダに残る場合があります。");
         }
         catch (Exception ex)
         {
@@ -887,6 +1191,8 @@ public sealed partial class MainPage : Page
         }
         finally
         {
+            _activeImportControl = null;
+            _activeImportCancellation = null;
             HideImportJob();
         }
     }
@@ -913,6 +1219,9 @@ public sealed partial class MainPage : Page
     private void ShowImportJob(string releaseTitle, string trackText, string detailText, double percent)
     {
         ImportJobPanel.Visibility = Visibility.Visible;
+        PauseImportJobButton.IsEnabled = true;
+        ResumeImportJobButton.IsEnabled = false;
+        CancelImportJobButton.IsEnabled = true;
         ImportJobTitleText.Text = "CDを取り込み中";
         ImportJobReleaseText.Text = releaseTitle;
         UpdateImportJobStep(trackText, detailText, percent);
@@ -922,6 +1231,35 @@ public sealed partial class MainPage : Page
     {
         ImportJobPanel.Visibility = Visibility.Collapsed;
         ImportJobProgressBar.Value = 0;
+        PauseImportJobButton.IsEnabled = false;
+        ResumeImportJobButton.IsEnabled = false;
+        CancelImportJobButton.IsEnabled = false;
+    }
+
+    private void PauseImportJobButton_Click(object sender, RoutedEventArgs e)
+    {
+        _activeImportControl?.Pause();
+        PauseImportJobButton.IsEnabled = false;
+        ResumeImportJobButton.IsEnabled = true;
+        SetStatus("CD取り込みを一時停止しました");
+        UpdateImportJobStep("一時停止中", "再開ボタンで読み取りを続けます", ImportJobProgressBar.Value);
+    }
+
+    private void ResumeImportJobButton_Click(object sender, RoutedEventArgs e)
+    {
+        _activeImportControl?.Resume();
+        PauseImportJobButton.IsEnabled = true;
+        ResumeImportJobButton.IsEnabled = false;
+        SetStatus("CD取り込みを再開しました");
+    }
+
+    private void CancelImportJobButton_Click(object sender, RoutedEventArgs e)
+    {
+        _activeImportCancellation?.Cancel();
+        _activeImportControl?.Resume();
+        CancelImportJobButton.IsEnabled = false;
+        SetStatus("CD取り込みをキャンセル中");
+        UpdateImportJobStep("キャンセル中", "現在の読み取りを停止しています", ImportJobProgressBar.Value);
     }
 
     private void UpdateImportJobProgress(CdRipProgress progress)
@@ -1097,15 +1435,17 @@ public sealed partial class MainPage : Page
             SelectedMetadataText.Text = "音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じリリースとして扱います。";
             SelectedReleaseStatsText.Text = "リリースが選択されていません";
             PlayReleaseButton.IsEnabled = false;
+            EditReleaseMetadataButton.IsEnabled = false;
             SelectedCoverImage.Source = null;
             return;
         }
 
         SelectedReleaseTitleText.Text = release.ReleaseTitle;
-        SelectedCreatorText.Text = release.CreatorName;
+        SelectedCreatorText.Text = release.CreatorLine;
         SelectedMetadataText.Text = release.MetadataLine;
         SelectedReleaseStatsText.Text = $"{release.TrackCount} トラック / {release.TotalDurationText}";
         PlayReleaseButton.IsEnabled = release.Tracks.Count > 0;
+        EditReleaseMetadataButton.IsEnabled = true;
         SelectedCoverImage.Source = CreateBitmapImage(release.CoverAssetPath);
 
         var splitIndex = (int)Math.Ceiling(release.Tracks.Count / 2.0);
@@ -1120,6 +1460,228 @@ public sealed partial class MainPage : Page
         }
 
         SetReleasePaneOpen(isOpen: true);
+    }
+
+    private async void EditReleaseMetadataButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedRelease is not null)
+        {
+            await ShowReleaseMetadataEditorAsync(_selectedRelease);
+        }
+    }
+
+    private async void EditReleaseMetadataMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { Tag: LibraryRelease release })
+        {
+            await ShowReleaseMetadataEditorAsync(release);
+        }
+    }
+
+    private async Task ShowReleaseMetadataEditorAsync(LibraryRelease release)
+    {
+        if (!_releases.Contains(release))
+        {
+            return;
+        }
+
+        var originalWorkKind = release.WorkKind;
+        var originalCreatorName = release.CreatorName;
+        var originalCreators = CloneCreators(release.Creators);
+        var originalTags = release.Tags.ToList();
+
+        var kindBox = new ComboBox
+        {
+            Header = "Work kind",
+            ItemsSource = WorkKindOptions,
+            SelectedItem = FindWorkKindOption(release.WorkKind),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var tagsBox = new TextBox
+        {
+            Header = "Tags",
+            Text = string.Join(", ", release.Tags),
+            PlaceholderText = "comma / newline separated"
+        };
+        var creatorRowsPanel = new StackPanel { Spacing = 12 };
+        var creatorRows = new List<CreatorEditorRow>();
+        var validationText = new TextBlock
+        {
+            FontSize = 12,
+            Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Firebrick),
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed
+        };
+
+        void AddCreatorRow(string name, IEnumerable<string> roles)
+        {
+            var selectedRoles = roles
+                .Where(role => !string.IsNullOrWhiteSpace(role))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (selectedRoles.Count == 0)
+            {
+                selectedRoles.Add("other");
+            }
+
+            var nameBox = new TextBox
+            {
+                Header = "Creator",
+                Text = name,
+                PlaceholderText = "Creator name",
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            var roleChecks = new List<CheckBox>();
+            var roleGrid = CreateCreatorRoleCheckGrid(selectedRoles, roleChecks);
+            var removeButton = new Button
+            {
+                Width = 32,
+                Height = 32,
+                Padding = new Thickness(0),
+                Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderThickness = new Thickness(0)
+            };
+            ToolTipService.SetToolTip(removeButton, "Creatorを削除");
+            removeButton.Content = new FontIcon
+            {
+                FontSize = 14,
+                Glyph = "\uE74D"
+            };
+
+            var headerGrid = new Grid { ColumnSpacing = 8 };
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            headerGrid.Children.Add(nameBox);
+            Grid.SetColumn(removeButton, 1);
+            headerGrid.Children.Add(removeButton);
+
+            var rowPanel = new StackPanel { Spacing = 6 };
+            rowPanel.Children.Add(headerGrid);
+            rowPanel.Children.Add(new TextBlock
+            {
+                Text = "Roles",
+                FontSize = 12,
+                Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.DimGray)
+            });
+            rowPanel.Children.Add(roleGrid);
+            var row = new CreatorEditorRow(rowPanel, nameBox, roleChecks);
+            creatorRows.Add(row);
+            creatorRowsPanel.Children.Add(rowPanel);
+
+            removeButton.Click += (_, _) =>
+            {
+                if (creatorRows.Count <= 1)
+                {
+                    validationText.Text = "Creatorは1件以上必要です。";
+                    validationText.Visibility = Visibility.Visible;
+                    return;
+                }
+
+                creatorRows.Remove(row);
+                creatorRowsPanel.Children.Remove(rowPanel);
+                validationText.Visibility = Visibility.Collapsed;
+            };
+        }
+
+        var sourceCreators = release.Creators.Count == 0
+            ? new List<LibraryCreator> { new() { Name = release.CreatorName, Roles = ["other"] } }
+            : release.Creators.ToList();
+        foreach (var creator in sourceCreators)
+        {
+            AddCreatorRow(creator.Name, creator.Roles);
+        }
+
+        var addCreatorButton = new Button();
+        var addCreatorContent = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8
+        };
+        addCreatorContent.Children.Add(new FontIcon
+        {
+            FontSize = 14,
+            Glyph = "\uE710"
+        });
+        addCreatorContent.Children.Add(new TextBlock
+        {
+            Text = "Creatorを追加"
+        });
+        addCreatorButton.Content = addCreatorContent;
+        addCreatorButton.Click += (_, _) =>
+        {
+            AddCreatorRow("", ["other"]);
+        };
+
+        var contentPanel = new StackPanel { Spacing = 14 };
+        contentPanel.Children.Add(kindBox);
+        contentPanel.Children.Add(creatorRowsPanel);
+        contentPanel.Children.Add(addCreatorButton);
+        contentPanel.Children.Add(tagsBox);
+        contentPanel.Children.Add(validationText);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "メタデータを編集",
+            Content = new ScrollViewer
+            {
+                Width = Math.Min(Math.Max(ActualWidth - 160, 460), 640),
+                MaxHeight = Math.Min(Math.Max(ActualHeight - 220, 360), 620),
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = contentPanel
+            },
+            PrimaryButtonText = "保存",
+            CloseButtonText = "キャンセル",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            var creators = ReadCreatorRows(creatorRows).ToList();
+            if (creators.Count == 0)
+            {
+                validationText.Text = "Creator名を1件以上入力してください。";
+                validationText.Visibility = Visibility.Visible;
+                args.Cancel = true;
+                return;
+            }
+
+            if (creators.Any(creator => creator.Roles.Count == 0))
+            {
+                validationText.Text = "各Creatorに1つ以上のroleを選択してください。";
+                validationText.Visibility = Visibility.Visible;
+                args.Cancel = true;
+            }
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        release.WorkKind = (kindBox.SelectedItem as WorkKindOption)?.Value ?? "other";
+        release.Creators = new ObservableCollection<LibraryCreator>(ReadCreatorRows(creatorRows));
+        release.CreatorName = string.Join(" / ", release.Creators.Select(creator => creator.Name));
+        release.Tags = new ObservableCollection<string>(ParseTags(tagsBox.Text));
+
+        try
+        {
+            await _libraryStore.SaveAsync(_releases);
+            RefreshRecentReleaseBindings();
+            SelectRelease(release);
+            SetStatus("メタデータを保存しました");
+        }
+        catch (Exception ex)
+        {
+            release.WorkKind = originalWorkKind;
+            release.CreatorName = originalCreatorName;
+            release.Creators = new ObservableCollection<LibraryCreator>(originalCreators);
+            release.Tags = new ObservableCollection<string>(originalTags);
+            RefreshRecentReleaseBindings();
+            SelectRelease(release);
+            await ShowErrorAsync("メタデータを保存できませんでした", ex.Message);
+        }
     }
 
     private async Task ConfirmDeleteReleaseAsync(LibraryRelease release)
@@ -1615,9 +2177,180 @@ public sealed partial class MainPage : Page
         await ShowMessageAsync(title, message);
     }
 
+    private void RefreshRecentReleaseBindings()
+    {
+        var selected = RecentReleasesView.SelectedItem;
+        RecentReleasesView.ItemsSource = null;
+        RecentReleasesView.ItemsSource = _releases;
+        RecentReleasesView.SelectedItem = selected;
+    }
+
+    private static Grid CreateCreatorRoleCheckGrid(
+        ISet<string> selectedRoles,
+        ICollection<CheckBox> roleChecks)
+    {
+        var grid = new Grid
+        {
+            ColumnSpacing = 12,
+            RowSpacing = 2
+        };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        for (var index = 0; index < CreatorRoleOptions.Count; index++)
+        {
+            if (index % 2 == 0)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            }
+
+            var option = CreatorRoleOptions[index];
+            var checkBox = new CheckBox
+            {
+                Content = option.Label,
+                Tag = option.Value,
+                IsChecked = selectedRoles.Contains(option.Value)
+            };
+            roleChecks.Add(checkBox);
+            Grid.SetRow(checkBox, index / 2);
+            Grid.SetColumn(checkBox, index % 2);
+            grid.Children.Add(checkBox);
+        }
+
+        return grid;
+    }
+
+    private static IEnumerable<LibraryCreator> ReadCreatorRows(IEnumerable<CreatorEditorRow> rows)
+    {
+        return rows
+            .Select(row =>
+            {
+                var name = row.NameBox.Text.Trim();
+                var roles = row.RoleChecks
+                    .Where(checkBox => checkBox.IsChecked == true)
+                    .Select(checkBox => checkBox.Tag?.ToString())
+                    .Where(role => !string.IsNullOrWhiteSpace(role))
+                    .Select(role => role!)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    return null;
+                }
+
+                return new LibraryCreator
+                {
+                    Name = name,
+                    Roles = new ObservableCollection<string>(roles.Count == 0 ? ["other"] : roles)
+                };
+            })
+            .Where(creator => creator is not null)
+            .Select(creator => creator!);
+    }
+
+    private static List<LibraryCreator> CloneCreators(IEnumerable<LibraryCreator> creators)
+    {
+        return creators
+            .Select(creator => new LibraryCreator
+            {
+                Id = creator.Id,
+                Name = creator.Name,
+                Roles = new ObservableCollection<string>(creator.Roles)
+            })
+            .ToList();
+    }
+
     private static string NormalizeRequired(string value, string fallback)
     {
         return string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
+    }
+
+    private static IReadOnlyList<string> ParseTags(string value)
+    {
+        return value
+            .Split([',', '\n', '\r', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(tag => tag.Length > 0)
+            .Distinct(StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(tag => tag, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    private static string InferWorkKind(DiscMetadata? metadata)
+    {
+        var haystack = $"{metadata?.ReleaseTitle} {metadata?.WorkTitle} {metadata?.Genre}".ToLowerInvariant();
+        if (haystack.Contains("asmr", StringComparison.Ordinal))
+        {
+            return "asmr";
+        }
+
+        if (haystack.Contains("drama", StringComparison.Ordinal) || haystack.Contains("ドラマ", StringComparison.Ordinal))
+        {
+            return "drama";
+        }
+
+        if (haystack.Contains("audiobook", StringComparison.Ordinal) || haystack.Contains("朗読", StringComparison.Ordinal))
+        {
+            return "audiobook";
+        }
+
+        if (haystack.Contains("spoken", StringComparison.Ordinal))
+        {
+            return "spoken_word";
+        }
+
+        if (haystack.Contains("soundtrack", StringComparison.Ordinal) ||
+            haystack.Contains("anime", StringComparison.Ordinal) ||
+            haystack.Contains("music", StringComparison.Ordinal))
+        {
+            return "music";
+        }
+
+        return "other";
+    }
+
+    private static string InferCreatorRole(DiscMetadata? metadata)
+    {
+        var workKind = InferWorkKind(metadata);
+        return workKind switch
+        {
+            "spoken_word" or "audiobook" => "narrator",
+            "drama" or "asmr" => "circle",
+            "music" => "performer",
+            _ => "other"
+        };
+    }
+
+    private static IReadOnlyList<string> InferTags(DiscMetadata? metadata)
+    {
+        var tags = new List<string> { "cd-import" };
+        if (!string.IsNullOrWhiteSpace(metadata?.Genre))
+        {
+            tags.Add(metadata.Genre);
+        }
+
+        var kind = InferWorkKind(metadata);
+        if (kind != "other")
+        {
+            tags.Add(kind);
+        }
+
+        return tags
+            .Distinct(StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(tag => tag, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    private static WorkKindOption FindWorkKindOption(string value)
+    {
+        return WorkKindOptions.FirstOrDefault(option => option.Value == value) ??
+            WorkKindOptions.First(option => option.Value == "other");
+    }
+
+    private static CreatorRoleOption FindCreatorRoleOption(string value)
+    {
+        return CreatorRoleOptions.FirstOrDefault(option => option.Value == value) ??
+            CreatorRoleOptions.First(option => option.Value == "other");
     }
 
     private static List<MetadataOption> CreateMetadataOptions(IReadOnlyList<DiscMetadataCandidate> candidates)
@@ -1921,6 +2654,21 @@ public sealed partial class MainPage : Page
     private sealed record PendingDeletedRelease(LibraryRelease Release, int Index);
 
     private sealed record ReleaseDeleteStats(int AssetCount, string LocalFileSizeText);
+
+    private sealed record WorkKindOption(string Value, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private sealed record CreatorRoleOption(string Value, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private sealed record CreatorEditorRow(
+        FrameworkElement Container,
+        TextBox NameBox,
+        IReadOnlyList<CheckBox> RoleChecks);
 
     private static List<CoverOption> CreateCoverOptions(IReadOnlyList<CoverArtCandidate> candidates)
     {

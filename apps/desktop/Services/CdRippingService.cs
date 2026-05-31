@@ -21,8 +21,41 @@ public sealed record CdRipRequest(
     string WorkTitle,
     string ReleaseTitle,
     string CreatorName,
+    string WorkKind,
+    IReadOnlyList<string> CreatorRoles,
+    IReadOnlyList<string> Tags,
     string DestinationDirectory,
-    DiscMetadata? Metadata = null);
+    DiscMetadata? Metadata = null,
+    CdRipControl? Control = null);
+
+public sealed class CdRipControl : IDisposable
+{
+    private readonly ManualResetEventSlim _pauseGate = new(initialState: true);
+
+    public bool IsPaused { get; private set; }
+
+    public void Pause()
+    {
+        IsPaused = true;
+        _pauseGate.Reset();
+    }
+
+    public void Resume()
+    {
+        IsPaused = false;
+        _pauseGate.Set();
+    }
+
+    public void WaitIfPaused(CancellationToken cancellationToken)
+    {
+        _pauseGate.Wait(cancellationToken);
+    }
+
+    public void Dispose()
+    {
+        _pauseGate.Dispose();
+    }
+}
 
 public sealed record CdRipProgress(
     string Message,
@@ -107,8 +140,18 @@ public sealed class CdRippingService
         {
             Id = Path.GetFileName(request.DestinationDirectory),
             WorkTitle = request.WorkTitle.Trim(),
+            WorkKind = NormalizeWorkKind(request.WorkKind),
             ReleaseTitle = request.ReleaseTitle.Trim(),
             CreatorName = request.CreatorName.Trim(),
+            Creators =
+            [
+                new LibraryCreator
+                {
+                    Name = request.CreatorName.Trim(),
+                    Roles = new ObservableCollection<string>(NormalizeRoles(request.CreatorRoles))
+                }
+            ],
+            Tags = new ObservableCollection<string>(NormalizeTags(request.Tags)),
             ReleaseKind = "CD",
             Genre = request.Metadata?.Genre,
             ReleaseYear = request.Metadata?.ReleaseYear,
@@ -129,7 +172,7 @@ public sealed class CdRippingService
             var title = NormalizeRequired(metadataTrack?.Title, $"Track {track.Number:00}");
             var creatorName = NormalizeRequired(metadataTrack?.CreatorName, request.CreatorName.Trim());
             var fileName = $"{track.Number:00} - {SanitizeFileName(title)}.wav";
-            var filePath = Path.Combine(request.DestinationDirectory, fileName);
+            var wavPath = Path.Combine(request.DestinationDirectory, fileName);
             var displayTrackNumber = index + 1;
 
             progress?.Report(new CdRipProgress(
@@ -139,8 +182,9 @@ public sealed class CdRippingService
                 tracks.Count,
                 title));
 
-            RipTrack(handle, track, filePath, sectorsRead =>
+            RipTrackWithRetry(handle, track, wavPath, sectorsRead =>
             {
+                request.Control?.WaitIfPaused(cancellationToken);
                 rippedSectors += sectorsRead;
                 progress?.Report(new CdRipProgress(
                     $"{title} を取り込み中",
@@ -148,7 +192,11 @@ public sealed class CdRippingService
                     displayTrackNumber,
                     tracks.Count,
                     title));
-            }, cancellationToken);
+            }, progress, displayTrackNumber, tracks.Count, title, request.Control, cancellationToken);
+
+            ValidateRippedTrack(wavPath);
+            var finalPath = await TryEncodeFlacAsync(wavPath, progress, displayTrackNumber, tracks.Count, title, cancellationToken);
+            ValidateRippedTrack(finalPath);
 
             release.Tracks.Add(new LibraryTrack
             {
@@ -157,7 +205,7 @@ public sealed class CdRippingService
                 Title = title,
                 CreatorName = creatorName,
                 DurationSeconds = track.DurationSeconds,
-                AssetPath = filePath
+                AssetPath = finalPath
             });
         }
 
@@ -208,11 +256,47 @@ public sealed class CdRippingService
                     track.SectorCount == 0 ? 0 : Math.Min(0.999, (double)sectorsRead / track.SectorCount),
                     trackNumber,
                     tracks.Count));
-            }, cancellationToken);
+            }, control: null, cancellationToken);
 
             progress?.Report(new CdRipProgress("プレビューを再生できます", 1, trackNumber, tracks.Count));
             return previewPath;
         }, cancellationToken);
+    }
+
+    private static void RipTrackWithRetry(
+        SafeFileHandle handle,
+        CdTrackToc track,
+        string filePath,
+        Action<int> onSectorsRead,
+        IProgress<CdRipProgress>? progress,
+        int displayTrackNumber,
+        int trackCount,
+        string title,
+        CdRipControl? control,
+        CancellationToken cancellationToken)
+    {
+        const int maxAttempts = 2;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                RipTrack(handle, track, filePath, onSectorsRead, control, cancellationToken);
+                return;
+            }
+            catch when (attempt < maxAttempts && !cancellationToken.IsCancellationRequested)
+            {
+                progress?.Report(new CdRipProgress(
+                    $"{title} の読み取りに失敗したため再試行中",
+                    0,
+                    displayTrackNumber,
+                    trackCount,
+                    title));
+                if (File.Exists(filePath))
+                {
+                    File.Delete(filePath);
+                }
+            }
+        }
     }
 
     private static void RipTrack(
@@ -220,6 +304,7 @@ public sealed class CdRippingService
         CdTrackToc track,
         string filePath,
         Action<int> onSectorsRead,
+        CdRipControl? control,
         CancellationToken cancellationToken)
     {
         const int sectorsPerRead = 16;
@@ -235,6 +320,7 @@ public sealed class CdRippingService
         while (remaining > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            control?.WaitIfPaused(cancellationToken);
 
             var sectorsToRead = Math.Min(sectorsPerRead, remaining);
             var bytesRead = ReadRawSectors(handle, currentLba, sectorsToRead, buffer);
@@ -252,6 +338,79 @@ public sealed class CdRippingService
 
         output.Position = 0;
         WriteWavHeader(output, audioBytes);
+    }
+
+    private static void ValidateRippedTrack(string filePath)
+    {
+        var info = new FileInfo(filePath);
+        if (!info.Exists || info.Length <= 44)
+        {
+            throw new IOException($"Ripped audio file is empty or invalid: {filePath}");
+        }
+    }
+
+    private static async Task<string> TryEncodeFlacAsync(
+        string wavPath,
+        IProgress<CdRipProgress>? progress,
+        int displayTrackNumber,
+        int trackCount,
+        string title,
+        CancellationToken cancellationToken)
+    {
+        var flacPath = Path.ChangeExtension(wavPath, ".flac");
+        var encoder = FindExecutable("flac.exe") ?? FindExecutable("flac") ?? FindExecutable("ffmpeg.exe") ?? FindExecutable("ffmpeg");
+        if (encoder is null)
+        {
+            progress?.Report(new CdRipProgress(
+                $"{title} はWAVで保存しました（FLAC encoderが見つかりません）",
+                1,
+                displayTrackNumber,
+                trackCount,
+                title));
+            return wavPath;
+        }
+
+        progress?.Report(new CdRipProgress(
+            $"{title} をFLACへエンコード中",
+            1,
+            displayTrackNumber,
+            trackCount,
+            title));
+
+        var isFfmpeg = Path.GetFileNameWithoutExtension(encoder).Equals("ffmpeg", StringComparison.OrdinalIgnoreCase);
+        var arguments = isFfmpeg
+            ? $"-y -i \"{wavPath}\" -compression_level 8 \"{flacPath}\""
+            : $"-f --best -o \"{flacPath}\" \"{wavPath}\"";
+        using var process = new System.Diagnostics.Process
+        {
+            StartInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = encoder,
+                Arguments = arguments,
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true
+            }
+        };
+        process.Start();
+        await process.WaitForExitAsync(cancellationToken);
+        if (process.ExitCode != 0 || !File.Exists(flacPath) || new FileInfo(flacPath).Length == 0)
+        {
+            return wavPath;
+        }
+
+        File.Delete(wavPath);
+        return flacPath;
+    }
+
+    private static string? FindExecutable(string executable)
+    {
+        var paths = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        return paths
+            .Select(path => Path.Combine(path, executable))
+            .FirstOrDefault(File.Exists);
     }
 
     private static IReadOnlyList<CdTrackToc> ReadAudioTracks(SafeFileHandle handle)
@@ -415,6 +574,33 @@ public sealed class CdRippingService
     private static string NormalizeRequired(string? value, string fallback)
     {
         return string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
+    }
+
+    private static string NormalizeWorkKind(string? value)
+    {
+        return value is "music" or "spoken_word" or "drama" or "asmr" or "audiobook" or "sound_effect" or "other"
+            ? value
+            : "other";
+    }
+
+    private static IEnumerable<string> NormalizeTags(IEnumerable<string> tags)
+    {
+        return tags
+            .Select(tag => tag.Trim())
+            .Where(tag => tag.Length > 0)
+            .Distinct(StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(tag => tag, StringComparer.CurrentCultureIgnoreCase);
+    }
+
+    private static IEnumerable<string> NormalizeRoles(IEnumerable<string> roles)
+    {
+        var normalized = roles
+            .Select(role => role.Trim())
+            .Where(role => role.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return normalized.Count == 0 ? ["other"] : normalized;
     }
 
     private static Win32Exception CreateWin32Exception(string message)

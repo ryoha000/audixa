@@ -7,8 +7,12 @@ public sealed class LibraryRelease
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("n");
     public string WorkTitle { get; set; } = "Untitled work";
+    public string WorkKind { get; set; } = "other";
     public string ReleaseTitle { get; set; } = "Untitled release";
     public string CreatorName { get; set; } = "Unknown creator";
+    public ObservableCollection<LibraryCreator> Creators { get; set; } = [];
+    public ObservableCollection<string> Tags { get; set; } = [];
+    public ObservableCollection<LibraryAsset> Assets { get; set; } = [];
     public string ReleaseKind { get; set; } = "CD";
     public string? Genre { get; set; }
     public int? ReleaseYear { get; set; }
@@ -69,6 +73,8 @@ public sealed class LibraryRelease
         get
         {
             var parts = new List<string>();
+            parts.Add(FormatWorkKind(WorkKind));
+
             if (!string.IsNullOrWhiteSpace(Genre))
             {
                 parts.Add(Genre);
@@ -80,9 +86,64 @@ public sealed class LibraryRelease
             }
 
             parts.Add(ReleaseKind);
+            if (Tags.Count > 0)
+            {
+                parts.Add(string.Join(", ", Tags.Take(3)));
+            }
+
             return string.Join(" · ", parts);
         }
     }
+
+    public string CreatorLine
+    {
+        get
+        {
+            if (Creators.Count == 0)
+            {
+                return CreatorName;
+            }
+
+            return string.Join(" · ", Creators.Select(creator =>
+            {
+                var roles = creator.Roles.Count == 0 ? "other" : string.Join("/", creator.Roles);
+                return $"{creator.Name} ({roles})";
+            }));
+        }
+    }
+
+    public static string FormatWorkKind(string? kind)
+    {
+        return kind switch
+        {
+            "music" => "Music",
+            "spoken_word" => "Spoken word",
+            "drama" => "Drama",
+            "asmr" => "ASMR",
+            "audiobook" => "Audiobook",
+            "sound_effect" => "Sound effect",
+            "other" => "Other",
+            _ => "Other"
+        };
+    }
+}
+
+public sealed class LibraryCreator
+{
+    public string Id { get; set; } = "creator_" + Guid.NewGuid().ToString("n");
+    public string Name { get; set; } = "Unknown creator";
+    public ObservableCollection<string> Roles { get; set; } = ["other"];
+}
+
+public sealed class LibraryAsset
+{
+    public string Id { get; set; } = "asset_" + Guid.NewGuid().ToString("n");
+    public string Kind { get; set; } = "metadata";
+    public string Path { get; set; } = "";
+    public string StorageKey { get; set; } = "";
+    public string Sha256 { get; set; } = "";
+    public string MimeType { get; set; } = "application/octet-stream";
+    public long ByteLength { get; set; }
 }
 
 public sealed class LibraryTrack
