@@ -33,6 +33,30 @@ enum class QueueMode {
     Track
 }
 
+enum class LibrarySortMode(val label: String) {
+    Updated("Recently updated"),
+    Title("Title"),
+    Progress("Progress")
+}
+
+enum class LibraryViewMode {
+    List,
+    Grid
+}
+
+data class AudixaUserPreferences(
+    val skipIntervalSeconds: Int = 30,
+    val playbackSpeed: Float = 1.0f,
+    val resumeBehavior: String = "Ask",
+    val themeMode: String = "System",
+    val listDensity: String = "Comfortable",
+    val artworkSize: String = "Medium",
+    val showTags: Boolean = true,
+    val showCreatorLabels: Boolean = true,
+    val explicitContent: Boolean = false,
+    val autoUpdateMetadata: Boolean = true
+)
+
 data class TrackPlaybackUi(
     val track: TrackEntity,
     val state: PlaybackStateEntity?
@@ -56,6 +80,9 @@ data class AudixaUiState(
     val sleepTimerMinutes: Int? = null,
     val bookmarkMemo: String = "",
     val queueMode: QueueMode = QueueMode.Work,
+    val librarySortMode: LibrarySortMode = LibrarySortMode.Updated,
+    val libraryViewMode: LibraryViewMode = LibraryViewMode.List,
+    val preferences: AudixaUserPreferences = AudixaUserPreferences(),
     val workQueue: List<WorkEntity> = emptyList(),
     val trackQueue: List<TrackEntity> = emptyList()
 ) {
@@ -76,8 +103,17 @@ data class AudixaUiState(
                 ?.filter
                 ?.let { filter -> LibraryFilter.entries.firstOrNull { it.collectionId == filter } }
 
-            return (activeFilters + listOfNotNull(selectedFilter))
+            val filtered = (activeFilters + listOfNotNull(selectedFilter))
                 .fold(queryFiltered) { rows, filter -> rows.applyLibraryFilter(filter) }
+            return when (librarySortMode) {
+                LibrarySortMode.Updated -> filtered.sortedWith(
+                    compareByDescending<WorkSearchRow> { it.lastPlayedAt ?: 0L }
+                        .thenByDescending { it.work.updatedAt }
+                        .thenBy { it.work.title.lowercase() }
+                )
+                LibrarySortMode.Title -> filtered.sortedBy { it.work.title.lowercase() }
+                LibrarySortMode.Progress -> filtered.sortedByDescending { it.progressScore() }
+            }
         }
 
     val filteredWorks: List<WorkEntity>
@@ -95,6 +131,14 @@ private fun List<WorkSearchRow>.applyLibraryFilter(filter: LibraryFilter): List<
         LibraryFilter.InProgress -> filter { it.inProgress }
         LibraryFilter.Frequent -> filter { it.playCount > 0 }.sortedByDescending { it.playCount }
         LibraryFilter.Favorite -> filter { it.favorite }
+    }
+
+private fun WorkSearchRow.progressScore(): Float =
+    when {
+        favorite -> 1f
+        inProgress -> 0.75f
+        playCount > 0 -> 0.26f
+        else -> 0f
     }
 
 class AudixaViewModel(application: Application) : AndroidViewModel(application) {
@@ -148,6 +192,32 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(queueMode = mode) }
     }
 
+    fun cycleLibrarySort() {
+        _uiState.update { state ->
+            val entries = LibrarySortMode.entries
+            val next = entries[(entries.indexOf(state.librarySortMode) + 1) % entries.size]
+            state.copy(librarySortMode = next, status = "Sort: ${next.label}")
+        }
+    }
+
+    fun toggleLibraryViewMode() {
+        _uiState.update { state ->
+            val next = if (state.libraryViewMode == LibraryViewMode.List) LibraryViewMode.Grid else LibraryViewMode.List
+            state.copy(libraryViewMode = next, status = "View: ${next.name.lowercase()}")
+        }
+    }
+
+    fun queueWork(workId: String) {
+        val work = _uiState.value.workRows.firstOrNull { it.work.id == workId }?.work ?: return
+        _uiState.update { state ->
+            state.copy(
+                queueMode = QueueMode.Work,
+                workQueue = (state.workQueue + work).distinctBy { it.id },
+                status = "Work queue に追加"
+            )
+        }
+    }
+
     fun queueTrack(track: TrackEntity) {
         _uiState.update { state ->
             state.copy(
@@ -181,6 +251,21 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearQueue() {
         _uiState.update { it.copy(workQueue = emptyList(), trackQueue = emptyList(), status = "Queue cleared") }
+    }
+
+    fun shuffleCurrentQueue() {
+        _uiState.update { state ->
+            val source = state.trackQueue.ifEmpty { state.tracks.map { it.track } }
+            if (source.isEmpty()) {
+                state.copy(status = "Shuffle する Track がありません")
+            } else {
+                state.copy(
+                    queueMode = QueueMode.Track,
+                    trackQueue = source.shuffled(),
+                    status = "Queue をシャッフル"
+                )
+            }
+        }
     }
 
     fun playTrack(track: TrackEntity, playFile: (File, TrackEntity, Long) -> Unit) {
@@ -272,6 +357,54 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             delay(minutes * 60_000L)
             pause()
             _uiState.update { it.copy(status = "スリープタイマーで停止", sleepTimerMinutes = null) }
+        }
+    }
+
+    fun setSkipIntervalSeconds(seconds: Int) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(skipIntervalSeconds = seconds), status = "Skip interval: $seconds seconds") }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(playbackSpeed = speed), status = "Playback speed: ${"%.2f".format(speed)}x") }
+    }
+
+    fun setResumeBehavior(value: String) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(resumeBehavior = value), status = "Resume behavior: $value") }
+    }
+
+    fun setThemeMode(value: String) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(themeMode = value), status = "Theme: $value") }
+    }
+
+    fun setListDensity(value: String) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(listDensity = value), status = "List density: $value") }
+    }
+
+    fun setArtworkSize(value: String) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(artworkSize = value), status = "Artwork size: $value") }
+    }
+
+    fun setShowTags(value: Boolean) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(showTags = value)) }
+    }
+
+    fun setShowCreatorLabels(value: Boolean) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(showCreatorLabels = value)) }
+    }
+
+    fun setExplicitContent(value: Boolean) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(explicitContent = value)) }
+    }
+
+    fun setAutoUpdateMetadata(value: Boolean) {
+        _uiState.update { it.copy(preferences = it.preferences.copy(autoUpdateMetadata = value)) }
+    }
+
+    fun clearCachedAssets() {
+        viewModelScope.launch {
+            val clearedBytes = repository.clearCachedAssets()
+            _uiState.update { it.copy(status = "Cached assets cleared: ${clearedBytes / (1024 * 1024)} MB") }
+            refreshPlaybackOnly()
         }
     }
 

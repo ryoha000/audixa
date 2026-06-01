@@ -239,6 +239,20 @@ class CatalogRepository(
         return target
     }
 
+    suspend fun clearCachedAssets(): Long {
+        var clearedBytes = 0L
+        for (asset in dao.getCachedAssetsOldestFirst()) {
+            val path = asset.localPath ?: continue
+            val file = File(path)
+            if (file.exists()) {
+                clearedBytes += file.length()
+                file.delete()
+            }
+            dao.clearAssetCache(asset.id)
+        }
+        return clearedBytes
+    }
+
     private suspend fun ensureDeviceToken(): String {
         prefs.getString("deviceToken", null)?.let { return it }
         val body = JSONObject()
