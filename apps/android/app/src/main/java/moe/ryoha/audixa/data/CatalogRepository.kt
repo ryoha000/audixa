@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import androidx.room.withTransaction
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import moe.ryoha.audixa.BuildConfig
@@ -27,10 +28,19 @@ class CatalogRepository(
         )
 
         return try {
-            ensureDeviceToken()
-            val manifest = CatalogJson.parseManifest(get("/v1/library/manifest"))
-            val works = manifest.works.map { entry ->
-                CatalogJson.parseWork(get("/v1/works/${entry.id}"))
+            val manifest: SyncManifest
+            val works: List<Work>
+            if (isDebugMockCatalogAvailable()) {
+                manifest = CatalogJson.parseManifest(readDebugAssetText("mock-catalog/manifest.json"))
+                works = manifest.works.map { entry ->
+                    CatalogJson.parseWork(readDebugAssetText("mock-catalog/works/${entry.id}.json"))
+                }
+            } else {
+                ensureDeviceToken()
+                manifest = CatalogJson.parseManifest(get("/v1/library/manifest"))
+                works = manifest.works.map { entry ->
+                    CatalogJson.parseWork(get("/v1/works/${entry.id}"))
+                }
             }
             database.replaceCatalog(manifest, works)
             dao.getSyncState() ?: SyncStateEntity()
@@ -214,10 +224,17 @@ class CatalogRepository(
             }
         }
 
-        val signedUrl = CatalogJson.parseSignedUrl(get("/v1/assets/$assetId/download-url"))
         val target = File(context.filesDir, "assets/${asset.storageKey}").also {
             it.parentFile?.mkdirs()
         }
+        if (BuildConfig.DEBUG && copyDebugAssetToFile(asset.storageKey, target)) {
+            val now = System.currentTimeMillis()
+            dao.markAssetCached(assetId, target.absolutePath, now, now)
+            enforceCacheLimit()
+            return target
+        }
+
+        val signedUrl = CatalogJson.parseSignedUrl(get("/v1/assets/$assetId/download-url"))
         val connection = URL(signedUrl.url).openConnection() as HttpURLConnection
         connection.requestMethod = "GET"
         connection.connectTimeout = 15_000
@@ -301,6 +318,30 @@ class CatalogRepository(
             if (total <= cacheLimitBytes) {
                 break
             }
+        }
+    }
+
+    private fun isDebugMockCatalogAvailable(): Boolean {
+        if (!BuildConfig.DEBUG) return false
+        return try {
+            context.assets.open("mock-catalog/manifest.json").close()
+            true
+        } catch (_: IOException) {
+            false
+        }
+    }
+
+    private fun readDebugAssetText(path: String): String =
+        context.assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() }
+
+    private fun copyDebugAssetToFile(storageKey: String, target: File): Boolean {
+        return try {
+            context.assets.open(storageKey).use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+            true
+        } catch (_: IOException) {
+            false
         }
     }
 

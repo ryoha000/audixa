@@ -41,6 +41,11 @@ android {
         buildConfig = true
         compose = true
     }
+    sourceSets {
+        getByName("debug") {
+            assets.srcDir(rootProject.file("../../local/android-mock-assets"))
+        }
+    }
 }
 
 kotlin {

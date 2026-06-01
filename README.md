@@ -31,6 +31,16 @@ tools/       Local automation scripts.
 - Cloud: Cloudflare Workers + R2
 - Contracts: OpenAPI for Worker APIs, JSON Schema for durable catalog and sync formats
 
+## Development mock library
+
+Local development can use real audio files copied into ignored `local/` directories instead of generated test tones:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\seed-dev-library.ps1
+```
+
+The script copies the configured local music folders into `local/dev-audio/`, generates Android Debug mock assets under `local/android-mock-assets/`, and seeds the desktop `library.json` in the current user's Audixa app data. Use `-Restore` to restore the previous desktop library backup.
+
 ## App icon assets
 
 Keep the canonical icon source files under `assets/brand/`:

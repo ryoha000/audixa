@@ -1,11 +1,13 @@
 package moe.ryoha.audixa
 
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,7 +79,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -954,6 +959,7 @@ private fun WorkListRow(
     ) {
         CoverArt(
             title = work.title,
+            workId = work.id,
             modifier = Modifier.size(74.dp)
         )
         Column(
@@ -1029,7 +1035,7 @@ private fun WorkGridTile(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        CoverArt(title = work.title, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+        CoverArt(title = work.title, workId = work.id, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
         Text(work.title, color = AudixaInk, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(work.kindLabel(), color = AudixaMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1167,6 +1173,7 @@ private fun NowPlayingCard(
             ) {
                 CoverArt(
                     title = selectedWork?.title ?: currentTrack?.title ?: "Audixa",
+                    workId = selectedWork?.id ?: currentTrack?.workId,
                     modifier = Modifier.size(94.dp)
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -1235,7 +1242,7 @@ private fun QueueTrackRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text("⋮⋮", color = AudixaMuted, style = MaterialTheme.typography.titleMedium)
-        CoverArt(title = track.title, modifier = Modifier.size(62.dp))
+        CoverArt(title = track.title, workId = track.workId, modifier = Modifier.size(62.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 track.title,
@@ -1394,6 +1401,7 @@ private fun NowPlayingScreen(
         item {
             CoverArt(
                 title = selectedWork?.title ?: track?.title ?: "Audixa",
+                workId = selectedWork?.id ?: track?.workId,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
@@ -1585,9 +1593,20 @@ private fun BottomNav(
 @Composable
 private fun CoverArt(
     title: String,
+    workId: String? = null,
     modifier: Modifier = Modifier,
     large: Boolean = false
 ) {
+    val context = LocalContext.current
+    val coverBitmap = remember(workId) {
+        workId?.let {
+            runCatching {
+                context.assets.open("covers/$it/front.jpg").use { input ->
+                    BitmapFactory.decodeStream(input)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
     val palette = remember(title) { coverPalette(title) }
     Box(
         modifier = modifier
@@ -1595,6 +1614,16 @@ private fun CoverArt(
             .background(Brush.linearGradient(palette)),
         contentAlignment = Alignment.Center
     ) {
+        if (coverBitmap != null) {
+            Image(
+                bitmap = coverBitmap,
+                contentDescription = title,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+            return@Box
+        }
+
         Text(
             title.initials(),
             color = Color.White.copy(alpha = 0.92f),
@@ -1899,7 +1928,7 @@ private fun UpNextBlock(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CoverArt(title = track.title, modifier = Modifier.size(56.dp))
+                    CoverArt(title = track.title, workId = track.workId, modifier = Modifier.size(56.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(track.title, color = AudixaInk, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(track.contentTags.ifBlank { "Track" }, color = AudixaMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1)

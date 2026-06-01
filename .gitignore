@@ -30,5 +30,7 @@ BundleArtifacts/
 *.db
 *.db-shm
 *.db-wal
+local/dev-audio/
+local/android-mock-assets/
 local/
 tmp/
