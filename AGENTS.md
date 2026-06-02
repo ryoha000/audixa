@@ -6,5 +6,6 @@
 - The desktop app is the primary ingest/enrichment surface; Android is for sync, playback, and search.
 - R2 secrets must not live in Android; Worker should mediate signed upload/download access.
 - Shared truth across C#, Kotlin, and Worker should live in `contracts/` first.
+- Keep data models aligned across desktop C#, Android Kotlin, Worker, and `contracts/`; do not add or retain fields in only one surface unless they are explicitly local-only.
 - Use OpenAPI for Worker HTTP APIs and JSON Schema for durable R2 catalog/sync formats.
 - Before committing UI-affecting changes, regenerate only the affected screenshots and flows under `docs/screenshots/`.

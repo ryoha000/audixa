@@ -3,17 +3,14 @@
   "title": "Sample Story CD",
   "originalTitle": null,
   "kind": "spoken_word",
-  "description": "Example spoken-word work imported from a CD.",
   "creators": [
     {
       "id": "creator_sample_circle",
-      "name": "Sample Circle",
-      "roles": ["circle", "publisher"]
+      "name": "Sample Circle"
     },
     {
       "id": "creator_sample_narrator",
-      "name": "Sample Narrator",
-      "roles": ["narrator"]
+      "name": "Sample Narrator"
     }
   ],
   "releases": [

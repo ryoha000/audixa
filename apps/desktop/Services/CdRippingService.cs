@@ -22,7 +22,6 @@ public sealed record CdRipRequest(
     string ReleaseTitle,
     string CreatorName,
     string WorkKind,
-    IReadOnlyList<string> CreatorRoles,
     IReadOnlyList<string> Tags,
     string DestinationDirectory,
     DiscMetadata? Metadata = null,
@@ -147,8 +146,7 @@ public sealed class CdRippingService
             [
                 new LibraryCreator
                 {
-                    Name = request.CreatorName.Trim(),
-                    Roles = new ObservableCollection<string>(NormalizeRoles(request.CreatorRoles))
+                    Name = request.CreatorName.Trim()
                 }
             ],
             Tags = new ObservableCollection<string>(NormalizeTags(request.Tags)),
@@ -590,17 +588,6 @@ public sealed class CdRippingService
             .Where(tag => tag.Length > 0)
             .Distinct(StringComparer.CurrentCultureIgnoreCase)
             .OrderBy(tag => tag, StringComparer.CurrentCultureIgnoreCase);
-    }
-
-    private static IEnumerable<string> NormalizeRoles(IEnumerable<string> roles)
-    {
-        var normalized = roles
-            .Select(role => role.Trim())
-            .Where(role => role.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        return normalized.Count == 0 ? ["other"] : normalized;
     }
 
     private static Win32Exception CreateWin32Exception(string message)

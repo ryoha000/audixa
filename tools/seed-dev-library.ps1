@@ -251,7 +251,6 @@ function New-MockCatalog {
                 trackNumber = $trackNumber
                 title = $title
                 creatorName = $release.CreatorName
-                description = ""
                 searchAliases = @()
                 durationSeconds = [int][Math]::Round($durationMs / 1000)
                 assetPath = $file.FullName
@@ -292,13 +291,11 @@ function New-MockCatalog {
             workKind = "music"
             releaseTitle = $release.ReleaseTitle
             creatorName = $release.CreatorName
-            description = "Development mock release generated from local audio files."
             searchAliases = @()
             creators = @(
                 [ordered]@{
                     id = $release.CreatorId
                     name = $release.CreatorName
-                    roles = @("performer")
                 }
             )
             tags = $release.Tags
@@ -324,12 +321,10 @@ function New-MockCatalog {
             title = $release.WorkTitle
             originalTitle = $null
             kind = "music"
-            description = "Development mock Work generated from local audio files."
             creators = @(
                 [ordered]@{
                     id = $release.CreatorId
                     name = $release.CreatorName
-                    roles = @("performer")
                 }
             )
             releases = @(

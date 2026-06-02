@@ -36,7 +36,6 @@ data class TrackLibraryRow(
 data class CreatorLibraryRow(
     val id: String,
     val name: String,
-    val roles: String,
     val coverWorkId: String?,
     val searchText: String?,
     val workCount: Int,
@@ -65,6 +64,9 @@ interface CatalogDao {
 
     @Query("SELECT * FROM works ORDER BY updatedAt DESC, title COLLATE NOCASE")
     suspend fun getWorks(): List<WorkEntity>
+
+    @Query("SELECT * FROM works WHERE id = :workId")
+    suspend fun getWork(workId: String): WorkEntity?
 
     @Query(
         """
@@ -123,7 +125,6 @@ interface CatalogDao {
         SELECT
             creators.id AS id,
             creators.name AS name,
-            creators.roles AS roles,
             MIN(works.id) AS coverWorkId,
             creator_search.searchText AS searchText,
             COUNT(DISTINCT works.id) AS workCount,
@@ -168,8 +169,25 @@ interface CatalogDao {
     )
     suspend fun getCreatorLibraryRows(): List<CreatorLibraryRow>
 
+    @Query(
+        """
+        SELECT creators.*
+        FROM creators
+        INNER JOIN work_creators ON work_creators.creatorId = creators.id
+        WHERE work_creators.workId = :workId
+        ORDER BY creators.name COLLATE NOCASE
+        """
+    )
+    suspend fun getWorkCreators(workId: String): List<CreatorEntity>
+
     @Query("SELECT * FROM tracks WHERE workId = :workId ORDER BY trackIndex")
     suspend fun getTracks(workId: String): List<TrackEntity>
+
+    @Query("SELECT * FROM releases WHERE workId = :workId ORDER BY id")
+    suspend fun getReleases(workId: String): List<ReleaseEntity>
+
+    @Query("SELECT * FROM assets WHERE workId = :workId ORDER BY id")
+    suspend fun getAssets(workId: String): List<AssetEntity>
 
     @Query("SELECT * FROM tracks WHERE id = :trackId")
     suspend fun getTrack(trackId: String): TrackEntity?
@@ -242,6 +260,9 @@ interface CatalogDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWorkCreators(items: List<WorkCreatorCrossRef>)
 
+    @Query("DELETE FROM work_creators WHERE workId = :workId")
+    suspend fun deleteWorkCreators(workId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAssets(items: List<AssetEntity>)
 
@@ -271,7 +292,7 @@ interface CatalogDao {
         BookmarkEntity::class,
         SmartCollectionEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 abstract class AudixaDatabase : RoomDatabase() {
@@ -318,7 +339,6 @@ suspend fun AudixaDatabase.replaceCatalog(
                 title = work.title,
                 originalTitle = work.originalTitle,
                 kind = work.kind,
-                description = work.description,
                 tags = work.tags.joinToString(", "),
                 createdAt = work.createdAt,
                 updatedAt = work.updatedAt,
@@ -328,7 +348,7 @@ suspend fun AudixaDatabase.replaceCatalog(
             )
         })
         catalogDao().upsertCreators(works.flatMap { work ->
-            work.creators.map { CreatorEntity(it.id, it.name, it.roles.joinToString(", ")) }
+            work.creators.map { CreatorEntity(it.id, it.name) }
         }.distinctBy { it.id })
         catalogDao().upsertWorkCreators(works.flatMap { work ->
             work.creators.map { WorkCreatorCrossRef(work.id, it.id) }
@@ -381,10 +401,9 @@ suspend fun AudixaDatabase.replaceCatalog(
                     listOf(
                         work.title,
                         work.originalTitle.orEmpty(),
-                        work.description.orEmpty(),
                         work.kind,
                         work.tags.joinToString(" "),
-                        work.creators.joinToString(" ") { "${it.name} ${it.roles.joinToString(" ")}" },
+                        work.creators.joinToString(" ") { it.name },
                         work.tracks.joinToString(" ") { "${it.title} ${it.contentTags.joinToString(" ")}" }
                     ).joinToString(" ")
                 )
@@ -392,3 +411,80 @@ suspend fun AudixaDatabase.replaceCatalog(
         })
     }
 }
+
+suspend fun AudixaDatabase.replaceWork(work: Work) {
+    withTransaction {
+        catalogDao().upsertWorks(listOf(work.toEntity()))
+        catalogDao().upsertCreators(work.creators.map { CreatorEntity(it.id, it.name) }.distinctBy { it.id })
+        catalogDao().deleteWorkCreators(work.id)
+        catalogDao().upsertWorkCreators(work.creators.map { WorkCreatorCrossRef(work.id, it.id) })
+        catalogDao().upsertReleases(work.releases.map {
+            ReleaseEntity(it.id, work.id, it.source, it.mediaType, it.catalogId, it.releasedAt)
+        })
+        catalogDao().upsertTracks(work.releases.flatMap { release ->
+            release.tracks.map {
+                TrackEntity(
+                    id = it.id,
+                    workId = work.id,
+                    releaseId = release.id,
+                    trackIndex = it.index,
+                    title = it.title,
+                    durationMs = it.durationMs,
+                    audioAssetId = it.audioAssetId,
+                    spokenLanguage = it.spokenLanguage,
+                    contentTags = it.contentTags.joinToString(", ")
+                )
+            }
+        })
+        val existingAssets = catalogDao().getAssets(work.id).associateBy { it.id }
+        val now = System.currentTimeMillis()
+        catalogDao().upsertAssets(work.releases.flatMap { release ->
+            release.assets.map {
+                val existing = existingAssets[it.id]
+                AssetEntity(
+                    id = it.id,
+                    workId = work.id,
+                    releaseId = release.id,
+                    kind = it.kind,
+                    storageKey = it.storageKey,
+                    sha256 = it.sha256,
+                    mimeType = it.mimeType,
+                    byteLength = it.byteLength,
+                    localPath = existing?.localPath,
+                    cachedAt = existing?.cachedAt,
+                    lastAccessedAt = existing?.lastAccessedAt ?: existing?.cachedAt ?: now.takeIf { _ -> existing?.localPath != null }
+                )
+            }
+        })
+        catalogDao().upsertSearchIndex(listOf(work.toSearchIndex()))
+    }
+}
+
+private fun Work.toEntity(): WorkEntity =
+    WorkEntity(
+        id = id,
+        title = title,
+        originalTitle = originalTitle,
+        kind = kind,
+        tags = tags.joinToString(", "),
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        releaseCount = releases.size,
+        trackCount = tracks.size,
+        coverAssetId = assets.firstOrNull { it.kind == "cover_image" }?.id
+    )
+
+private fun Work.toSearchIndex(): WorkSearchIndexEntity =
+    WorkSearchIndexEntity(
+        workId = id,
+        searchText = SearchNormalizer.expand(
+            listOf(
+                title,
+                originalTitle.orEmpty(),
+                kind,
+                tags.joinToString(" "),
+                creators.joinToString(" ") { it.name },
+                tracks.joinToString(" ") { "${it.title} ${it.contentTags.joinToString(" ")}" }
+            ).joinToString(" ")
+        )
+    )

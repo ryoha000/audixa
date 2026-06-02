@@ -28,12 +28,10 @@ object CatalogJson {
             title = root.getString("title"),
             originalTitle = root.optNullableString("originalTitle"),
             kind = root.getString("kind"),
-            description = root.optNullableString("description"),
             creators = root.getJSONArray("creators").mapObjects { creator ->
                 Creator(
                     id = creator.getString("id"),
-                    name = creator.getString("name"),
-                    roles = creator.getJSONArray("roles").mapStrings()
+                    name = creator.getString("name")
                 )
             },
             releases = root.getJSONArray("releases").mapObjects { release ->
@@ -88,6 +86,41 @@ object CatalogJson {
                 ?: root.optNullableString("bearerToken")
                 ?: root.optNullableString("accessToken")
                 ?: root.optNullableString("token")
+        )
+    }
+
+    fun parseMetadataSearchResult(json: String): MetadataSearchResult {
+        val root = JSONObject(json)
+        return MetadataSearchResult(
+            candidates = root.getJSONArray("candidates").mapObjects { candidate ->
+                MetadataCandidate(
+                    source = candidate.getString("source"),
+                    sourceId = candidate.getString("sourceId"),
+                    title = candidate.getString("title"),
+                    creatorName = candidate.getString("creatorName"),
+                    kind = candidate.getString("kind"),
+                    tags = candidate.getJSONArray("tags").mapStrings(),
+                    releaseYear = if (!candidate.has("releaseYear") || candidate.isNull("releaseYear")) null else candidate.getInt("releaseYear"),
+                    coverImages = candidate.getJSONArray("coverImages").mapObjects { image ->
+                        MetadataCoverImage(
+                            imageUri = image.getString("imageUri"),
+                            thumbnailUri = image.optNullableString("thumbnailUri"),
+                            isFront = image.getBoolean("isFront"),
+                            types = image.getJSONArray("types").mapStrings()
+                        )
+                    },
+                    tracks = candidate.getJSONArray("tracks").mapObjects { track ->
+                        MetadataTrackCandidate(
+                            index = track.getInt("index"),
+                            title = track.getString("title"),
+                            creatorName = track.optNullableString("creatorName"),
+                            durationSeconds = if (!track.has("durationSeconds") || track.isNull("durationSeconds")) null else track.getInt("durationSeconds")
+                        )
+                    },
+                    score = candidate.getInt("score"),
+                    reason = candidate.getString("reason")
+                )
+            }
         )
     }
 

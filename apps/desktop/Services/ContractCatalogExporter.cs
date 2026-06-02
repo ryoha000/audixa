@@ -195,12 +195,10 @@ public sealed class ContractCatalogExporter
             title = release.WorkTitle,
             originalTitle = (string?)null,
             kind = NormalizeWorkKind(release.WorkKind),
-            description = string.IsNullOrWhiteSpace(release.Description) ? null : release.Description,
             creators = release.Creators.Select(creator => new
             {
                 id = EnsurePrefix(creator.Id, "creator_"),
-                name = creator.Name,
-                roles = creator.Roles.Select(NormalizeCreatorRole).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
+                name = creator.Name
             }).ToArray(),
             releases = new[]
             {
@@ -230,8 +228,7 @@ public sealed class ContractCatalogExporter
         {
             release.Creators.Add(new LibraryCreator
             {
-                Name = string.IsNullOrWhiteSpace(release.CreatorName) ? "Unknown creator" : release.CreatorName.Trim(),
-                Roles = ["other"]
+                Name = string.IsNullOrWhiteSpace(release.CreatorName) ? "Unknown creator" : release.CreatorName.Trim()
             });
         }
 
@@ -239,11 +236,6 @@ public sealed class ContractCatalogExporter
         {
             creator.Id = EnsurePrefix(creator.Id, "creator_");
             creator.Name = string.IsNullOrWhiteSpace(creator.Name) ? "Unknown creator" : creator.Name.Trim();
-            creator.Roles = new([.. creator.Roles.Select(NormalizeCreatorRole).Distinct(StringComparer.OrdinalIgnoreCase)]);
-            if (creator.Roles.Count == 0)
-            {
-                creator.Roles.Add("other");
-            }
         }
     }
 
@@ -296,13 +288,6 @@ public sealed class ContractCatalogExporter
     {
         return kind is "music" or "spoken_word" or "drama" or "asmr" or "audiobook" or "sound_effect" or "other"
             ? kind
-            : "other";
-    }
-
-    private static string NormalizeCreatorRole(string role)
-    {
-        return role is "author" or "circle" or "label" or "narrator" or "voice_actor" or "composer" or "performer" or "producer" or "publisher" or "other"
-            ? role
             : "other";
     }
 

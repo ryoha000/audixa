@@ -56,20 +56,6 @@ public sealed partial class MainPage : Page
         new("other", "Other")
     ];
 
-    private static readonly IReadOnlyList<CreatorRoleOption> CreatorRoleOptions =
-    [
-        new("author", "Author"),
-        new("circle", "Circle"),
-        new("label", "Label"),
-        new("narrator", "Narrator"),
-        new("voice_actor", "Voice actor"),
-        new("composer", "Composer"),
-        new("performer", "Performer"),
-        new("producer", "Producer"),
-        new("publisher", "Publisher"),
-        new("other", "Other")
-    ];
-
     public MainPage()
     {
         InitializeComponent();
@@ -286,7 +272,7 @@ public sealed partial class MainPage : Page
             WorkKind = "other",
             ReleaseTitle = sourceName,
             CreatorName = "Unknown creator",
-            Creators = [new LibraryCreator { Name = "Unknown creator", Roles = ["other"] }],
+            Creators = [new LibraryCreator { Name = "Unknown creator" }],
             ReleaseKind = "file_import",
             ImportedAt = DateTimeOffset.Now,
             Tracks = []
@@ -415,7 +401,6 @@ public sealed partial class MainPage : Page
         var defaultReleaseTitle = defaultTitle;
         var defaultCreatorName = "不明なクリエイター";
         var defaultWorkKind = InferWorkKind(discMetadata);
-        var defaultCreatorRole = InferCreatorRole(discMetadata);
         var defaultTags = InferTags(discMetadata);
         CoverArtImage? selectedCoverArt = null;
         var coverSelectionVersion = 0;
@@ -455,13 +440,6 @@ public sealed partial class MainPage : Page
             Header = "Work kind",
             ItemsSource = WorkKindOptions,
             SelectedItem = FindWorkKindOption(defaultWorkKind),
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        var creatorRoleBox = new ComboBox
-        {
-            Header = "Creator role",
-            ItemsSource = CreatorRoleOptions,
-            SelectedItem = FindCreatorRoleOption(defaultCreatorRole),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
         var tagsBox = new TextBox
@@ -586,7 +564,6 @@ public sealed partial class MainPage : Page
             defaultReleaseTitle = option.Metadata?.ReleaseTitle ?? defaultTitle;
             defaultCreatorName = option.Metadata?.CreatorName ?? "不明なクリエイター";
             defaultWorkKind = InferWorkKind(option.Metadata);
-            defaultCreatorRole = InferCreatorRole(option.Metadata);
             defaultTags = InferTags(option.Metadata);
             if (updateFields)
             {
@@ -597,7 +574,6 @@ public sealed partial class MainPage : Page
                     releaseTitleBox.Text = defaultReleaseTitle;
                     creatorBox.Text = defaultCreatorName;
                     workKindBox.SelectedItem = FindWorkKindOption(defaultWorkKind);
-                    creatorRoleBox.SelectedItem = FindCreatorRoleOption(defaultCreatorRole);
                     tagsBox.Text = string.Join(", ", defaultTags);
                 }
                 finally
@@ -732,13 +708,6 @@ public sealed partial class MainPage : Page
             }
         };
         workKindBox.SelectionChanged += (_, _) =>
-        {
-            if (!suppressFieldEditTracking)
-            {
-                userEditedFields = true;
-            }
-        };
-        creatorRoleBox.SelectionChanged += (_, _) =>
         {
             if (!suppressFieldEditTracking)
             {
@@ -1090,7 +1059,6 @@ public sealed partial class MainPage : Page
         fieldsPanel.Children.Add(releaseTitleBox);
         fieldsPanel.Children.Add(creatorBox);
         fieldsPanel.Children.Add(workKindBox);
-        fieldsPanel.Children.Add(creatorRoleBox);
         fieldsPanel.Children.Add(tagsBox);
         detailPanel.Children.Add(fieldsPanel);
         Grid.SetRow(trackPreviewList, 1);
@@ -1176,7 +1144,6 @@ public sealed partial class MainPage : Page
             NormalizeRequired(releaseTitleBox.Text, defaultReleaseTitle),
             NormalizeRequired(creatorBox.Text, defaultCreatorName),
             (workKindBox.SelectedItem as WorkKindOption)?.Value ?? defaultWorkKind,
-            [(creatorRoleBox.SelectedItem as CreatorRoleOption)?.Value ?? defaultCreatorRole],
             ParseTags(tagsBox.Text),
             releaseDirectory,
             discMetadata,
@@ -1527,7 +1494,6 @@ public sealed partial class MainPage : Page
             release.ReleaseTitle,
             release.CreatorName,
             release.CreatorLine,
-            release.Description,
             release.Genre
         };
         fields.AddRange(release.Tags);
@@ -1535,14 +1501,12 @@ public sealed partial class MainPage : Page
         foreach (var creator in release.Creators)
         {
             fields.Add(creator.Name);
-            fields.AddRange(creator.Roles);
         }
 
         foreach (var track in release.Tracks)
         {
             fields.Add(track.Title);
             fields.Add(track.CreatorName);
-            fields.Add(track.Description);
             fields.AddRange(track.SearchAliases);
         }
 
@@ -2059,7 +2023,6 @@ public sealed partial class MainPage : Page
         var originalCreatorName = release.CreatorName;
         var originalCreators = CloneCreators(release.Creators);
         var originalTags = release.Tags.ToList();
-        var originalDescription = release.Description;
         var originalAliases = release.SearchAliases.ToList();
 
         var kindBox = new ComboBox
@@ -2074,15 +2037,6 @@ public sealed partial class MainPage : Page
             Header = "Tags",
             Text = string.Join(", ", release.Tags),
             PlaceholderText = "comma / newline separated"
-        };
-        var descriptionBox = new TextBox
-        {
-            Header = "Description",
-            Text = release.Description,
-            PlaceholderText = "Searchable notes, synopsis, edition details",
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 78
         };
         var aliasesBox = new TextBox
         {
@@ -2100,16 +2054,8 @@ public sealed partial class MainPage : Page
             Visibility = Visibility.Collapsed
         };
 
-        void AddCreatorRow(string name, IEnumerable<string> roles)
+        void AddCreatorRow(string name)
         {
-            var selectedRoles = roles
-                .Where(role => !string.IsNullOrWhiteSpace(role))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (selectedRoles.Count == 0)
-            {
-                selectedRoles.Add("other");
-            }
-
             var nameBox = new TextBox
             {
                 Header = "Creator",
@@ -2117,8 +2063,6 @@ public sealed partial class MainPage : Page
                 PlaceholderText = "Creator name",
                 HorizontalAlignment = HorizontalAlignment.Stretch
             };
-            var roleChecks = new List<CheckBox>();
-            var roleGrid = CreateCreatorRoleCheckGrid(selectedRoles, roleChecks);
             var removeButton = new Button
             {
                 Width = 32,
@@ -2143,14 +2087,7 @@ public sealed partial class MainPage : Page
 
             var rowPanel = new StackPanel { Spacing = 6 };
             rowPanel.Children.Add(headerGrid);
-            rowPanel.Children.Add(new TextBlock
-            {
-                Text = "Roles",
-                FontSize = 12,
-                Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.DimGray)
-            });
-            rowPanel.Children.Add(roleGrid);
-            var row = new CreatorEditorRow(rowPanel, nameBox, roleChecks);
+            var row = new CreatorEditorRow(rowPanel, nameBox);
             creatorRows.Add(row);
             creatorRowsPanel.Children.Add(rowPanel);
 
@@ -2170,11 +2107,11 @@ public sealed partial class MainPage : Page
         }
 
         var sourceCreators = release.Creators.Count == 0
-            ? new List<LibraryCreator> { new() { Name = release.CreatorName, Roles = ["other"] } }
+            ? new List<LibraryCreator> { new() { Name = release.CreatorName } }
             : release.Creators.ToList();
         foreach (var creator in sourceCreators)
         {
-            AddCreatorRow(creator.Name, creator.Roles);
+            AddCreatorRow(creator.Name);
         }
 
         var addCreatorButton = new Button();
@@ -2195,7 +2132,7 @@ public sealed partial class MainPage : Page
         addCreatorButton.Content = addCreatorContent;
         addCreatorButton.Click += (_, _) =>
         {
-            AddCreatorRow("", ["other"]);
+            AddCreatorRow("");
         };
 
         var contentPanel = new StackPanel { Spacing = 14 };
@@ -2203,7 +2140,6 @@ public sealed partial class MainPage : Page
         contentPanel.Children.Add(creatorRowsPanel);
         contentPanel.Children.Add(addCreatorButton);
         contentPanel.Children.Add(tagsBox);
-        contentPanel.Children.Add(descriptionBox);
         contentPanel.Children.Add(aliasesBox);
         contentPanel.Children.Add(validationText);
 
@@ -2235,12 +2171,6 @@ public sealed partial class MainPage : Page
                 return;
             }
 
-            if (creators.Any(creator => creator.Roles.Count == 0))
-            {
-                validationText.Text = "各Creatorに1つ以上のroleを選択してください。";
-                validationText.Visibility = Visibility.Visible;
-                args.Cancel = true;
-            }
         };
 
         var result = await dialog.ShowAsync();
@@ -2253,7 +2183,6 @@ public sealed partial class MainPage : Page
         release.Creators = new ObservableCollection<LibraryCreator>(ReadCreatorRows(creatorRows));
         release.CreatorName = string.Join(" / ", release.Creators.Select(creator => creator.Name));
         release.Tags = new ObservableCollection<string>(ParseTags(tagsBox.Text));
-        release.Description = descriptionBox.Text.Trim();
         release.SearchAliases = new ObservableCollection<string>(ParseTags(aliasesBox.Text));
 
         try
@@ -2270,7 +2199,6 @@ public sealed partial class MainPage : Page
             release.CreatorName = originalCreatorName;
             release.Creators = new ObservableCollection<LibraryCreator>(originalCreators);
             release.Tags = new ObservableCollection<string>(originalTags);
-            release.Description = originalDescription;
             release.SearchAliases = new ObservableCollection<string>(originalAliases);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
             RefreshRecentReleaseBindings();
@@ -3081,55 +3009,12 @@ public sealed partial class MainPage : Page
         RecentReleasesView.SelectedItem = selected;
     }
 
-    private static Grid CreateCreatorRoleCheckGrid(
-        ISet<string> selectedRoles,
-        ICollection<CheckBox> roleChecks)
-    {
-        var grid = new Grid
-        {
-            ColumnSpacing = 12,
-            RowSpacing = 2
-        };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        for (var index = 0; index < CreatorRoleOptions.Count; index++)
-        {
-            if (index % 2 == 0)
-            {
-                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            }
-
-            var option = CreatorRoleOptions[index];
-            var checkBox = new CheckBox
-            {
-                Content = option.Label,
-                Tag = option.Value,
-                IsChecked = selectedRoles.Contains(option.Value)
-            };
-            roleChecks.Add(checkBox);
-            Grid.SetRow(checkBox, index / 2);
-            Grid.SetColumn(checkBox, index % 2);
-            grid.Children.Add(checkBox);
-        }
-
-        return grid;
-    }
-
     private static IEnumerable<LibraryCreator> ReadCreatorRows(IEnumerable<CreatorEditorRow> rows)
     {
         return rows
             .Select(row =>
             {
                 var name = row.NameBox.Text.Trim();
-                var roles = row.RoleChecks
-                    .Where(checkBox => checkBox.IsChecked == true)
-                    .Select(checkBox => checkBox.Tag?.ToString())
-                    .Where(role => !string.IsNullOrWhiteSpace(role))
-                    .Select(role => role!)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
                 if (string.IsNullOrWhiteSpace(name))
                 {
                     return null;
@@ -3137,8 +3022,7 @@ public sealed partial class MainPage : Page
 
                 return new LibraryCreator
                 {
-                    Name = name,
-                    Roles = new ObservableCollection<string>(roles.Count == 0 ? ["other"] : roles)
+                    Name = name
                 };
             })
             .Where(creator => creator is not null)
@@ -3151,8 +3035,7 @@ public sealed partial class MainPage : Page
             .Select(creator => new LibraryCreator
             {
                 Id = creator.Id,
-                Name = creator.Name,
-                Roles = new ObservableCollection<string>(creator.Roles)
+                Name = creator.Name
             })
             .ToList();
     }
@@ -3205,18 +3088,6 @@ public sealed partial class MainPage : Page
         return "other";
     }
 
-    private static string InferCreatorRole(DiscMetadata? metadata)
-    {
-        var workKind = InferWorkKind(metadata);
-        return workKind switch
-        {
-            "spoken_word" or "audiobook" => "narrator",
-            "drama" or "asmr" => "circle",
-            "music" => "performer",
-            _ => "other"
-        };
-    }
-
     private static IReadOnlyList<string> InferTags(DiscMetadata? metadata)
     {
         var tags = new List<string> { "cd-import" };
@@ -3241,12 +3112,6 @@ public sealed partial class MainPage : Page
     {
         return WorkKindOptions.FirstOrDefault(option => option.Value == value) ??
             WorkKindOptions.First(option => option.Value == "other");
-    }
-
-    private static CreatorRoleOption FindCreatorRoleOption(string value)
-    {
-        return CreatorRoleOptions.FirstOrDefault(option => option.Value == value) ??
-            CreatorRoleOptions.First(option => option.Value == "other");
     }
 
     private static List<MetadataOption> CreateMetadataOptions(IReadOnlyList<DiscMetadataCandidate> candidates)
@@ -3556,15 +3421,9 @@ public sealed partial class MainPage : Page
         public override string ToString() => Label;
     }
 
-    private sealed record CreatorRoleOption(string Value, string Label)
-    {
-        public override string ToString() => Label;
-    }
-
     private sealed record CreatorEditorRow(
         FrameworkElement Container,
-        TextBox NameBox,
-        IReadOnlyList<CheckBox> RoleChecks);
+        TextBox NameBox);
 
     private static List<CoverOption> CreateCoverOptions(IReadOnlyList<CoverArtCandidate> candidates)
     {

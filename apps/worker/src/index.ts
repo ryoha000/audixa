@@ -17,18 +17,81 @@ type SignedTokenPayload = {
   sha256?: string;
 };
 
+type ManifestWork = {
+  id: string;
+  path: string;
+  sha256?: string;
+  updatedAt?: string;
+};
+
 type Manifest = {
-  works?: Array<{ id: string; path: string }>;
+  schemaVersion?: number;
+  libraryId?: string;
+  generatedAt?: string;
+  works?: ManifestWork[];
 };
 
 type Work = {
+  id?: string;
+  title?: string;
+  originalTitle?: string | null;
+  kind?: string;
+  creators?: Array<{ id?: string; name?: string }>;
+  tags?: string[];
+  createdAt?: string;
+  updatedAt?: string;
   releases?: Array<{
+    id?: string;
+    source?: string;
+    mediaType?: string;
+    catalogId?: string | null;
+    releasedAt?: string | null;
+    tracks?: Array<{
+      id?: string;
+      index?: number;
+      title?: string;
+      durationMs?: number;
+      audioAssetId?: string;
+      spokenLanguage?: string | null;
+      contentTags?: string[];
+    }>;
     assets?: Array<{
-      id: string;
-      storageKey: string;
-      mimeType: string;
+      id?: string;
+      kind?: string;
+      storageKey?: string;
+      sha256?: string;
+      mimeType?: string;
+      byteLength?: number;
     }>;
   }>;
+};
+
+type MetadataTrackCandidate = {
+  index: number;
+  title: string;
+  creatorName: string | null;
+  durationSeconds: number | null;
+};
+
+type MetadataCoverImage = {
+  imageUri: string;
+  thumbnailUri: string | null;
+  isFront: boolean;
+  types: string[];
+};
+
+type MetadataCandidate = {
+  source: string;
+  sourceId: string;
+  title: string;
+  creatorName: string;
+  kind: string;
+  tags: string[];
+  releaseYear: number | null;
+  coverImages: MetadataCoverImage[];
+  tracks: MetadataTrackCandidate[];
+  score: number;
+  reason: string;
 };
 
 const jsonHeaders = {
@@ -40,6 +103,7 @@ const tokenLifetimeSeconds = 60 * 60 * 24 * 90;
 const signedUrlLifetimeSeconds = 60 * 10;
 const sha256Pattern = /^[a-f0-9]{64}$/;
 const storageKeyPattern = /^(audio|covers|booklets|cue|metadata|catalog)\//;
+const workKindValues = new Set(["music", "spoken_word", "drama", "asmr", "audiobook", "sound_effect", "other"]);
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -83,6 +147,13 @@ async function route(request: Request, env: Env): Promise<Response> {
   const workMatch = url.pathname.match(/^\/v1\/works\/(work_[a-z0-9][a-z0-9_-]*)$/);
   if (request.method === "GET" && workMatch) {
     return getWork(workMatch[1], env);
+  }
+  if (request.method === "PUT" && workMatch) {
+    return putWork(workMatch[1], request, env);
+  }
+
+  if (request.method === "POST" && url.pathname === "/v1/metadata/search") {
+    return searchMetadata(request);
   }
 
   if (request.method === "POST" && url.pathname === "/v1/assets/upload-url") {
@@ -165,6 +236,224 @@ async function getWork(workId: string, env: Env): Promise<Response> {
       ...jsonHeaders,
       etag: object.httpEtag
     }
+  });
+}
+
+async function putWork(workId: string, request: Request, env: Env): Promise<Response> {
+  const body = await readJson(request) as Work;
+  const validationError = validateWork(workId, body);
+  if (validationError) {
+    return errorJson("invalid_work", validationError, 400);
+  }
+
+  const updatedAt = new Date().toISOString();
+  body.updatedAt = updatedAt;
+  const path = `catalog/works/${workId}.json`;
+  const serialized = JSON.stringify(body, null, 2);
+  const data = new TextEncoder().encode(serialized);
+  const sha256 = await sha256Hex(data);
+
+  await env.AUDIXA_BUCKET.put(path, data, {
+    httpMetadata: { contentType: "application/json; charset=utf-8" },
+    customMetadata: { sha256 }
+  });
+
+  const manifest = await readManifest(env);
+  const works = manifest.works ?? [];
+  const existing = works.find((work) => work.id === workId);
+  if (existing) {
+    existing.path = path;
+    existing.sha256 = sha256;
+    existing.updatedAt = updatedAt;
+  } else {
+    works.push({ id: workId, path, sha256, updatedAt });
+  }
+
+  const nextManifest = {
+    schemaVersion: manifest.schemaVersion ?? 1,
+    libraryId: manifest.libraryId ?? "library_personal",
+    generatedAt: updatedAt,
+    works: works.sort((a, b) => a.id.localeCompare(b.id))
+  };
+  await env.AUDIXA_BUCKET.put(manifestKey, JSON.stringify(nextManifest, null, 2), {
+    httpMetadata: { contentType: "application/json; charset=utf-8" }
+  });
+
+  return Response.json({ ok: true, workId, path, sha256, updatedAt }, { headers: jsonHeaders });
+}
+
+async function searchMetadata(request: Request): Promise<Response> {
+  const body = await readJson(request);
+  const keyword = typeof body.keyword === "string" ? body.keyword.trim() : "";
+  if (!keyword) {
+    return errorJson("invalid_request", "keyword is required.", 400);
+  }
+
+  const trackCount = Number.isSafeInteger(body.trackCount) && Number(body.trackCount) >= 0 ? Number(body.trackCount) : undefined;
+  const durations = Array.isArray(body.trackDurationsSeconds)
+    ? body.trackDurationsSeconds
+        .map((value) => Number(value))
+        .filter((value) => Number.isSafeInteger(value) && value >= 0)
+    : [];
+
+  const searches = await Promise.allSettled([
+    searchMusicBrainz(keyword, trackCount, durations),
+    searchBangumi(keyword, trackCount),
+    searchVgmdb(keyword, trackCount)
+  ]);
+  const candidates = searches
+    .flatMap((result) => result.status === "fulfilled" ? result.value : [])
+    .filter((candidate) => candidate.title.trim().length > 0)
+    .map((candidate) => ({
+      ...candidate,
+      tags: Array.from(new Set(candidate.tags.map((tag) => normalizeToken(tag)).filter(Boolean)))
+    }))
+    .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+
+  const unique = new Map<string, MetadataCandidate>();
+  for (const candidate of candidates) {
+    const key = `${candidate.source}:${candidate.sourceId}`;
+    if (!unique.has(key)) {
+      unique.set(key, candidate);
+    }
+  }
+
+  return Response.json({ candidates: Array.from(unique.values()).slice(0, 12) }, { headers: jsonHeaders });
+}
+
+async function searchMusicBrainz(keyword: string, trackCount: number | undefined, durations: number[]): Promise<MetadataCandidate[]> {
+  const searchUrl = new URL("https://musicbrainz.org/ws/2/release/");
+  searchUrl.searchParams.set("query", keyword);
+  searchUrl.searchParams.set("fmt", "json");
+  searchUrl.searchParams.set("limit", "8");
+  const search = await fetch(searchUrl, { headers: metadataHeaders() });
+  if (!search.ok) {
+    return [];
+  }
+
+  const root = asRecord(await search.json());
+  const releases = getArray(root, "releases").slice(0, 6);
+  const candidates: MetadataCandidate[] = [];
+  for (const release of releases) {
+    const releaseId = getString(release, "id");
+    if (!releaseId) {
+      continue;
+    }
+
+    const detailUrl = new URL(`https://musicbrainz.org/ws/2/release/${encodeURIComponent(releaseId)}`);
+    detailUrl.searchParams.set("inc", "recordings+artist-credits+media+release-groups+labels+genres+tags");
+    detailUrl.searchParams.set("fmt", "json");
+    const detail = await fetch(detailUrl, { headers: metadataHeaders() });
+    const detailRoot = detail.ok ? asRecord(await detail.json()) : release;
+    const title = normalizeRequired(getString(detailRoot, "title") ?? getString(release, "title"), "Untitled work");
+    const creatorName = normalizeRequired(readMusicBrainzArtistCredit(detailRoot) ?? readFirstMusicBrainzLabel(detailRoot), "Unknown creator");
+    const tracks = readMusicBrainzTracks(detailRoot);
+    const tags = [
+      "music",
+      readMusicBrainzGenre(detailRoot),
+      ...readStringArray(getRecord(detailRoot, "release-group"), "secondary-types")
+    ].filter((tag): tag is string => typeof tag === "string" && tag.trim().length > 0);
+    candidates.push({
+      source: "MusicBrainz",
+      sourceId: releaseId,
+      title,
+      creatorName,
+      kind: "music",
+      tags,
+      releaseYear: readYear(getString(detailRoot, "date") ?? getString(release, "date")),
+      coverImages: musicBrainzCoverImages(releaseId),
+      tracks,
+      score: scoreCandidate(title, creatorName, tracks, trackCount, durations, 500),
+      reason: "MusicBrainz search candidate"
+    });
+  }
+
+  return candidates;
+}
+
+async function searchBangumi(keyword: string, trackCount: number | undefined): Promise<MetadataCandidate[]> {
+  const search = await fetch("https://api.bgm.tv/v0/search/subjects?limit=8", {
+    method: "POST",
+    headers: {
+      ...metadataHeaders(),
+      "content-type": "application/json; charset=utf-8"
+    },
+    body: JSON.stringify({ keyword, filter: { type: [3] } })
+  });
+  if (!search.ok) {
+    return [];
+  }
+
+  const root = asRecord(await search.json());
+  const subjects = getArray(root, "data").slice(0, 5);
+  const candidates: MetadataCandidate[] = [];
+  for (const subject of subjects) {
+    const id = getNumber(subject, "id");
+    if (id === undefined) {
+      continue;
+    }
+
+    const detail = await fetch(`https://api.bgm.tv/v0/subjects/${id}`, { headers: metadataHeaders() });
+    if (!detail.ok) {
+      continue;
+    }
+
+    const detailRoot = asRecord(await detail.json());
+    if (getNumber(detailRoot, "type") !== 3) {
+      continue;
+    }
+
+    const title = normalizeRequired(getString(detailRoot, "name"), "Untitled work");
+    const infobox = readBangumiInfobox(detailRoot);
+    const creatorName = normalizeRequired(firstInfoboxValue(infobox, ["艺术家", "アーティスト", "artist"]), "Unknown creator");
+    const tracks = await readBangumiTracks(id, trackCount);
+    candidates.push({
+      source: "Bangumi",
+      sourceId: String(id),
+      title: chooseBangumiTitle(title, infobox),
+      creatorName,
+      kind: "music",
+      tags: ["music", "anime"],
+      releaseYear: readYear(getString(detailRoot, "date")),
+      coverImages: readBangumiCoverImages(detailRoot),
+      tracks,
+      score: scoreCandidate(title, creatorName, tracks, trackCount, [], 420),
+      reason: "Bangumi search candidate"
+    });
+  }
+  return candidates;
+}
+
+async function searchVgmdb(keyword: string, trackCount: number | undefined): Promise<MetadataCandidate[]> {
+  const response = await fetch(`https://vgmdb.info/search/albums/${encodeURIComponent(keyword)}?format=json`, { headers: metadataHeaders() });
+  if (!response.ok) {
+    return [];
+  }
+
+  const root = asRecord(await response.json());
+  return getArray(root, "albums").slice(0, 8).flatMap((album): MetadataCandidate[] => {
+    const sourceId = getString(album, "link")?.split("/").filter(Boolean).pop();
+    const titles = getRecord(album, "titles");
+    const title = getString(titles, "ja") ?? getString(titles, "en") ?? getString(titles, "ja-latn") ?? getString(album, "name");
+    if (!sourceId || !title) {
+      return [];
+    }
+    const separator = title.indexOf(" / ");
+    const releaseTitle = separator > 0 ? title.slice(0, separator).trim() : title.trim();
+    const creatorName = separator > 0 ? title.slice(separator + 3).trim() : "Unknown creator";
+    return [{
+      source: "VGMdb",
+      sourceId,
+      title: releaseTitle,
+      creatorName: normalizeRequired(creatorName, "Unknown creator"),
+      kind: "music",
+      tags: ["music", normalizeToken(getString(album, "type") ?? "")].filter(Boolean),
+      releaseYear: readYear(getString(album, "release_date")),
+      coverImages: readVgmdbCoverImages(album),
+      tracks: [],
+      score: scoreCandidate(releaseTitle, creatorName, [], trackCount, [], 320),
+      reason: "VGMdb search candidate"
+    }];
   });
 }
 
@@ -283,7 +572,7 @@ async function findAsset(assetId: string, env: Env): Promise<{ storageKey: strin
     const work = await object.json<Work>();
     for (const release of work.releases ?? []) {
       const asset = release.assets?.find((candidate) => candidate.id === assetId);
-      if (asset) {
+      if (asset?.storageKey && asset.mimeType) {
         return { storageKey: asset.storageKey, mimeType: asset.mimeType };
       }
     }
@@ -295,6 +584,245 @@ async function findAsset(assetId: string, env: Env): Promise<{ storageKey: strin
 async function readManifest(env: Env): Promise<Manifest> {
   const object = await env.AUDIXA_BUCKET.get(manifestKey);
   return object ? object.json<Manifest>() : { works: [] };
+}
+
+function validateWork(workId: string, work: Work): string | null {
+  if (work.id !== workId) return "Work id must match the path.";
+  if (!work.title?.trim()) return "title is required.";
+  if (!work.kind || !workKindValues.has(work.kind)) return "kind is invalid.";
+  if (!Array.isArray(work.creators) || work.creators.length === 0) return "creators is required.";
+  if (!Array.isArray(work.releases) || work.releases.length === 0) return "releases is required.";
+  if (!Array.isArray(work.tags)) return "tags is required.";
+  for (const creator of work.creators) {
+    if (!creator.id?.startsWith("creator_") || !creator.name?.trim()) {
+      return "creator entries require id and name.";
+    }
+  }
+  for (const release of work.releases) {
+    if (!release.id?.startsWith("release_") || !release.source || !release.mediaType || !Array.isArray(release.tracks) || !Array.isArray(release.assets)) {
+      return "release entries require id, source, mediaType, tracks, and assets.";
+    }
+    for (const track of release.tracks) {
+      if (!track.id?.startsWith("track_") || !Number.isSafeInteger(track.index) || track.index! < 1 || !track.title?.trim() || !track.audioAssetId?.startsWith("asset_") || !Array.isArray(track.contentTags)) {
+        return "track entries require id, index, title, audioAssetId, and contentTags.";
+      }
+    }
+    for (const asset of release.assets) {
+      if (!asset.id?.startsWith("asset_") || !asset.kind || !asset.storageKey || !asset.mimeType || !Number.isSafeInteger(asset.byteLength) || asset.byteLength! < 0 || !asset.sha256 || !sha256Pattern.test(asset.sha256)) {
+        return "asset entries require id, kind, storageKey, sha256, mimeType, and byteLength.";
+      }
+    }
+  }
+  return null;
+}
+
+function metadataHeaders(): HeadersInit {
+  return {
+    "accept": "application/json",
+    "user-agent": "Audixa/0.1 metadata-search"
+  };
+}
+
+function scoreCandidate(
+  title: string,
+  creatorName: string,
+  tracks: MetadataTrackCandidate[],
+  trackCount: number | undefined,
+  durations: number[],
+  baseScore: number
+): number {
+  let score = baseScore;
+  if (title && title !== "Untitled work") score += 40;
+  if (creatorName && creatorName !== "Unknown creator") score += 30;
+  if (trackCount !== undefined && trackCount > 0) {
+    if (tracks.length === trackCount) score += 120;
+    else if (tracks.length > 0) score -= Math.min(80, Math.abs(tracks.length - trackCount) * 20);
+  }
+  if (durations.length > 0 && tracks.length > 0) {
+    for (const track of tracks) {
+      const expected = durations[track.index - 1];
+      if (expected === undefined || track.durationSeconds === null) continue;
+      const delta = Math.abs(expected - track.durationSeconds);
+      score += delta <= 2 ? 20 : delta <= 5 ? 12 : delta <= 10 ? 4 : -Math.min(30, delta);
+    }
+  }
+  return score;
+}
+
+function readMusicBrainzArtistCredit(root: Record<string, unknown>): string | null {
+  const credits = getArray(root, "artist-credit");
+  const value = credits.map((credit) => `${getString(credit, "name") ?? ""}${getString(credit, "joinphrase") ?? ""}`).join("").trim();
+  return value || null;
+}
+
+function readFirstMusicBrainzLabel(root: Record<string, unknown>): string | null {
+  for (const item of getArray(root, "label-info")) {
+    const label = getRecord(item, "label");
+    const name = getString(label, "name");
+    if (name) return name;
+  }
+  return null;
+}
+
+function readMusicBrainzGenre(root: Record<string, unknown>): string | null {
+  for (const item of [...getArray(root, "genres"), ...getArray(root, "tags")]) {
+    const name = getString(item, "name");
+    if (name) return name;
+  }
+  return null;
+}
+
+function readMusicBrainzTracks(root: Record<string, unknown>): MetadataTrackCandidate[] {
+  const tracks: MetadataTrackCandidate[] = [];
+  for (const medium of getArray(root, "media")) {
+    for (const track of getArray(medium, "tracks")) {
+      const index = getNumber(track, "position") ?? getNumber(track, "number");
+      if (index === undefined || index < 1) continue;
+      const recording = getRecord(track, "recording");
+      const title = getString(track, "title") ?? getString(recording, "title") ?? `Track ${String(index).padStart(2, "0")}`;
+      const artist = readMusicBrainzArtistCredit(track) ?? readMusicBrainzArtistCredit(recording);
+      const lengthMs = getNumber(track, "length") ?? getNumber(recording, "length");
+      tracks.push({
+        index,
+        title,
+        creatorName: artist,
+        durationSeconds: lengthMs === undefined ? null : Math.max(0, Math.round(lengthMs / 1000))
+      });
+    }
+  }
+  return tracks.sort((a, b) => a.index - b.index);
+}
+
+function musicBrainzCoverImages(releaseId: string): MetadataCoverImage[] {
+  return [{
+    imageUri: `https://coverartarchive.org/release/${encodeURIComponent(releaseId)}/front`,
+    thumbnailUri: null,
+    isFront: true,
+    types: ["Front"]
+  }];
+}
+
+function readBangumiCoverImages(root: Record<string, unknown>): MetadataCoverImage[] {
+  const images = getRecord(root, "images");
+  const imageUri = httpsUri(getString(images, "large") ?? getString(images, "common") ?? getString(images, "medium"));
+  if (!imageUri) return [];
+  return [{
+    imageUri,
+    thumbnailUri: httpsUri(getString(images, "medium") ?? getString(images, "small") ?? getString(images, "grid")),
+    isFront: true,
+    types: ["Front"]
+  }];
+}
+
+function readVgmdbCoverImages(root: Record<string, unknown>): MetadataCoverImage[] {
+  const imageUri = httpsUri(getString(root, "picture_full") ?? getString(root, "picture"));
+  if (!imageUri) return [];
+  return [{
+    imageUri,
+    thumbnailUri: httpsUri(getString(root, "picture_small") ?? getString(root, "picture_thumb")),
+    isFront: true,
+    types: ["Front"]
+  }];
+}
+
+function readBangumiInfobox(root: Record<string, unknown>): Map<string, string[]> {
+  const values = new Map<string, string[]>();
+  for (const item of getArray(root, "infobox")) {
+    const key = getString(item, "key");
+    if (!key) continue;
+    const value = item.value;
+    const items = Array.isArray(value)
+      ? value.flatMap((entry) => typeof entry === "string" ? [entry] : getString(asRecord(entry), "v") ? [getString(asRecord(entry), "v")!] : [])
+      : typeof value === "string" ? [value] : [];
+    values.set(key, items.filter((entry) => entry.trim().length > 0));
+  }
+  return values;
+}
+
+function firstInfoboxValue(infobox: Map<string, string[]>, keys: string[]): string | null {
+  for (const key of keys) {
+    const value = infobox.get(key)?.find((item) => item.trim().length > 0);
+    if (value) return value;
+  }
+  return null;
+}
+
+function chooseBangumiTitle(title: string, infobox: Map<string, string[]>): string {
+  const aliases = ["别名", "別名", "alias"].flatMap((key) => infobox.get(key) ?? []);
+  return aliases.find((alias) => alias.toLowerCase().includes("cd")) ?? title;
+}
+
+async function readBangumiTracks(subjectId: number, trackCount: number | undefined): Promise<MetadataTrackCandidate[]> {
+  const response = await fetch(`https://api.bgm.tv/v0/episodes?subject_id=${subjectId}&limit=100`, { headers: metadataHeaders() });
+  if (!response.ok) return [];
+  const root = asRecord(await response.json());
+  const tracks = getArray(root, "data").flatMap((item): MetadataTrackCandidate[] => {
+    const index = getNumber(item, "sort") ?? getNumber(item, "ep");
+    if (index === undefined || index < 1) return [];
+    const duration = getNumber(item, "duration_seconds");
+    return [{
+      index,
+      title: normalizeRequired(getString(item, "name"), `Track ${String(index).padStart(2, "0")}`),
+      creatorName: null,
+      durationSeconds: duration === undefined || duration <= 0 ? null : duration
+    }];
+  }).sort((a, b) => a.index - b.index);
+  return trackCount === undefined || tracks.length === trackCount ? tracks : [];
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function getRecord(root: Record<string, unknown>, propertyName: string): Record<string, unknown> {
+  return asRecord(root[propertyName]);
+}
+
+function getArray(root: Record<string, unknown>, propertyName: string): Record<string, unknown>[] {
+  const value = root[propertyName];
+  return Array.isArray(value) ? value.map(asRecord) : [];
+}
+
+function readStringArray(root: Record<string, unknown>, propertyName: string): string[] {
+  const value = root[propertyName];
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function getString(root: Record<string, unknown>, propertyName: string): string | undefined {
+  const value = root[propertyName];
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function getNumber(root: Record<string, unknown>, propertyName: string): number | undefined {
+  const value = root[propertyName];
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === "string" && /^-?\d+$/.test(value.trim())) return Number(value);
+  return undefined;
+}
+
+function normalizeRequired(value: string | undefined | null, fallback: string): string {
+  return value?.trim() || fallback;
+}
+
+function normalizeToken(value: string): string {
+  return value.trim().toLowerCase().replaceAll("_", "-");
+}
+
+function readYear(value: string | undefined): number | null {
+  if (!value || value.length < 4) return null;
+  const year = Number(value.slice(0, 4));
+  return Number.isSafeInteger(year) && year > 0 ? year : null;
+}
+
+function httpsUri(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "http:") url.protocol = "https:";
+    return url.protocol === "https:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 async function requireDevice(request: Request, env: Env): Promise<{ ok: true } | { ok: false; response: Response }> {
@@ -358,7 +886,7 @@ async function hmac(value: string, env: Env): Promise<string> {
   return base64UrlEncode(new Uint8Array(signature));
 }
 
-async function sha256Hex(data: ArrayBuffer): Promise<string> {
+async function sha256Hex(data: BufferSource): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", data);
   return Array.from(new Uint8Array(digest))
     .map((byte) => byte.toString(16).padStart(2, "0"))

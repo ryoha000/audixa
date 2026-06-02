@@ -29,7 +29,6 @@ data class WorkEntity(
     val title: String,
     val originalTitle: String?,
     val kind: String,
-    val description: String?,
     val tags: String,
     val createdAt: String,
     val updatedAt: String,
@@ -92,8 +91,7 @@ data class TrackEntity(
 @Entity(tableName = "creators")
 data class CreatorEntity(
     @PrimaryKey val id: String,
-    val name: String,
-    val roles: String
+    val name: String
 )
 
 @Entity(

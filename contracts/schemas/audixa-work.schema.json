@@ -21,9 +21,6 @@
       "type": "string",
       "enum": ["music", "spoken_word", "drama", "asmr", "audiobook", "sound_effect", "other"]
     },
-    "description": {
-      "type": ["string", "null"]
-    },
     "creators": {
       "type": "array",
       "items": {
@@ -58,7 +55,7 @@
     "creator": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "name", "roles"],
+      "required": ["id", "name"],
       "properties": {
         "id": {
           "type": "string",
@@ -67,15 +64,6 @@
         "name": {
           "type": "string",
           "minLength": 1
-        },
-        "roles": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "type": "string",
-            "enum": ["author", "circle", "label", "narrator", "voice_actor", "composer", "performer", "producer", "publisher", "other"]
-          },
-          "uniqueItems": true
         }
       }
     },

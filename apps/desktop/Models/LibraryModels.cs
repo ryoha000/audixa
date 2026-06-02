@@ -10,7 +10,6 @@ public sealed class LibraryRelease
     public string WorkKind { get; set; } = "other";
     public string ReleaseTitle { get; set; } = "Untitled release";
     public string CreatorName { get; set; } = "Unknown creator";
-    public string Description { get; set; } = "";
     public ObservableCollection<string> SearchAliases { get; set; } = [];
     public ObservableCollection<LibraryCreator> Creators { get; set; } = [];
     public ObservableCollection<string> Tags { get; set; } = [];
@@ -116,11 +115,7 @@ public sealed class LibraryRelease
                 return CreatorName;
             }
 
-            return string.Join(" · ", Creators.Select(creator =>
-            {
-                var roles = creator.Roles.Count == 0 ? "other" : string.Join("/", creator.Roles);
-                return $"{creator.Name} ({roles})";
-            }));
+            return string.Join(" · ", Creators.Select(creator => creator.Name));
         }
     }
 
@@ -144,7 +139,6 @@ public sealed class LibraryCreator
 {
     public string Id { get; set; } = "creator_" + Guid.NewGuid().ToString("n");
     public string Name { get; set; } = "Unknown creator";
-    public ObservableCollection<string> Roles { get; set; } = ["other"];
 }
 
 public sealed class LibraryAsset
@@ -165,7 +159,6 @@ public sealed class LibraryTrack
     public int TrackNumber { get; set; }
     public string Title { get; set; } = "";
     public string CreatorName { get; set; } = "";
-    public string Description { get; set; } = "";
     public ObservableCollection<string> SearchAliases { get; set; } = [];
     public int DurationSeconds { get; set; }
     public string AssetPath { get; set; } = "";

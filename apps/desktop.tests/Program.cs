@@ -312,73 +312,56 @@ static async Task ExternalMetadataSearchMapsBangumiMusicSubjects()
     var toc = new CdTableOfContents(1, 2, 25239, [150, 12685]);
     var handler = new FakeHttpMessageHandler(request =>
     {
-        if (request.RequestUri?.AbsolutePath == "/v0/search/subjects")
+        if (request.RequestUri?.AbsolutePath == "/v1/devices/register")
         {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{ "deviceId": "device_desktop_test", "deviceToken": "test-token", "expiresAt": "2026-01-01T00:00:00Z" }""")
+            };
+        }
+
+        if (request.RequestUri?.AbsolutePath == "/v1/metadata/search")
+        {
+            AssertEqual("Bearer test-token", request.Headers.Authorization?.ToString());
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("""
                     {
-                      "data": [
-                        { "id": 570100, "name": "はよ、New World.", "type": 3 }
+                      "candidates": [
+                        {
+                          "source": "Bangumi",
+                          "sourceId": "570100",
+                          "title": "アニメ『ハミダシクリエイティブ』Blu-ray 初回限定版 特典主題歌CD",
+                          "creatorName": "櫻川めぐ",
+                          "kind": "music",
+                          "tags": ["music", "anime"],
+                          "releaseYear": 2025,
+                          "coverImages": [
+                            {
+                              "imageUri": "https://img.example.test/bangumi-large.jpg",
+                              "thumbnailUri": "https://img.example.test/bangumi-common.jpg",
+                              "isFront": true,
+                              "types": ["Front"]
+                            }
+                          ],
+                          "tracks": [
+                            { "index": 1, "title": "はよ、New World.", "creatorName": null, "durationSeconds": null },
+                            { "index": 2, "title": "はよ、New World. (Instrumental)", "creatorName": null, "durationSeconds": null }
+                          ],
+                          "score": 540,
+                          "reason": "Bangumi search candidate"
+                        }
                       ]
                     }
                     """)
             };
-        }
-
-        if (request.RequestUri?.AbsolutePath == "/v0/subjects/570100")
-        {
-            return new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("""
-                    {
-                      "id": 570100,
-                      "type": 3,
-                      "name": "はよ、New World.",
-                      "date": "2025-11-26",
-                      "images": {
-                        "large": "http://img.example.test/bangumi-large.jpg",
-                        "common": "http://img.example.test/bangumi-common.jpg",
-                        "medium": "http://img.example.test/bangumi-medium.jpg"
-                      },
-                      "infobox": [
-                        { "key": "别名", "value": [ { "v": "アニメ『ハミダシクリエイティブ』Blu-ray 初回限定版 特典主題歌CD" } ] },
-                        { "key": "艺术家", "value": "櫻川めぐ" },
-                        { "key": "碟片数量", "value": "1" }
-                      ]
-                    }
-                    """)
-            };
-        }
-
-        if (request.RequestUri?.AbsolutePath == "/v0/episodes")
-        {
-            return new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("""
-                    {
-                      "data": [
-                        { "name": "はよ、New World.", "sort": 1, "disc": 1 },
-                        { "name": "はよ、New World. (Instrumental)", "sort": 2, "disc": 1 }
-                      ]
-                    }
-                    """)
-            };
-        }
-
-        if (request.RequestUri?.AbsolutePath.StartsWith("/search/albums/", StringComparison.Ordinal) == true)
-        {
-            return new HttpResponseMessage(HttpStatusCode.NotFound);
         }
 
         throw new InvalidOperationException($"Unexpected lookup {request.RequestUri}.");
     });
 
     using var httpClient = new HttpClient(handler);
-    var service = new ExternalMetadataSearchService(
-        httpClient,
-        new Uri("https://bangumi.example.test/"),
-        new Uri("https://vgmdb.example.test/"));
+    var service = new ExternalMetadataSearchService(httpClient, new Uri("https://audixa-api.example.test/"));
 
     var candidates = await service.SearchAsync("はよ、New World.", toc);
 
@@ -399,32 +382,40 @@ static async Task ExternalMetadataSearchMapsVgmdbAlbumResults()
     var toc = new CdTableOfContents(1, 2, 25239, [150, 12685]);
     var handler = new FakeHttpMessageHandler(request =>
     {
-        if (request.RequestUri?.AbsolutePath == "/v0/search/subjects")
+        if (request.RequestUri?.AbsolutePath == "/v1/devices/register")
         {
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""{ "data": [] }""")
+                Content = new StringContent("""{ "deviceId": "device_desktop_test", "deviceToken": "test-token", "expiresAt": "2026-01-01T00:00:00Z" }""")
             };
         }
 
-        if (request.RequestUri?.AbsolutePath.StartsWith("/search/albums/", StringComparison.Ordinal) == true)
+        if (request.RequestUri?.AbsolutePath == "/v1/metadata/search")
         {
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("""
                     {
-                      "albums": [
+                      "candidates": [
                         {
-                          "catalog": "MDCD-0019",
-                          "link": "album/152612",
-                          "release_date": "2025-07",
-                          "titles": {
-                            "en": "Hayo, New World. / Megu Sakuragawa",
-                            "ja": "はよ、New World. / 櫻川めぐ"
-                          },
-                          "picture_full": "http://media.example.test/vgmdb-full.jpg",
-                          "picture_small": "http://media.example.test/vgmdb-small.jpg",
-                          "type": "anime"
+                          "source": "VGMdb",
+                          "sourceId": "152612",
+                          "title": "はよ、New World.",
+                          "creatorName": "櫻川めぐ",
+                          "kind": "music",
+                          "tags": ["music", "anime"],
+                          "releaseYear": 2025,
+                          "coverImages": [
+                            {
+                              "imageUri": "https://media.example.test/vgmdb-full.jpg",
+                              "thumbnailUri": "https://media.example.test/vgmdb-small.jpg",
+                              "isFront": true,
+                              "types": ["Front"]
+                            }
+                          ],
+                          "tracks": [],
+                          "score": 320,
+                          "reason": "VGMdb search candidate"
                         }
                       ]
                     }
@@ -436,10 +427,7 @@ static async Task ExternalMetadataSearchMapsVgmdbAlbumResults()
     });
 
     using var httpClient = new HttpClient(handler);
-    var service = new ExternalMetadataSearchService(
-        httpClient,
-        new Uri("https://bangumi.example.test/"),
-        new Uri("https://vgmdb.example.test/"));
+    var service = new ExternalMetadataSearchService(httpClient, new Uri("https://audixa-api.example.test/"));
 
     var candidates = await service.SearchAsync("MDCD-0019", toc);
 
@@ -451,7 +439,7 @@ static async Task ExternalMetadataSearchMapsVgmdbAlbumResults()
     AssertEqual(2025, candidates[0].Metadata.ReleaseYear);
     AssertEqual(1, candidates[0].Metadata.CoverImages.Count);
     AssertEqual(new Uri("https://media.example.test/vgmdb-full.jpg"), candidates[0].Metadata.CoverImages[0].ImageUri);
-    AssertEqual(new Uri("https://media.example.test/vgmdb-full.jpg"), candidates[0].Metadata.CoverImages[0].PreferredDisplayUri);
+    AssertEqual(new Uri("https://media.example.test/vgmdb-small.jpg"), candidates[0].Metadata.CoverImages[0].PreferredDisplayUri);
 }
 
 static void CoverArtParserPrefersFrontThumbnail()

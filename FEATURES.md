@@ -82,7 +82,7 @@ Audixa は音楽専用ではなく、所有している音声 Work を取り込�
 
 ## Search and Playback Experience
 
-- [x] 全文検索（title、creator、tag、description、track title）
+- [x] 全文検索（title、creator、tag、track title）
 - [x] kana / romanization / alias を考慮した検索
 - [x] 最近追加、未再生、途中まで再生、よく聴く Work
 - [x] 再生位置、再生履歴、お気に入り、スキップ履歴
@@ -119,6 +119,6 @@ Audixa は音楽専用ではなく、所有している音声 Work を取り込�
 - [x] P0: Android で manifest 同期、一覧表示、基本再生まで通す
 - [x] P1: CD 取り込みの品質検証、FLAC 化、失敗復旧を入れる
 - [x] P1: local folder / ZIP import を入れる
-- [x] P1: Tag / Creator role / Work kind の編集 UI を入れる
+- [x] P1: Tag / Work kind の編集 UI を入れる
 - [ ] P2: DMM / DLsite import を追加する
 - [ ] P2: LLM enrichment と重複解消を入れる

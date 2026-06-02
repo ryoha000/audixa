@@ -19,7 +19,6 @@ data class Work(
     val title: String,
     val originalTitle: String?,
     val kind: String,
-    val description: String?,
     val creators: List<Creator>,
     val releases: List<Release>,
     val tags: List<String>,
@@ -32,8 +31,7 @@ data class Work(
 
 data class Creator(
     val id: String,
-    val name: String,
-    val roles: List<String>
+    val name: String
 )
 
 data class Release(
@@ -73,4 +71,36 @@ data class SignedUrl(
 data class DeviceRegistration(
     val deviceId: String,
     val deviceToken: String?
+)
+
+data class MetadataSearchResult(
+    val candidates: List<MetadataCandidate>
+)
+
+data class MetadataCandidate(
+    val source: String,
+    val sourceId: String,
+    val title: String,
+    val creatorName: String,
+    val kind: String,
+    val tags: List<String>,
+    val releaseYear: Int?,
+    val coverImages: List<MetadataCoverImage>,
+    val tracks: List<MetadataTrackCandidate>,
+    val score: Int,
+    val reason: String
+)
+
+data class MetadataCoverImage(
+    val imageUri: String,
+    val thumbnailUri: String?,
+    val isFront: Boolean,
+    val types: List<String>
+)
+
+data class MetadataTrackCandidate(
+    val index: Int,
+    val title: String,
+    val creatorName: String?,
+    val durationSeconds: Int?
 )

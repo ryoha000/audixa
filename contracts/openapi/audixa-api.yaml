@@ -54,6 +54,156 @@ paths:
                 $ref: ../schemas/audixa-work.schema.json
         "404":
           description: Work not found.
+    put:
+      operationId: putWork
+      security:
+        - bearerDevice: []
+      parameters:
+        - name: workId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^work_[a-z0-9][a-z0-9_-]*$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../schemas/audixa-work.schema.json
+      responses:
+        "200":
+          description: Updated Work metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, workId, path, sha256, updatedAt]
+                properties:
+                  ok:
+                    type: boolean
+                  workId:
+                    type: string
+                    pattern: "^work_[a-z0-9][a-z0-9_-]*$"
+                  path:
+                    type: string
+                    minLength: 1
+                  sha256:
+                    type: string
+                    pattern: "^[a-f0-9]{64}$"
+                  updatedAt:
+                    type: string
+                    format: date-time
+        "400":
+          description: Invalid Work metadata.
+  /v1/metadata/search:
+    post:
+      operationId: searchMetadata
+      security:
+        - bearerDevice: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [keyword]
+              properties:
+                keyword:
+                  type: string
+                  minLength: 1
+                trackCount:
+                  type: integer
+                  minimum: 0
+                trackDurationsSeconds:
+                  type: array
+                  items:
+                    type: integer
+                    minimum: 0
+      responses:
+        "200":
+          description: Metadata search candidates.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [candidates]
+                properties:
+                  candidates:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [source, sourceId, title, creatorName, kind, tags, releaseYear, coverImages, tracks, score, reason]
+                      properties:
+                        source:
+                          type: string
+                          minLength: 1
+                        sourceId:
+                          type: string
+                          minLength: 1
+                        title:
+                          type: string
+                          minLength: 1
+                        creatorName:
+                          type: string
+                          minLength: 1
+                        kind:
+                          type: string
+                          enum: [music, spoken_word, drama, asmr, audiobook, sound_effect, other]
+                        tags:
+                          type: array
+                          items:
+                            type: string
+                            minLength: 1
+                        releaseYear:
+                          type: ["integer", "null"]
+                          minimum: 1
+                        coverImages:
+                          type: array
+                          items:
+                            type: object
+                            additionalProperties: false
+                            required: [imageUri, isFront, types]
+                            properties:
+                              imageUri:
+                                type: string
+                                format: uri
+                              thumbnailUri:
+                                type: ["string", "null"]
+                                format: uri
+                              isFront:
+                                type: boolean
+                              types:
+                                type: array
+                                items:
+                                  type: string
+                                  minLength: 1
+                        tracks:
+                          type: array
+                          items:
+                            type: object
+                            additionalProperties: false
+                            required: [index, title]
+                            properties:
+                              index:
+                                type: integer
+                                minimum: 1
+                              title:
+                                type: string
+                                minLength: 1
+                              creatorName:
+                                type: ["string", "null"]
+                              durationSeconds:
+                                type: ["integer", "null"]
+                                minimum: 0
+                        score:
+                          type: integer
+                        reason:
+                          type: string
   /v1/assets/upload-url:
     post:
       operationId: createAssetUploadUrl

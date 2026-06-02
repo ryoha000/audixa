@@ -85,7 +85,6 @@ public sealed class LibraryStore
 
         release.Tags = new ObservableCollection<string>(NormalizeTags(release.Tags ?? []));
         release.SearchAliases = new ObservableCollection<string>(NormalizeAliases(release.SearchAliases ?? []));
-        release.Description = release.Description?.Trim() ?? "";
         release.Creators ??= [];
         release.Assets ??= [];
         release.Tracks ??= [];
@@ -100,8 +99,7 @@ public sealed class LibraryStore
         {
             release.Creators.Add(new LibraryCreator
             {
-                Name = release.CreatorName.Trim(),
-                Roles = ["other"]
+                Name = release.CreatorName.Trim()
             });
         }
 
@@ -113,7 +111,6 @@ public sealed class LibraryStore
             }
 
             creator.Name = string.IsNullOrWhiteSpace(creator.Name) ? "Unknown creator" : creator.Name.Trim();
-            creator.Roles = new ObservableCollection<string>(NormalizeRoles(creator.Roles ?? []));
         }
 
         foreach (var asset in release.Assets)
@@ -152,7 +149,6 @@ public sealed class LibraryStore
         track.TrackNumber = Math.Max(0, track.TrackNumber);
         track.Title = track.Title?.Trim() ?? "";
         track.CreatorName = track.CreatorName?.Trim() ?? "";
-        track.Description = track.Description?.Trim() ?? "";
         track.AssetPath = track.AssetPath?.Trim() ?? "";
         track.DurationSeconds = Math.Max(0, track.DurationSeconds);
         track.PlaybackPositionSeconds = Math.Max(0, Math.Min(track.PlaybackPositionSeconds, track.DurationSeconds));
@@ -174,17 +170,6 @@ public sealed class LibraryStore
             .Where(tag => tag.Length > 0)
             .Distinct(StringComparer.CurrentCultureIgnoreCase)
             .OrderBy(tag => tag, StringComparer.CurrentCultureIgnoreCase);
-    }
-
-    private static IEnumerable<string> NormalizeRoles(IEnumerable<string> roles)
-    {
-        var normalized = roles
-            .Select(role => role.Trim())
-            .Where(role => role.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        return normalized.Count == 0 ? ["other"] : normalized;
     }
 
     private static IEnumerable<string> NormalizeAliases(IEnumerable<string> aliases)

@@ -12,7 +12,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import moe.ryoha.audixa.data.BookmarkRow
 import moe.ryoha.audixa.data.CatalogRepository
+import moe.ryoha.audixa.data.Creator
+import moe.ryoha.audixa.data.CreatorEntity
 import moe.ryoha.audixa.data.CreatorLibraryRow
+import moe.ryoha.audixa.data.MetadataCandidate
 import moe.ryoha.audixa.data.PlaybackStateEntity
 import moe.ryoha.audixa.data.SearchNormalizer
 import moe.ryoha.audixa.data.SmartCollectionEntity
@@ -127,10 +130,10 @@ private fun CreatorLibraryRow.toLibraryItem(): LibraryItemUi =
         workId = coverWorkId,
         releaseId = null,
         title = name,
-        subtitle = roles.takeIf { it.isNotBlank() },
+        subtitle = null,
         meta = "$workCount works  •  $trackCount tracks",
         coverWorkId = coverWorkId,
-        searchText = "${SearchNormalizer.expand("$name $roles")} ${searchText.orEmpty()}",
+        searchText = "${SearchNormalizer.expand(name)} ${searchText.orEmpty()}",
         createdAt = createdAt,
         updatedAt = updatedAt,
         playCount = playCount,
@@ -175,10 +178,35 @@ data class TrackPlaybackUi(
     val state: PlaybackStateEntity?
 )
 
+data class CreatorEditUi(
+    val id: String,
+    val name: String
+)
+
+data class TrackEditUi(
+    val id: String,
+    val index: Int,
+    val title: String,
+    val durationMs: Long
+)
+
+data class WorkEditDraft(
+    val workId: String,
+    val title: String,
+    val kind: String,
+    val creators: List<CreatorEditUi>,
+    val tagsText: String,
+    val releaseYear: Int?,
+    val coverImageUri: String?,
+    val tracks: List<TrackEditUi>,
+    val searchKeyword: String
+)
+
 data class AudixaUiState(
     val workRows: List<WorkSearchRow> = emptyList(),
     val trackRows: List<TrackLibraryRow> = emptyList(),
     val creatorRows: List<CreatorLibraryRow> = emptyList(),
+    val selectedWorkCreators: List<CreatorEntity> = emptyList(),
     val tracks: List<TrackPlaybackUi> = emptyList(),
     val bookmarks: List<BookmarkRow> = emptyList(),
     val smartCollections: List<SmartCollectionEntity> = emptyList(),
@@ -195,6 +223,11 @@ data class AudixaUiState(
     val isPlaying: Boolean = false,
     val sleepTimerMinutes: Int? = null,
     val bookmarkMemo: String = "",
+    val editDraft: WorkEditDraft? = null,
+    val metadataCandidates: List<MetadataCandidate> = emptyList(),
+    val metadataSearchMessage: String? = null,
+    val isMetadataSearching: Boolean = false,
+    val isSavingEdit: Boolean = false,
     val queueMode: QueueMode = QueueMode.Work,
     val libraryDisplayUnit: LibraryDisplayUnit = LibraryDisplayUnit.Works,
     val librarySortMode: LibrarySortMode = LibrarySortMode.RecentlyPlayed,
@@ -414,13 +447,41 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun playWorkFromTrack(workId: String, trackId: String, playFile: (File, TrackEntity, Long) -> Unit) {
+        viewModelScope.launch {
+            val tracks = repository.getTracks(workId)
+            val startIndex = tracks.indexOfFirst { it.id == trackId }
+            if (startIndex < 0) {
+                _uiState.update { it.copy(status = "Track が見つかりません") }
+                return@launch
+            }
+            val states = repository.getPlaybackStates(workId).associateBy { it.trackId }
+            val bookmarks = repository.getBookmarks(workId)
+            val creators = repository.getWorkCreators(workId)
+            val queue = tracks.drop(startIndex)
+            _uiState.update {
+                it.copy(
+                    selectedWorkId = workId,
+                    selectedWorkCreators = creators,
+                    tracks = tracks.map { track -> TrackPlaybackUi(track, states[track.id]) },
+                    bookmarks = bookmarks,
+                    queueMode = QueueMode.Work,
+                    trackQueue = queue
+                )
+            }
+            startPlayback(queue.first(), playFile)
+        }
+    }
+
     private suspend fun playWorkInternal(workId: String, playFile: (File, TrackEntity, Long) -> Unit) {
         val tracks = repository.getTracks(workId)
         val states = repository.getPlaybackStates(workId).associateBy { it.trackId }
         val bookmarks = repository.getBookmarks(workId)
+        val creators = repository.getWorkCreators(workId)
         _uiState.update {
             it.copy(
                 selectedWorkId = workId,
+                selectedWorkCreators = creators,
                 tracks = tracks.map { track -> TrackPlaybackUi(track, states[track.id]) },
                 bookmarks = bookmarks
             )
@@ -586,6 +647,193 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun openWorkEditor(workId: String) {
+        viewModelScope.launch {
+            loadWork(workId)
+            val state = _uiState.value
+            val work = state.workRows.firstOrNull { it.work.id == workId }?.work ?: return@launch
+            val creators = state.selectedWorkCreators.map {
+                CreatorEditUi(
+                    id = it.id,
+                    name = it.name
+                )
+            }.ifEmpty {
+                listOf(CreatorEditUi("creator_unknown", "Unknown creator"))
+            }
+            _uiState.update {
+                it.copy(
+                    editDraft = WorkEditDraft(
+                        workId = workId,
+                        title = work.title,
+                        kind = work.kind,
+                        creators = creators,
+                        tagsText = work.tags,
+                        releaseYear = null,
+                        coverImageUri = null,
+                        tracks = state.tracks.map { trackUi ->
+                            TrackEditUi(trackUi.track.id, trackUi.track.trackIndex, trackUi.track.title, trackUi.track.durationMs)
+                        },
+                        searchKeyword = work.title
+                    ),
+                    metadataCandidates = emptyList(),
+                    metadataSearchMessage = null
+                )
+            }
+        }
+    }
+
+    fun closeWorkEditor() {
+        _uiState.update { it.copy(editDraft = null, metadataCandidates = emptyList(), metadataSearchMessage = null, isMetadataSearching = false, isSavingEdit = false) }
+    }
+
+    fun setEditTitle(value: String) {
+        _uiState.update { state -> state.copy(editDraft = state.editDraft?.copy(title = value)) }
+    }
+
+    fun setEditKind(value: String) {
+        _uiState.update { state -> state.copy(editDraft = state.editDraft?.copy(kind = value)) }
+    }
+
+    fun setEditTags(value: String) {
+        _uiState.update { state -> state.copy(editDraft = state.editDraft?.copy(tagsText = value)) }
+    }
+
+    fun setEditSearchKeyword(value: String) {
+        _uiState.update { state -> state.copy(editDraft = state.editDraft?.copy(searchKeyword = value)) }
+    }
+
+    fun setEditCoverImageUri(value: String?) {
+        _uiState.update { state -> state.copy(editDraft = state.editDraft?.copy(coverImageUri = value?.takeIf { it.isNotBlank() })) }
+    }
+
+    fun setEditCreatorName(index: Int, value: String) {
+        _uiState.update { state ->
+            val draft = state.editDraft ?: return@update state
+            state.copy(editDraft = draft.copy(creators = draft.creators.mapIndexed { i, creator -> if (i == index) creator.copy(name = value) else creator }))
+        }
+    }
+
+    fun addEditCreator() {
+        _uiState.update { state ->
+            val draft = state.editDraft ?: return@update state
+            state.copy(editDraft = draft.copy(creators = draft.creators + CreatorEditUi("creator_${System.currentTimeMillis()}", "")))
+        }
+    }
+
+    fun removeEditCreator(index: Int) {
+        _uiState.update { state ->
+            val draft = state.editDraft ?: return@update state
+            if (draft.creators.size <= 1) state else state.copy(editDraft = draft.copy(creators = draft.creators.filterIndexed { i, _ -> i != index }))
+        }
+    }
+
+    fun setEditTrackTitle(trackId: String, value: String) {
+        _uiState.update { state ->
+            val draft = state.editDraft ?: return@update state
+            state.copy(editDraft = draft.copy(tracks = draft.tracks.map { if (it.id == trackId) it.copy(title = value) else it }))
+        }
+    }
+
+    fun searchEditMetadata() {
+        val draft = _uiState.value.editDraft ?: return
+        if (_uiState.value.isMetadataSearching || _uiState.value.isSavingEdit) return
+        viewModelScope.launch {
+            val keyword = draft.searchKeyword.ifBlank { draft.title }.trim()
+            _uiState.update {
+                it.copy(
+                    metadataCandidates = emptyList(),
+                    metadataSearchMessage = "検索中...",
+                    isMetadataSearching = true,
+                    status = "メタデータ検索中"
+                )
+            }
+            try {
+                val candidates = repository.searchMetadata(
+                    keyword,
+                    draft.tracks.size,
+                    draft.tracks.sortedBy { it.index }.map { (it.durationMs / 1000).toInt() }
+                )
+                _uiState.update {
+                    it.copy(
+                        metadataCandidates = candidates,
+                        metadataSearchMessage = if (candidates.isEmpty()) "候補は見つかりませんでした" else "${candidates.size} 件の候補が見つかりました",
+                        isMetadataSearching = false,
+                        status = "${candidates.size} 件の候補"
+                    )
+                }
+            } catch (error: Exception) {
+                val message = metadataSearchErrorMessage(error)
+                _uiState.update {
+                    it.copy(
+                        metadataSearchMessage = message,
+                        isMetadataSearching = false,
+                        status = message
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyMetadataCandidate(candidate: MetadataCandidate) {
+        if (_uiState.value.isMetadataSearching || _uiState.value.isSavingEdit) return
+        _uiState.update { state ->
+            val draft = state.editDraft ?: return@update state
+            val candidateTracks = candidate.tracks.associateBy { it.index }
+            val creator = CreatorEditUi(
+                id = "creator_${normalizeId(candidate.creatorName)}",
+                name = candidate.creatorName
+            )
+            state.copy(editDraft = draft.copy(
+                title = candidate.title,
+                kind = candidate.kind,
+                creators = listOf(creator),
+                tagsText = candidate.tags.joinToString(", "),
+                releaseYear = candidate.releaseYear,
+                coverImageUri = candidate.coverImages.firstOrNull { it.isFront }?.imageUri ?: candidate.coverImages.firstOrNull()?.imageUri,
+                tracks = draft.tracks.map { track ->
+                    candidateTracks[track.index]?.let { track.copy(title = it.title) } ?: track
+                }
+            ))
+        }
+    }
+
+    fun saveWorkEdit() {
+        val draft = _uiState.value.editDraft ?: return
+        if (_uiState.value.isSavingEdit || _uiState.value.isMetadataSearching) return
+        viewModelScope.launch {
+            val title = draft.title.trim()
+            val creators = draft.creators
+                .mapNotNull { creator ->
+                    val name = creator.name.trim()
+                    if (name.isBlank()) null else Creator(
+                        id = creator.id.takeIf { it.startsWith("creator_") } ?: "creator_${normalizeId(name)}",
+                        name = name
+                    )
+                }
+            if (title.isBlank() || creators.isEmpty()) {
+                _uiState.update { it.copy(status = "Title と Creator は必須です") }
+                return@launch
+            }
+            _uiState.update { it.copy(isSavingEdit = true, status = "保存中") }
+            try {
+                repository.updateWorkMetadata(
+                    workId = draft.workId,
+                    title = title,
+                    kind = draft.kind,
+                    creators = creators,
+                    tags = parseEditTags(draft.tagsText),
+                    releaseYear = draft.releaseYear,
+                    coverImageUri = draft.coverImageUri,
+                    trackTitles = draft.tracks.associate { it.id to it.title }
+                )
+                refreshLocal()
+                _uiState.update { it.copy(isSavingEdit = false, editDraft = null, metadataCandidates = emptyList(), metadataSearchMessage = null, status = "Work を保存しました") }
+            } catch (error: Exception) {
+                _uiState.update { it.copy(isSavingEdit = false, status = error.message ?: "Work を保存できませんでした") }
+            }
+        }
+    }
+
     fun setSleepTimer(minutes: Int?, pause: () -> Unit) {
         sleepTimerJob?.cancel()
         _uiState.update { it.copy(sleepTimerMinutes = minutes) }
@@ -673,9 +921,11 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         val tracks = repository.getTracks(workId)
         val states = repository.getPlaybackStates(workId).associateBy { it.trackId }
         val bookmarks = repository.getBookmarks(workId)
+        val creators = repository.getWorkCreators(workId)
         _uiState.update {
             it.copy(
                 selectedWorkId = workId,
+                selectedWorkCreators = creators,
                 tracks = tracks.map { track -> TrackPlaybackUi(track, states[track.id]) },
                 bookmarks = bookmarks
             )
@@ -692,12 +942,14 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val tracks = selectedWorkId?.let { repository.getTracks(it) }.orEmpty()
             val states = selectedWorkId?.let { repository.getPlaybackStates(it) }.orEmpty().associateBy { it.trackId }
             val bookmarks = repository.getBookmarks(selectedWorkId)
+            val selectedWorkCreators = selectedWorkId?.let { repository.getWorkCreators(it) }.orEmpty()
             val nowPlayingState = state.nowPlayingTrackId?.let { repository.getPlaybackState(it) }
             _uiState.update {
                 it.copy(
                     workRows = rows,
                     trackRows = trackRows,
                     creatorRows = creators,
+                    selectedWorkCreators = selectedWorkCreators,
                     tracks = tracks.map { track -> TrackPlaybackUi(track, states[track.id]) },
                     bookmarks = bookmarks,
                     nowPlayingPlaybackState = nowPlayingState
@@ -768,3 +1020,29 @@ private fun AudixaUiState.previousPlaybackTrack(): TrackEntity? {
     val index = source.indexOfFirst { it.id == currentId }
     return source.getOrNull(index - 1)
 }
+
+private fun parseEditTags(value: String): List<String> =
+    value.split(',', '\n')
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+
+private fun metadataSearchErrorMessage(error: Throwable): String {
+    val type = error::class.java.simpleName.ifBlank { "Error" }
+    val detail = error.message
+        ?.takeIf { it.isNotBlank() }
+        ?: error.cause?.message?.takeIf { it.isNotBlank() }
+    return if (detail == null) {
+        "メタデータ検索に失敗しました ($type)"
+    } else {
+        "メタデータ検索に失敗しました ($type): $detail"
+    }
+}
+
+private fun normalizeId(value: String): String =
+    value.lowercase()
+        .map { if (it.isLetterOrDigit()) it else '_' }
+        .joinToString("")
+        .trim('_')
+        .replace(Regex("_+"), "_")
+        .ifBlank { java.util.UUID.randomUUID().toString().replace("-", "") }
