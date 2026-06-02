@@ -257,6 +257,7 @@ fun AudixaHome(
         onClearQueue = viewModel::clearQueue,
         onShuffleQueue = viewModel::shuffleCurrentQueue,
         onPlay = { track -> viewModel.playTrack(track, onPlayTrack) },
+        onPlayLibraryTrack = { track -> viewModel.playLibraryTrack(track, onPlayTrack) },
         onPlaySelected = { viewModel.playSelected(onPlayTrack) },
         onFavorite = viewModel::toggleFavorite,
         onQueueWork = viewModel::queueWork,
@@ -324,6 +325,7 @@ private fun AudixaHomeContent(
     onClearQueue: () -> Unit,
     onShuffleQueue: () -> Unit,
     onPlay: (TrackEntity) -> Unit,
+    onPlayLibraryTrack: (TrackEntity) -> Unit,
     onPlaySelected: () -> Unit,
     onFavorite: (TrackEntity) -> Unit,
     onQueueWork: (String) -> Unit,
@@ -532,12 +534,11 @@ private fun AudixaHomeContent(
                 onSetLibraryDisplayUnit = onSetLibraryDisplayUnit,
                 onSetLibrarySortMode = onSetLibrarySortMode,
                 onSetLibraryLayoutPreset = onSetLibraryLayoutPreset,
-                onPlay = onPlay,
+                onPlayLibraryTrack = onPlayLibraryTrack,
                 onOpenWorkDetail = { workId ->
                     onSelectWork(workId)
                     detailWorkId = workId
                 },
-                onOpenPlayer = { showPlayer = true }
             )
 
             AppTab.Queue -> QueueScreen(
@@ -752,7 +753,7 @@ private fun AudixaDialogs(
                 Text("Queue is empty", color = AudixaMuted, style = MaterialTheme.typography.bodyMedium)
             } else {
                 tracks.forEach { track ->
-                    DialogAction("${track.trackIndex}. ${track.title}") {
+                    DialogAction(track.title) {
                         onPlay(track)
                         onClose()
                     }
@@ -892,40 +893,46 @@ private fun LibraryScreen(
     onSetLibraryDisplayUnit: (LibraryDisplayUnit) -> Unit,
     onSetLibrarySortMode: (LibrarySortMode) -> Unit,
     onSetLibraryLayoutPreset: (LibraryLayoutPreset) -> Unit,
-    onPlay: (TrackEntity) -> Unit,
-    onOpenWorkDetail: (String) -> Unit,
-    onOpenPlayer: () -> Unit
+    onPlayLibraryTrack: (TrackEntity) -> Unit,
+    onOpenWorkDetail: (String) -> Unit
 ) {
     val libraryItems = state.filteredLibraryItems
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            start = 24.dp,
             top = contentPadding.calculateTopPadding(),
-            end = 24.dp,
             bottom = contentPadding.calculateBottomPadding() + 16.dp
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            ScreenHeader()
+            Box(modifier = Modifier.padding(horizontal = 24.dp)) {
+                ScreenHeader()
+            }
         }
         item {
-            SearchBlock(
-                query = state.query,
-                onSetQuery = onSetQuery
-            )
+            Box(modifier = Modifier.padding(horizontal = 24.dp)) {
+                SearchBlock(
+                    query = state.query,
+                    onSetQuery = onSetQuery
+                )
+            }
         }
         item {
-            LibraryControls(
-                state = state,
-                onToggleFilter = onToggleFilter,
-                onSetLibraryDisplayUnit = onSetLibraryDisplayUnit,
-                onSetLibrarySortMode = onSetLibrarySortMode
-            )
+            Box(modifier = Modifier.padding(horizontal = 24.dp)) {
+                LibraryControls(
+                    state = state,
+                    onToggleFilter = onToggleFilter,
+                    onSetLibraryDisplayUnit = onSetLibraryDisplayUnit,
+                    onSetLibrarySortMode = onSetLibrarySortMode
+                )
+            }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.padding(horizontal = 24.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     "${libraryItems.size} ${state.libraryDisplayUnit.label}",
                     color = AudixaMuted,
@@ -940,19 +947,24 @@ private fun LibraryScreen(
         }
         if (libraryItems.isEmpty()) {
             item {
-                EmptyState(
-                    title = if (state.query.isBlank() && state.activeFilters.isEmpty()) "No works yet" else "No matches",
-                    body = if (state.workRows.isEmpty()) {
-                        "デスクトップで登録した Work を同期するとここに表示されます。"
-                    } else {
-                        "検索語やフィルターを減らしてください。"
-                    }
-                )
+                Box(modifier = Modifier.padding(horizontal = 24.dp)) {
+                    EmptyState(
+                        title = if (state.query.isBlank() && state.activeFilters.isEmpty()) "No works yet" else "No matches",
+                        body = if (state.workRows.isEmpty()) {
+                            "デスクトップで登録した Work を同期するとここに表示されます。"
+                        } else {
+                            "検索語やフィルターを減らしてください。"
+                        }
+                    )
+                }
             }
         } else if (state.libraryLayoutPreset.isGrid) {
             val columns = state.libraryLayoutPreset.columns
             items(libraryItems.chunked(columns), key = { row -> row.joinToString("|") { it.id } }) { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     row.forEach { item ->
                         LibraryGridTile(
                             item = item,
@@ -960,8 +972,7 @@ private fun LibraryScreen(
                                 when {
                                     item.track != null -> {
                                         item.workId?.let(onSelectWork)
-                                        onPlay(item.track)
-                                        onOpenPlayer()
+                                        onPlayLibraryTrack(item.track)
                                     }
                                     state.libraryDisplayUnit == LibraryDisplayUnit.Works && item.workId != null -> onOpenWorkDetail(item.workId)
                                     item.workId != null -> onSelectWork(item.workId)
@@ -985,8 +996,7 @@ private fun LibraryScreen(
                         when {
                             item.track != null -> {
                                 item.workId?.let(onSelectWork)
-                                onPlay(item.track)
-                                onOpenPlayer()
+                                onPlayLibraryTrack(item.track)
                             }
                             state.libraryDisplayUnit == LibraryDisplayUnit.Works && item.workId != null -> onOpenWorkDetail(item.workId)
                             item.workId != null -> onSelectWork(item.workId)
@@ -1098,7 +1108,7 @@ private fun LibraryListRow(
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .background(if (selected) Color(0x1416B8B2) else Color.Transparent)
-            .padding(vertical = 4.dp),
+            .padding(horizontal = 24.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1165,10 +1175,9 @@ private fun LibraryGridTile(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, AudixaLine, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         CoverArt(title = item.title, workId = item.coverWorkId, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
         Text(item.title, color = AudixaInk, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1736,13 +1745,6 @@ private fun WorkDetailTrackRow(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            track.trackIndex.toString(),
-            color = AudixaInk,
-            style = MaterialTheme.typography.titleMedium,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.width(28.dp)
-        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 track.title,
@@ -1762,7 +1764,6 @@ private fun WorkDetailTrackRow(
                 )
             }
         }
-        Text(formatDuration(track.durationMs), color = AudixaMuted, style = MaterialTheme.typography.bodySmall)
         IconButton(onClick = onPlay) {
             Icon(Icons.Filled.PlayArrow, contentDescription = "Play track", tint = AudixaInk)
         }
@@ -1992,7 +1993,6 @@ private fun QueueTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(formatDuration(track.durationMs), color = AudixaMuted, style = MaterialTheme.typography.bodySmall)
         }
         IconButton(onClick = onPlay) {
             Icon(Icons.Filled.PlayArrow, contentDescription = "Play", tint = AudixaInk)
@@ -2807,7 +2807,6 @@ private fun UpNextBlock(
                         Text(track.title, color = AudixaInk, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(track.contentTags.ifBlank { "Track" }, color = AudixaMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                     }
-                    Text(formatDuration(track.durationMs), color = AudixaMuted, style = MaterialTheme.typography.bodyMedium)
                     Icon(Icons.Filled.MoreVert, contentDescription = null, tint = AudixaMuted)
                 }
             }
@@ -2953,14 +2952,12 @@ fun AudixaHomePreview() {
         tags = "drama, spoken-word, music",
         createdAt = "2026-05-31T00:00:00Z",
         updatedAt = "2026-05-31T00:00:00Z",
-        releaseCount = 1,
         trackCount = 8,
         coverAssetId = null
     )
     val track = TrackEntity(
         id = "track_1",
         workId = work.id,
-        releaseId = "release_1",
         trackIndex = 1,
         title = "第2話 まっさらな私たち",
         durationMs = 2_412_000,
@@ -3012,6 +3009,7 @@ fun AudixaHomePreview() {
             onClearQueue = {},
             onShuffleQueue = {},
             onPlay = {},
+            onPlayLibraryTrack = {},
             onPlaySelected = {},
             onFavorite = {},
             onQueueWork = {},

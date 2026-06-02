@@ -183,9 +183,6 @@ interface CatalogDao {
     @Query("SELECT * FROM tracks WHERE workId = :workId ORDER BY trackIndex")
     suspend fun getTracks(workId: String): List<TrackEntity>
 
-    @Query("SELECT * FROM releases WHERE workId = :workId ORDER BY id")
-    suspend fun getReleases(workId: String): List<ReleaseEntity>
-
     @Query("SELECT * FROM assets WHERE workId = :workId ORDER BY id")
     suspend fun getAssets(workId: String): List<AssetEntity>
 
@@ -249,9 +246,6 @@ interface CatalogDao {
     suspend fun upsertWorks(items: List<WorkEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertReleases(items: List<ReleaseEntity>)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTracks(items: List<TrackEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -281,7 +275,6 @@ interface CatalogDao {
         ManifestWorkEntity::class,
         SyncStateEntity::class,
         WorkEntity::class,
-        ReleaseEntity::class,
         TrackEntity::class,
         CreatorEntity::class,
         WorkCreatorCrossRef::class,
@@ -292,7 +285,7 @@ interface CatalogDao {
         BookmarkEntity::class,
         SmartCollectionEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AudixaDatabase : RoomDatabase() {
@@ -342,7 +335,6 @@ suspend fun AudixaDatabase.replaceCatalog(
                 tags = work.tags.joinToString(", "),
                 createdAt = work.createdAt,
                 updatedAt = work.updatedAt,
-                releaseCount = work.releases.size,
                 trackCount = work.tracks.size,
                 coverAssetId = work.assets.firstOrNull { it.kind == "cover_image" }?.id
             )
@@ -353,45 +345,34 @@ suspend fun AudixaDatabase.replaceCatalog(
         catalogDao().upsertWorkCreators(works.flatMap { work ->
             work.creators.map { WorkCreatorCrossRef(work.id, it.id) }
         })
-        catalogDao().upsertReleases(works.flatMap { work ->
-            work.releases.map {
-                ReleaseEntity(it.id, work.id, it.source, it.mediaType, it.catalogId, it.releasedAt)
-            }
-        })
         catalogDao().upsertTracks(works.flatMap { work ->
-            work.releases.flatMap { release ->
-                release.tracks.map {
-                    TrackEntity(
-                        id = it.id,
-                        workId = work.id,
-                        releaseId = release.id,
-                        trackIndex = it.index,
-                        title = it.title,
-                        durationMs = it.durationMs,
-                        audioAssetId = it.audioAssetId,
-                        spokenLanguage = it.spokenLanguage,
-                        contentTags = it.contentTags.joinToString(", ")
-                    )
-                }
+            work.tracks.map {
+                TrackEntity(
+                    id = it.id,
+                    workId = work.id,
+                    trackIndex = it.index,
+                    title = it.title,
+                    durationMs = it.durationMs,
+                    audioAssetId = it.audioAssetId,
+                    spokenLanguage = it.spokenLanguage,
+                    contentTags = it.contentTags.joinToString(", ")
+                )
             }
         })
         catalogDao().upsertAssets(works.flatMap { work ->
-            work.releases.flatMap { release ->
-                release.assets.map {
-                    AssetEntity(
-                        id = it.id,
-                        workId = work.id,
-                        releaseId = release.id,
-                        kind = it.kind,
-                        storageKey = it.storageKey,
-                        sha256 = it.sha256,
-                        mimeType = it.mimeType,
-                        byteLength = it.byteLength,
-                        localPath = null,
-                        cachedAt = null,
-                        lastAccessedAt = null
-                    )
-                }
+            work.assets.map {
+                AssetEntity(
+                    id = it.id,
+                    workId = work.id,
+                    kind = it.kind,
+                    storageKey = it.storageKey,
+                    sha256 = it.sha256,
+                    mimeType = it.mimeType,
+                    byteLength = it.byteLength,
+                    localPath = null,
+                    cachedAt = null,
+                    lastAccessedAt = null
+                )
             }
         })
         catalogDao().upsertSearchIndex(works.map { work ->
@@ -418,43 +399,34 @@ suspend fun AudixaDatabase.replaceWork(work: Work) {
         catalogDao().upsertCreators(work.creators.map { CreatorEntity(it.id, it.name) }.distinctBy { it.id })
         catalogDao().deleteWorkCreators(work.id)
         catalogDao().upsertWorkCreators(work.creators.map { WorkCreatorCrossRef(work.id, it.id) })
-        catalogDao().upsertReleases(work.releases.map {
-            ReleaseEntity(it.id, work.id, it.source, it.mediaType, it.catalogId, it.releasedAt)
-        })
-        catalogDao().upsertTracks(work.releases.flatMap { release ->
-            release.tracks.map {
-                TrackEntity(
-                    id = it.id,
-                    workId = work.id,
-                    releaseId = release.id,
-                    trackIndex = it.index,
-                    title = it.title,
-                    durationMs = it.durationMs,
-                    audioAssetId = it.audioAssetId,
-                    spokenLanguage = it.spokenLanguage,
-                    contentTags = it.contentTags.joinToString(", ")
-                )
-            }
+        catalogDao().upsertTracks(work.tracks.map {
+            TrackEntity(
+                id = it.id,
+                workId = work.id,
+                trackIndex = it.index,
+                title = it.title,
+                durationMs = it.durationMs,
+                audioAssetId = it.audioAssetId,
+                spokenLanguage = it.spokenLanguage,
+                contentTags = it.contentTags.joinToString(", ")
+            )
         })
         val existingAssets = catalogDao().getAssets(work.id).associateBy { it.id }
         val now = System.currentTimeMillis()
-        catalogDao().upsertAssets(work.releases.flatMap { release ->
-            release.assets.map {
-                val existing = existingAssets[it.id]
-                AssetEntity(
-                    id = it.id,
-                    workId = work.id,
-                    releaseId = release.id,
-                    kind = it.kind,
-                    storageKey = it.storageKey,
-                    sha256 = it.sha256,
-                    mimeType = it.mimeType,
-                    byteLength = it.byteLength,
-                    localPath = existing?.localPath,
-                    cachedAt = existing?.cachedAt,
-                    lastAccessedAt = existing?.lastAccessedAt ?: existing?.cachedAt ?: now.takeIf { _ -> existing?.localPath != null }
-                )
-            }
+        catalogDao().upsertAssets(work.assets.map {
+            val existing = existingAssets[it.id]
+            AssetEntity(
+                id = it.id,
+                workId = work.id,
+                kind = it.kind,
+                storageKey = it.storageKey,
+                sha256 = it.sha256,
+                mimeType = it.mimeType,
+                byteLength = it.byteLength,
+                localPath = existing?.localPath,
+                cachedAt = existing?.cachedAt,
+                lastAccessedAt = existing?.lastAccessedAt ?: existing?.cachedAt ?: now.takeIf { _ -> existing?.localPath != null }
+            )
         })
         catalogDao().upsertSearchIndex(listOf(work.toSearchIndex()))
     }
@@ -469,7 +441,6 @@ private fun Work.toEntity(): WorkEntity =
         tags = tags.joinToString(", "),
         createdAt = createdAt,
         updatedAt = updatedAt,
-        releaseCount = releases.size,
         trackCount = tracks.size,
         coverAssetId = assets.firstOrNull { it.kind == "cover_image" }?.id
     )

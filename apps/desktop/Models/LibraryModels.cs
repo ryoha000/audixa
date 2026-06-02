@@ -3,20 +3,19 @@ using System.Text.Json.Serialization;
 
 namespace Audixa.Desktop.Models;
 
-public sealed class LibraryRelease
+public sealed class LibraryWork
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("n");
     public string WorkTitle { get; set; } = "Untitled work";
     public string WorkKind { get; set; } = "other";
-    public string ReleaseTitle { get; set; } = "Untitled release";
     public string CreatorName { get; set; } = "Unknown creator";
     public ObservableCollection<string> SearchAliases { get; set; } = [];
     public ObservableCollection<LibraryCreator> Creators { get; set; } = [];
     public ObservableCollection<string> Tags { get; set; } = [];
     public ObservableCollection<LibraryAsset> Assets { get; set; } = [];
-    public string ReleaseKind { get; set; } = "CD";
+    public string SourceKind { get; set; } = "CD";
     public string? Genre { get; set; }
-    public int? ReleaseYear { get; set; }
+    public int? Year { get; set; }
     public DateTimeOffset ImportedAt { get; set; } = DateTimeOffset.Now;
     public string? SourceDrive { get; set; }
     public string? CoverAssetPath { get; set; }
@@ -91,12 +90,12 @@ public sealed class LibraryRelease
                 parts.Add(Genre);
             }
 
-            if (ReleaseYear is not null)
+            if (Year is not null)
             {
-                parts.Add(ReleaseYear.Value.ToString());
+                parts.Add(Year.Value.ToString());
             }
 
-            parts.Add(ReleaseKind);
+            parts.Add(SourceKind);
             if (Tags.Count > 0)
             {
                 parts.Add(string.Join(", ", Tags.Take(3)));

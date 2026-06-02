@@ -327,17 +327,8 @@ function New-MockCatalog {
                     name = $release.CreatorName
                 }
             )
-            releases = @(
-                [ordered]@{
-                    id = $release.Id
-                    source = "file_import"
-                    mediaType = "local_files"
-                    catalogId = $null
-                    releasedAt = $release.ReleasedAt
-                    tracks = $workTracks
-                    assets = $workAssets
-                }
-            )
+            tracks = $workTracks
+            assets = $workAssets
             tags = $release.Tags
             createdAt = $release.ImportedAt
             updatedAt = $generatedAt
@@ -374,8 +365,8 @@ function Restore-Root {
     $missingMarkerPath = Join-Path $backupRoot "library.missing"
 
     foreach ($release in $sourceReleases) {
-        $releaseRoot = Join-Path (Join-Path $Root "Releases") $release.Id
-        Remove-Item -LiteralPath $releaseRoot -Recurse -Force -ErrorAction SilentlyContinue
+        $workRoot = Join-Path (Join-Path $Root "Works") $release.Id
+        Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     if (Test-Path -LiteralPath $backupLibraryPath) {
@@ -402,7 +393,7 @@ function Seed-Root {
         [object[]]$DesktopReleases
     )
 
-    $releasesRoot = Join-Path $Root "Releases"
+    $releasesRoot = Join-Path $Root "Works"
     $backupRoot = Join-Path $Root $BackupName
     $libraryPath = Join-Path $Root "library.json"
     $backupLibraryPath = Join-Path $backupRoot "library.json.bak"

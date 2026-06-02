@@ -58,13 +58,12 @@ enum class LibraryLayoutPreset(
     ListCompact("List - compact", false, 1, 48),
     ListComfortable("List - comfortable", false, 1, 56),
     GridCompact("Grid - 3 columns", true, 3, 0),
-    GridComfortable("Grid - 2 columns", true, 2, 0)
+    GridComfortable("Grid - 4 columns", true, 4, 0)
 }
 
 data class LibraryItemUi(
     val id: String,
     val workId: String?,
-    val releaseId: String? = null,
     val title: String,
     val subtitle: String?,
     val meta: String,
@@ -83,7 +82,6 @@ private fun WorkSearchRow.toLibraryItem(): LibraryItemUi =
     LibraryItemUi(
         id = work.id,
         workId = work.id,
-        releaseId = null,
         title = work.title,
         subtitle = work.originalTitle,
         meta = "${work.trackCount} tracks  •  ${formatDurationHint(work.trackCount)}",
@@ -101,10 +99,9 @@ private fun TrackLibraryRow.toLibraryItem(): LibraryItemUi =
     LibraryItemUi(
         id = track.id,
         workId = track.workId,
-        releaseId = track.releaseId,
         title = track.title,
         subtitle = workTitle,
-        meta = "Track ${track.trackIndex}  •  ${formatDuration(track.durationMs)}",
+        meta = track.contentTags.ifBlank { track.spokenLanguage ?: "Track" },
         coverWorkId = track.workId,
         searchText = SearchNormalizer.expand(
             listOf(
@@ -128,7 +125,6 @@ private fun CreatorLibraryRow.toLibraryItem(): LibraryItemUi =
     LibraryItemUi(
         id = id,
         workId = coverWorkId,
-        releaseId = null,
         title = name,
         subtitle = null,
         meta = "$workCount works  •  $trackCount tracks",
@@ -196,7 +192,6 @@ data class WorkEditDraft(
     val kind: String,
     val creators: List<CreatorEditUi>,
     val tagsText: String,
-    val releaseYear: Int?,
     val coverImageUri: String?,
     val tracks: List<TrackEditUi>,
     val searchKeyword: String
@@ -540,6 +535,24 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun playLibraryTrack(track: TrackEntity, playFile: (File, TrackEntity, Long) -> Unit) {
+        viewModelScope.launch {
+            val visibleTracks = _uiState.value.filteredLibraryItems.mapNotNull { it.track }
+            val startIndex = visibleTracks.indexOfFirst { it.id == track.id }
+            val queue = if (startIndex >= 0) visibleTracks.drop(startIndex) else listOf(track)
+            _uiState.update {
+                it.copy(
+                    selectedWorkId = track.workId,
+                    queueMode = QueueMode.Track,
+                    trackQueue = queue,
+                    status = "Library の表示順で Track queue を更新"
+                )
+            }
+            loadWork(track.workId)
+            startPlayback(queue.first(), playFile)
+        }
+    }
+
     fun playNext(positionMs: Long, playFile: (File, TrackEntity, Long) -> Unit) {
         viewModelScope.launch {
             val state = _uiState.value
@@ -668,7 +681,6 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                         kind = work.kind,
                         creators = creators,
                         tagsText = work.tags,
-                        releaseYear = null,
                         coverImageUri = null,
                         tracks = state.tracks.map { trackUi ->
                             TrackEditUi(trackUi.track.id, trackUi.track.trackIndex, trackUi.track.title, trackUi.track.durationMs)
@@ -788,7 +800,6 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 kind = candidate.kind,
                 creators = listOf(creator),
                 tagsText = candidate.tags.joinToString(", "),
-                releaseYear = candidate.releaseYear,
                 coverImageUri = candidate.coverImages.firstOrNull { it.isFront }?.imageUri ?: candidate.coverImages.firstOrNull()?.imageUri,
                 tracks = draft.tracks.map { track ->
                     candidateTracks[track.index]?.let { track.copy(title = it.title) } ?: track
@@ -822,7 +833,6 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     kind = draft.kind,
                     creators = creators,
                     tags = parseEditTags(draft.tagsText),
-                    releaseYear = draft.releaseYear,
                     coverImageUri = draft.coverImageUri,
                     trackTitles = draft.tracks.associate { it.id to it.title }
                 )

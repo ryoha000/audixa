@@ -19,7 +19,7 @@
             <Setter Property="BorderThickness" Value="0" />
         </Style>
 
-        <Style x:Key="ReleaseTileItemContainerStyle" TargetType="GridViewItem">
+        <Style x:Key="WorkTileItemContainerStyle" TargetType="GridViewItem">
             <Setter Property="Width" Value="156" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Padding" Value="0" />
@@ -48,12 +48,12 @@
             <Setter Property="Foreground" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
         </Style>
 
-        <DataTemplate x:Key="ReleaseTileTemplate">
+        <DataTemplate x:Key="WorkTileTemplate">
             <Grid Width="156">
                 <Grid.ContextFlyout>
                     <MenuFlyout>
                         <MenuFlyoutItem
-                            Click="EditReleaseMetadataMenuItem_Click"
+                            Click="EditWorkMetadataMenuItem_Click"
                             Tag="{Binding}"
                             Text="メタデータを編集">
                             <MenuFlyoutItem.Icon>
@@ -61,9 +61,9 @@
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
                         <MenuFlyoutItem
-                            Click="DeleteReleaseMenuItem_Click"
+                            Click="DeleteWorkMenuItem_Click"
                             Tag="{Binding}"
-                            Text="リリースを削除">
+                            Text="ワークを削除">
                             <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE74D;" />
                             </MenuFlyoutItem.Icon>
@@ -98,7 +98,7 @@
                     Grid.Row="1"
                     Margin="0,9,0,0"
                     FontSize="12"
-                    Text="{Binding ReleaseTitle}"
+                    Text="{Binding WorkTitle}"
                     TextTrimming="CharacterEllipsis" />
                 <TextBlock
                     Grid.Row="2"
@@ -285,7 +285,7 @@
                         <TextBlock
                             x:Name="LibrarySummaryText"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Text="0 リリース" />
+                            Text="0 ワーク" />
                         <Button
                             Margin="0,10,0,0"
                             Click="OpenLibraryFolder_Click">
@@ -328,7 +328,7 @@
                     <TextBox
                         x:Name="SearchBox"
                         Header="検索"
-                        PlaceholderText="ワーク、リリース、Creator、Tag、Track"
+                        PlaceholderText="ワーク、Creator、Tag、Track"
                         TextChanged="SearchBox_TextChanged" />
                     <ComboBox
                         x:Name="SmartCollectionComboBox"
@@ -352,7 +352,7 @@
                         <ComboBoxItem Content="取り込みが新しい" Tag="imported_desc" />
                         <ComboBoxItem Content="最近再生した" Tag="last_played_desc" />
                         <ComboBoxItem Content="ワーク名" Tag="work_title" />
-                        <ComboBoxItem Content="リリース名" Tag="release_title" />
+                        <ComboBoxItem Content="ワーク名" Tag="work_title" />
                         <ComboBoxItem Content="クリエイター" Tag="creator" />
                         <ComboBoxItem Content="再生時間が長い" Tag="duration_desc" />
                     </ComboBox>
@@ -450,7 +450,7 @@
                             </Grid>
 
                             <TextBlock
-                                x:Name="ImportJobReleaseText"
+                                x:Name="ImportJobWorkText"
                                 Grid.Row="1"
                                 Margin="0,2,0,0"
                                 FontSize="12"
@@ -521,20 +521,20 @@
                 </Border>
 
                 <GridView
-                    x:Name="RecentReleasesView"
+                    x:Name="RecentWorksView"
                     Grid.Row="2"
                     Grid.ColumnSpan="2"
                     Margin="0,14,0,0"
                     IsItemClickEnabled="True"
-                    ItemClick="RecentReleasesView_ItemClick"
-                    ItemContainerStyle="{StaticResource ReleaseTileItemContainerStyle}"
-                    ItemTemplate="{StaticResource ReleaseTileTemplate}"
+                    ItemClick="RecentWorksView_ItemClick"
+                    ItemContainerStyle="{StaticResource WorkTileItemContainerStyle}"
+                    ItemTemplate="{StaticResource WorkTileTemplate}"
                     ScrollViewer.VerticalScrollBarVisibility="Auto"
                     SelectionMode="Single" />
             </Grid>
 
             <Border
-                x:Name="SelectedReleasePane"
+                x:Name="SelectedWorkPane"
                 Grid.Row="1"
                 MaxHeight="500"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
@@ -566,15 +566,15 @@
                                         x:Name="SelectedCoverImage"
                                         Stretch="UniformToFill" />
                                     <Button
-                                        x:Name="PlayReleaseButton"
+                                        x:Name="PlayWorkButton"
                                         Width="64"
                                         Height="64"
                                         Padding="0"
                                         HorizontalAlignment="Center"
                                         VerticalAlignment="Center"
-                                        Click="PlayReleaseButton_Click"
+                                        Click="PlayWorkButton_Click"
                                         CornerRadius="32"
-                                        ToolTipService.ToolTip="リリースを再生">
+                                        ToolTipService.ToolTip="ワークを再生">
                                         <FontIcon
                                             Margin="4,0,0,0"
                                             FontSize="28"
@@ -585,12 +585,12 @@
 
                             <Grid Margin="0,12,0,0">
                                 <TextBlock
-                                    x:Name="SelectedReleaseStatsText"
+                                    x:Name="SelectedWorkStatsText"
                                     Margin="0,0,46,0"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="リリースが選択されていません" />
+                                    Text="ワークが選択されていません" />
                                 <Button
-                                    x:Name="ReleaseShuffleButton"
+                                    x:Name="WorkShuffleButton"
                                     HorizontalAlignment="Right"
                                     Background="Transparent"
                                     BorderThickness="0"
@@ -622,10 +622,10 @@
 
                                 <StackPanel>
                                     <TextBlock
-                                        x:Name="SelectedReleaseTitleText"
+                                        x:Name="SelectedWorkTitleText"
                                         FontSize="25"
                                         FontWeight="SemiBold"
-                                        Text="リリースがありません"
+                                        Text="ワークがありません"
                                         TextWrapping="WrapWholeWords" />
                                     <TextBlock
                                         x:Name="SelectedCreatorText"
@@ -638,10 +638,10 @@
                                         Margin="0,8,0,0"
                                         FontSize="12"
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        Text="音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じリリースとして扱います。" />
+                                        Text="音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じワークとして扱います。" />
                                 </StackPanel>
                                 <Button
-                                    x:Name="FavoriteReleaseButton"
+                                    x:Name="FavoriteWorkButton"
                                     Grid.Column="1"
                                     Width="36"
                                     Height="32"
@@ -649,12 +649,12 @@
                                     Margin="0,0,6,0"
                                     Background="Transparent"
                                     BorderThickness="0"
-                                    Click="FavoriteReleaseButton_Click"
+                                    Click="FavoriteWorkButton_Click"
                                     ToolTipService.ToolTip="お気に入りを切り替え">
                                     <FontIcon FontSize="14" Glyph="&#xE734;" />
                                 </Button>
                                 <Button
-                                    x:Name="AddReleaseBookmarkButton"
+                                    x:Name="AddWorkBookmarkButton"
                                     Grid.Column="2"
                                     Width="36"
                                     Height="32"
@@ -662,12 +662,12 @@
                                     Margin="0,0,6,0"
                                     Background="Transparent"
                                     BorderThickness="0"
-                                    Click="AddReleaseBookmarkButton_Click"
+                                    Click="AddWorkBookmarkButton_Click"
                                     ToolTipService.ToolTip="ブックマークを追加">
                                     <FontIcon FontSize="14" Glyph="&#xE8A4;" />
                                 </Button>
                                 <Button
-                                    x:Name="ShowReleaseNotesButton"
+                                    x:Name="ShowWorkNotesButton"
                                     Grid.Column="3"
                                     Width="36"
                                     Height="32"
@@ -675,12 +675,12 @@
                                     Margin="0,0,6,0"
                                     Background="Transparent"
                                     BorderThickness="0"
-                                    Click="ShowReleaseNotesButton_Click"
+                                    Click="ShowWorkNotesButton_Click"
                                     ToolTipService.ToolTip="ブックマークとメモ">
                                     <FontIcon FontSize="14" Glyph="&#xE8A5;" />
                                 </Button>
                                 <Button
-                                    x:Name="EditReleaseMetadataButton"
+                                    x:Name="EditWorkMetadataButton"
                                     Grid.Column="4"
                                     Width="36"
                                     Height="32"
@@ -688,19 +688,19 @@
                                     Margin="0,0,6,0"
                                     Background="Transparent"
                                     BorderThickness="0"
-                                    Click="EditReleaseMetadataButton_Click"
+                                    Click="EditWorkMetadataButton_Click"
                                     ToolTipService.ToolTip="メタデータを編集">
                                     <FontIcon FontSize="14" Glyph="&#xE70F;" />
                                 </Button>
                                 <Button
-                                    x:Name="CloseReleasePaneButton"
+                                    x:Name="CloseWorkPaneButton"
                                     Grid.Column="5"
                                     Width="36"
                                     Height="32"
                                     Padding="0"
                                     Background="Transparent"
                                     BorderThickness="0"
-                                    Click="CloseReleasePaneButton_Click"
+                                    Click="CloseWorkPaneButton_Click"
                                     ToolTipService.ToolTip="再生ペインを閉じる">
                                     <FontIcon FontSize="14" Glyph="&#xE711;" />
                                 </Button>
@@ -818,11 +818,11 @@
                                 Text="停止中"
                                 TextTrimming="CharacterEllipsis" />
                             <TextBlock
-                                x:Name="NowPlayingReleaseText"
+                                x:Name="NowPlayingWorkText"
                                 Margin="0,3,0,0"
                                 FontSize="12"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                Text="リリースまたはトラックを選択"
+                                Text="ワークまたはトラックを選択"
                                 TextTrimming="CharacterEllipsis" />
                         </StackPanel>
                     </Grid>
@@ -837,7 +837,7 @@
                             x:Name="ShufflePlaybackButton"
                             Style="{StaticResource PlayerIconButtonStyle}"
                             Click="ShuffleButton_Click"
-                            ToolTipService.ToolTip="選択中のリリースをシャッフル再生">
+                            ToolTipService.ToolTip="選択中のワークをシャッフル再生">
                             <FontIcon FontSize="16" Glyph="&#xE8B1;" />
                         </Button>
                         <Button
@@ -891,10 +891,10 @@
                                 Glyph="&#xE767;" />
                         </Button>
                         <Button
-                            x:Name="OpenNowPlayingReleaseButton"
+                            x:Name="OpenNowPlayingWorkButton"
                             Style="{StaticResource PlayerIconButtonStyle}"
-                            Click="OpenNowPlayingReleaseButton_Click"
-                            ToolTipService.ToolTip="再生中のリリースを表示">
+                            Click="OpenNowPlayingWorkButton_Click"
+                            ToolTipService.ToolTip="再生中のワークを表示">
                             <FontIcon FontSize="14" Glyph="&#xE8A7;" />
                         </Button>
                         <Button

@@ -20,28 +20,16 @@ data class Work(
     val originalTitle: String?,
     val kind: String,
     val creators: List<Creator>,
-    val releases: List<Release>,
+    val tracks: List<Track>,
+    val assets: List<Asset>,
     val tags: List<String>,
     val createdAt: String,
     val updatedAt: String
-) {
-    val tracks: List<Track> = releases.flatMap { it.tracks }
-    val assets: List<Asset> = releases.flatMap { it.assets }
-}
+)
 
 data class Creator(
     val id: String,
     val name: String
-)
-
-data class Release(
-    val id: String,
-    val source: String,
-    val mediaType: String,
-    val catalogId: String?,
-    val releasedAt: String?,
-    val tracks: List<Track>,
-    val assets: List<Asset>
 )
 
 data class Track(

@@ -18,14 +18,14 @@ public sealed class LibraryStore
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Audixa");
 
-    public string ReleasesPath => Path.Combine(RootPath, "Releases");
+    public string WorksPath => Path.Combine(RootPath, "Works");
 
     private string LibraryPath => Path.Combine(RootPath, "library.json");
 
-    public async Task<ObservableCollection<LibraryRelease>> LoadAsync(CancellationToken cancellationToken = default)
+    public async Task<ObservableCollection<LibraryWork>> LoadAsync(CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(RootPath);
-        Directory.CreateDirectory(ReleasesPath);
+        Directory.CreateDirectory(WorksPath);
 
         if (!File.Exists(LibraryPath))
         {
@@ -33,77 +33,77 @@ public sealed class LibraryStore
         }
 
         await using var stream = File.OpenRead(LibraryPath);
-        var releases = await JsonSerializer.DeserializeAsync<List<LibraryRelease>>(
+        var works = await JsonSerializer.DeserializeAsync<List<LibraryWork>>(
             stream,
             SerializerOptions,
             cancellationToken);
 
-        return new ObservableCollection<LibraryRelease>(
-            (releases ?? [])
-            .Select(NormalizeRelease)
-            .OrderByDescending(release => release.ImportedAt)
-            .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase));
+        return new ObservableCollection<LibraryWork>(
+            (works ?? [])
+            .Select(NormalizeWork)
+            .OrderByDescending(work => work.ImportedAt)
+            .ThenBy(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase));
     }
 
-    public async Task SaveAsync(IEnumerable<LibraryRelease> releases, CancellationToken cancellationToken = default)
+    public async Task SaveAsync(IEnumerable<LibraryWork> works, CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(RootPath);
-        Directory.CreateDirectory(ReleasesPath);
+        Directory.CreateDirectory(WorksPath);
 
         var tempPath = LibraryPath + ".tmp";
         await using (var stream = File.Create(tempPath))
         {
             await JsonSerializer.SerializeAsync(
                 stream,
-                releases.OrderByDescending(release => release.ImportedAt).ToList(),
+                works.OrderByDescending(work => work.ImportedAt).ToList(),
                 SerializerOptions,
                 cancellationToken);
         }
 
         File.Move(tempPath, LibraryPath, overwrite: true);
-        await _contractCatalogExporter.ExportAsync(RootPath, releases.Select(NormalizeRelease), cancellationToken);
+        await _contractCatalogExporter.ExportAsync(RootPath, works.Select(NormalizeWork), cancellationToken);
     }
 
-    public string CreateReleaseDirectory(string releaseId)
+    public string CreateWorkDirectory(string workId)
     {
-        var path = Path.Combine(ReleasesPath, releaseId);
+        var path = Path.Combine(WorksPath, workId);
         Directory.CreateDirectory(path);
         return path;
     }
 
-    public string GetReleaseDirectory(string releaseId)
+    public string GetWorkDirectory(string workId)
     {
-        return Path.Combine(ReleasesPath, releaseId);
+        return Path.Combine(WorksPath, workId);
     }
 
-    private static LibraryRelease NormalizeRelease(LibraryRelease release)
+    private static LibraryWork NormalizeWork(LibraryWork work)
     {
-        if (string.IsNullOrWhiteSpace(release.WorkKind))
+        if (string.IsNullOrWhiteSpace(work.WorkKind))
         {
-            release.WorkKind = "other";
+            work.WorkKind = "other";
         }
 
-        release.Tags = new ObservableCollection<string>(NormalizeTags(release.Tags ?? []));
-        release.SearchAliases = new ObservableCollection<string>(NormalizeAliases(release.SearchAliases ?? []));
-        release.Creators ??= [];
-        release.Assets ??= [];
-        release.Tracks ??= [];
-        release.PlaybackHistory = new ObservableCollection<LibraryPlaybackEvent>(
-            NormalizePlaybackEvents(release.PlaybackHistory ?? [], release.Tracks));
-        release.Bookmarks = new ObservableCollection<LibraryBookmark>(
-            NormalizeBookmarks(release.Bookmarks ?? [], release.Tracks));
-        release.Memos = new ObservableCollection<LibraryMemo>(
-            NormalizeMemos(release.Memos ?? [], release.Tracks));
+        work.Tags = new ObservableCollection<string>(NormalizeTags(work.Tags ?? []));
+        work.SearchAliases = new ObservableCollection<string>(NormalizeAliases(work.SearchAliases ?? []));
+        work.Creators ??= [];
+        work.Assets ??= [];
+        work.Tracks ??= [];
+        work.PlaybackHistory = new ObservableCollection<LibraryPlaybackEvent>(
+            NormalizePlaybackEvents(work.PlaybackHistory ?? [], work.Tracks));
+        work.Bookmarks = new ObservableCollection<LibraryBookmark>(
+            NormalizeBookmarks(work.Bookmarks ?? [], work.Tracks));
+        work.Memos = new ObservableCollection<LibraryMemo>(
+            NormalizeMemos(work.Memos ?? [], work.Tracks));
 
-        if (release.Creators.Count == 0 && !string.IsNullOrWhiteSpace(release.CreatorName))
+        if (work.Creators.Count == 0 && !string.IsNullOrWhiteSpace(work.CreatorName))
         {
-            release.Creators.Add(new LibraryCreator
+            work.Creators.Add(new LibraryCreator
             {
-                Name = release.CreatorName.Trim()
+                Name = work.CreatorName.Trim()
             });
         }
 
-        foreach (var creator in release.Creators)
+        foreach (var creator in work.Creators)
         {
             if (string.IsNullOrWhiteSpace(creator.Id))
             {
@@ -113,7 +113,7 @@ public sealed class LibraryStore
             creator.Name = string.IsNullOrWhiteSpace(creator.Name) ? "Unknown creator" : creator.Name.Trim();
         }
 
-        foreach (var asset in release.Assets)
+        foreach (var asset in work.Assets)
         {
             if (string.IsNullOrWhiteSpace(asset.Id))
             {
@@ -126,16 +126,16 @@ public sealed class LibraryStore
             asset.StorageKey = string.IsNullOrWhiteSpace(asset.StorageKey) ? "" : asset.StorageKey.Trim();
         }
 
-        release.CreatorName = release.Creators.Count == 0
-            ? string.IsNullOrWhiteSpace(release.CreatorName) ? "Unknown creator" : release.CreatorName.Trim()
-            : string.Join(" / ", release.Creators.Select(creator => creator.Name));
+        work.CreatorName = work.Creators.Count == 0
+            ? string.IsNullOrWhiteSpace(work.CreatorName) ? "Unknown creator" : work.CreatorName.Trim()
+            : string.Join(" / ", work.Creators.Select(creator => creator.Name));
 
-        foreach (var track in release.Tracks)
+        foreach (var track in work.Tracks)
         {
             NormalizeTrack(track);
         }
 
-        return release;
+        return work;
     }
 
     private static void NormalizeTrack(LibraryTrack track)

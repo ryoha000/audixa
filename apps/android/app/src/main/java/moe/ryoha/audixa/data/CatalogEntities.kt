@@ -32,30 +32,8 @@ data class WorkEntity(
     val tags: String,
     val createdAt: String,
     val updatedAt: String,
-    val releaseCount: Int,
     val trackCount: Int,
     val coverAssetId: String?
-)
-
-@Entity(
-    tableName = "releases",
-    foreignKeys = [
-        ForeignKey(
-            entity = WorkEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["workId"],
-            onDelete = ForeignKey.CASCADE
-        )
-    ],
-    indices = [Index("workId")]
-)
-data class ReleaseEntity(
-    @PrimaryKey val id: String,
-    val workId: String,
-    val source: String,
-    val mediaType: String,
-    val catalogId: String?,
-    val releasedAt: String?
 )
 
 @Entity(
@@ -66,20 +44,13 @@ data class ReleaseEntity(
             parentColumns = ["id"],
             childColumns = ["workId"],
             onDelete = ForeignKey.CASCADE
-        ),
-        ForeignKey(
-            entity = ReleaseEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["releaseId"],
-            onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("workId"), Index("releaseId"), Index("audioAssetId")]
+    indices = [Index("workId"), Index("audioAssetId")]
 )
 data class TrackEntity(
     @PrimaryKey val id: String,
     val workId: String,
-    val releaseId: String,
     val trackIndex: Int,
     val title: String,
     val durationMs: Long,
@@ -126,20 +97,13 @@ data class WorkCreatorCrossRef(
             parentColumns = ["id"],
             childColumns = ["workId"],
             onDelete = ForeignKey.CASCADE
-        ),
-        ForeignKey(
-            entity = ReleaseEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["releaseId"],
-            onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("workId"), Index("releaseId"), Index("kind")]
+    indices = [Index("workId"), Index("kind")]
 )
 data class AssetEntity(
     @PrimaryKey val id: String,
     val workId: String,
-    val releaseId: String,
     val kind: String,
     val storageKey: String,
     val sha256: String,

@@ -19,7 +19,6 @@ public sealed record CompactDiscDrive(
 public sealed record CdRipRequest(
     CompactDiscDrive Drive,
     string WorkTitle,
-    string ReleaseTitle,
     string CreatorName,
     string WorkKind,
     IReadOnlyList<string> Tags,
@@ -115,13 +114,12 @@ public sealed class CdRippingService
         return drives;
     }
 
-    public async Task<LibraryRelease> RipAsync(
+    public async Task<LibraryWork> RipAsync(
         CdRipRequest request,
         IProgress<CdRipProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(request.WorkTitle);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.ReleaseTitle);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.CreatorName);
 
         await Task.Yield();
@@ -135,12 +133,11 @@ public sealed class CdRippingService
 
         Directory.CreateDirectory(request.DestinationDirectory);
 
-        var release = new LibraryRelease
+        var work = new LibraryWork
         {
             Id = Path.GetFileName(request.DestinationDirectory),
             WorkTitle = request.WorkTitle.Trim(),
             WorkKind = NormalizeWorkKind(request.WorkKind),
-            ReleaseTitle = request.ReleaseTitle.Trim(),
             CreatorName = request.CreatorName.Trim(),
             Creators =
             [
@@ -150,9 +147,9 @@ public sealed class CdRippingService
                 }
             ],
             Tags = new ObservableCollection<string>(NormalizeTags(request.Tags)),
-            ReleaseKind = "CD",
+            SourceKind = "CD",
             Genre = request.Metadata?.Genre,
-            ReleaseYear = request.Metadata?.ReleaseYear,
+            Year = request.Metadata?.ReleaseYear,
             ImportedAt = DateTimeOffset.Now,
             SourceDrive = request.Drive.DriveLetter,
             Tracks = new ObservableCollection<LibraryTrack>()
@@ -196,7 +193,7 @@ public sealed class CdRippingService
             var finalPath = await TryEncodeFlacAsync(wavPath, progress, displayTrackNumber, tracks.Count, title, cancellationToken);
             ValidateRippedTrack(finalPath);
 
-            release.Tracks.Add(new LibraryTrack
+            work.Tracks.Add(new LibraryTrack
             {
                 DiscNumber = metadataTrack?.DiscNumber ?? 1,
                 TrackNumber = track.Number,
@@ -208,7 +205,7 @@ public sealed class CdRippingService
         }
 
         progress?.Report(new CdRipProgress("音声ファイルの保存が完了しました", 1));
-        return release;
+        return work;
     }
 
     public Task<string> ExtractPreviewTrackAsync(

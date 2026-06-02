@@ -91,7 +91,6 @@ class CatalogRepository(
         kind: String,
         creators: List<Creator>,
         tags: List<String>,
-        releaseYear: Int?,
         coverImageUri: String?,
         trackTitles: Map<String, String>
     ) {
@@ -103,17 +102,12 @@ class CatalogRepository(
             kind = kind,
             creators = creators,
             tags = tags.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
-            releases = current.releases.mapIndexed { releaseIndex, release ->
-                release.copy(
-                    releasedAt = releaseYear?.let { "%04d-01-01".format(it) } ?: release.releasedAt,
-                    tracks = release.tracks.map { track ->
-                        track.copy(title = trackTitles[track.id]?.trim()?.takeIf { it.isNotBlank() } ?: track.title)
-                    },
-                    assets = coverAsset?.takeIf { releaseIndex == 0 }?.let { cover ->
-                        release.assets.filterNot { it.kind == "cover_image" } + cover
-                    } ?: release.assets
-                )
+            tracks = current.tracks.map { track ->
+                track.copy(title = trackTitles[track.id]?.trim()?.takeIf { it.isNotBlank() } ?: track.title)
             },
+            assets = coverAsset?.let { cover ->
+                current.assets.filterNot { it.kind == "cover_image" } + cover
+            } ?: current.assets,
             updatedAt = now
         )
         if (!isDebugMockCatalogAvailable()) {
@@ -597,43 +591,33 @@ class CatalogRepository(
         val creators = dao.getWorkCreators(workId).map {
             Creator(it.id, it.name)
         }
-        val releases = dao.getReleases(workId)
-        val tracks = dao.getTracks(workId).groupBy { it.releaseId }
-        val assets = dao.getAssets(workId).groupBy { it.releaseId }
+        val tracks = dao.getTracks(workId)
+        val assets = dao.getAssets(workId)
         return Work(
             id = work.id,
             title = work.title,
             originalTitle = work.originalTitle,
             kind = work.kind,
             creators = creators,
-            releases = releases.map { release ->
-                Release(
-                    id = release.id,
-                    source = release.source,
-                    mediaType = release.mediaType,
-                    catalogId = release.catalogId,
-                    releasedAt = release.releasedAt,
-                    tracks = tracks[release.id].orEmpty().map {
-                        Track(
-                            id = it.id,
-                            index = it.trackIndex,
-                            title = it.title,
-                            durationMs = it.durationMs,
-                            audioAssetId = it.audioAssetId,
-                            spokenLanguage = it.spokenLanguage,
-                            contentTags = it.contentTags.split(",").map(String::trim).filter(String::isNotBlank)
-                        )
-                    },
-                    assets = assets[release.id].orEmpty().map {
-                        Asset(
-                            id = it.id,
-                            kind = it.kind,
-                            storageKey = it.storageKey,
-                            sha256 = it.sha256,
-                            mimeType = it.mimeType,
-                            byteLength = it.byteLength
-                        )
-                    }
+            tracks = tracks.map {
+                Track(
+                    id = it.id,
+                    index = it.trackIndex,
+                    title = it.title,
+                    durationMs = it.durationMs,
+                    audioAssetId = it.audioAssetId,
+                    spokenLanguage = it.spokenLanguage,
+                    contentTags = it.contentTags.split(",").map(String::trim).filter(String::isNotBlank)
+                )
+            },
+            assets = assets.map {
+                Asset(
+                    id = it.id,
+                    kind = it.kind,
+                    storageKey = it.storageKey,
+                    sha256 = it.sha256,
+                    mimeType = it.mimeType,
+                    byteLength = it.byteLength
                 )
             },
             tags = work.tags.split(",").map(String::trim).filter(String::isNotBlank),
@@ -653,32 +637,24 @@ class CatalogRepository(
                     .put("id", creator.id)
                     .put("name", creator.name)
             }))
-            .put("releases", JSONArray(work.releases.map { release ->
+            .put("tracks", JSONArray(work.tracks.map { track ->
                 JSONObject()
-                    .put("id", release.id)
-                    .put("source", release.source)
-                    .put("mediaType", release.mediaType)
-                    .put("catalogId", release.catalogId)
-                    .put("releasedAt", release.releasedAt)
-                    .put("tracks", JSONArray(release.tracks.map { track ->
-                        JSONObject()
-                            .put("id", track.id)
-                            .put("index", track.index)
-                            .put("title", track.title)
-                            .put("durationMs", track.durationMs)
-                            .put("audioAssetId", track.audioAssetId)
-                            .put("spokenLanguage", track.spokenLanguage)
-                            .put("contentTags", JSONArray(track.contentTags))
-                    }))
-                    .put("assets", JSONArray(release.assets.map { asset ->
-                        JSONObject()
-                            .put("id", asset.id)
-                            .put("kind", asset.kind)
-                            .put("storageKey", asset.storageKey)
-                            .put("sha256", asset.sha256)
-                            .put("mimeType", asset.mimeType)
-                            .put("byteLength", asset.byteLength)
-                    }))
+                    .put("id", track.id)
+                    .put("index", track.index)
+                    .put("title", track.title)
+                    .put("durationMs", track.durationMs)
+                    .put("audioAssetId", track.audioAssetId)
+                    .put("spokenLanguage", track.spokenLanguage)
+                    .put("contentTags", JSONArray(track.contentTags))
+            }))
+            .put("assets", JSONArray(work.assets.map { asset ->
+                JSONObject()
+                    .put("id", asset.id)
+                    .put("kind", asset.kind)
+                    .put("storageKey", asset.storageKey)
+                    .put("sha256", asset.sha256)
+                    .put("mimeType", asset.mimeType)
+                    .put("byteLength", asset.byteLength)
             }))
             .put("tags", JSONArray(work.tags))
             .put("createdAt", work.createdAt)

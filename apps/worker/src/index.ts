@@ -40,29 +40,22 @@ type Work = {
   tags?: string[];
   createdAt?: string;
   updatedAt?: string;
-  releases?: Array<{
+  tracks?: Array<{
     id?: string;
-    source?: string;
-    mediaType?: string;
-    catalogId?: string | null;
-    releasedAt?: string | null;
-    tracks?: Array<{
-      id?: string;
-      index?: number;
-      title?: string;
-      durationMs?: number;
-      audioAssetId?: string;
-      spokenLanguage?: string | null;
-      contentTags?: string[];
-    }>;
-    assets?: Array<{
-      id?: string;
-      kind?: string;
-      storageKey?: string;
-      sha256?: string;
-      mimeType?: string;
-      byteLength?: number;
-    }>;
+    index?: number;
+    title?: string;
+    durationMs?: number;
+    audioAssetId?: string;
+    spokenLanguage?: string | null;
+    contentTags?: string[];
+  }>;
+  assets?: Array<{
+    id?: string;
+    kind?: string;
+    storageKey?: string;
+    sha256?: string;
+    mimeType?: string;
+    byteLength?: number;
   }>;
 };
 
@@ -570,11 +563,9 @@ async function findAsset(assetId: string, env: Env): Promise<{ storageKey: strin
     }
 
     const work = await object.json<Work>();
-    for (const release of work.releases ?? []) {
-      const asset = release.assets?.find((candidate) => candidate.id === assetId);
-      if (asset?.storageKey && asset.mimeType) {
-        return { storageKey: asset.storageKey, mimeType: asset.mimeType };
-      }
+    const asset = work.assets?.find((candidate) => candidate.id === assetId);
+    if (asset?.storageKey && asset.mimeType) {
+      return { storageKey: asset.storageKey, mimeType: asset.mimeType };
     }
   }
 
@@ -591,26 +582,26 @@ function validateWork(workId: string, work: Work): string | null {
   if (!work.title?.trim()) return "title is required.";
   if (!work.kind || !workKindValues.has(work.kind)) return "kind is invalid.";
   if (!Array.isArray(work.creators) || work.creators.length === 0) return "creators is required.";
-  if (!Array.isArray(work.releases) || work.releases.length === 0) return "releases is required.";
+  if (!Array.isArray(work.tracks) || work.tracks.length === 0) return "tracks is required.";
+  if (!Array.isArray(work.assets)) return "assets is required.";
   if (!Array.isArray(work.tags)) return "tags is required.";
   for (const creator of work.creators) {
     if (!creator.id?.startsWith("creator_") || !creator.name?.trim()) {
       return "creator entries require id and name.";
     }
   }
-  for (const release of work.releases) {
-    if (!release.id?.startsWith("release_") || !release.source || !release.mediaType || !Array.isArray(release.tracks) || !Array.isArray(release.assets)) {
-      return "release entries require id, source, mediaType, tracks, and assets.";
+  const assetIds = new Set(work.assets.map((asset) => asset.id).filter((id): id is string => typeof id === "string"));
+  for (const track of work.tracks) {
+    if (!track.id?.startsWith("track_") || !Number.isSafeInteger(track.index) || track.index! < 1 || !track.title?.trim() || !track.audioAssetId?.startsWith("asset_") || !Array.isArray(track.contentTags)) {
+      return "track entries require id, index, title, audioAssetId, and contentTags.";
     }
-    for (const track of release.tracks) {
-      if (!track.id?.startsWith("track_") || !Number.isSafeInteger(track.index) || track.index! < 1 || !track.title?.trim() || !track.audioAssetId?.startsWith("asset_") || !Array.isArray(track.contentTags)) {
-        return "track entries require id, index, title, audioAssetId, and contentTags.";
-      }
+    if (!assetIds.has(track.audioAssetId)) {
+      return "track audioAssetId must reference an asset in the same work.";
     }
-    for (const asset of release.assets) {
-      if (!asset.id?.startsWith("asset_") || !asset.kind || !asset.storageKey || !asset.mimeType || !Number.isSafeInteger(asset.byteLength) || asset.byteLength! < 0 || !asset.sha256 || !sha256Pattern.test(asset.sha256)) {
-        return "asset entries require id, kind, storageKey, sha256, mimeType, and byteLength.";
-      }
+  }
+  for (const asset of work.assets) {
+    if (!asset.id?.startsWith("asset_") || !asset.kind || !asset.storageKey || !asset.mimeType || !Number.isSafeInteger(asset.byteLength) || asset.byteLength! < 0 || !asset.sha256 || !sha256Pattern.test(asset.sha256)) {
+      return "asset entries require id, kind, storageKey, sha256, mimeType, and byteLength.";
     }
   }
   return null;

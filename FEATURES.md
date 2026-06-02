@@ -10,21 +10,21 @@ Audixa は音楽専用ではなく、所有している音声 Work を取り込�
 ## Desktop: Ingest and Library Management
 
 - [x] オーディオ CD ドライブ検出と CD-DA トラック取り込み
-- [x] CD 取り込み時の Work / Release / Creator / Track 手入力
+- [x] CD 取り込み時の Work / Creator / Track 手入力
 - [x] MusicBrainz Disc ID によるメタデータ候補取得
 - [x] キーワード検索による外部メタデータ候補取得（Bangumi / VGMdb）
 - [x] 取り込み前の Track プレビュー再生
 - [x] カバー候補の取得・選択・保存
-- [x] ローカルライブラリ表示、Release 選択、Track 一覧表示
-- [x] ローカル Track 再生、Release 再生、シャッフル再生
-- [x] Release 削除、ローカル Asset 削除オプション、削除 Undo
+- [x] ローカルライブラリ表示、Work 選択、Track 一覧表示
+- [x] ローカル Track 再生、Work 再生、シャッフル再生
+- [x] Work 削除、ローカル Asset 削除オプション、削除 Undo
 - [x] CD 取り込みのキャンセル、一時停止、失敗 Track の再試行
 - [x] WAV 取り込み後の FLAC / Opus など長期保存向けエンコード
 - [x] AccurateRip / CTDB などを使ったリッピング品質検証
 - [x] ローカル音声ファイル・フォルダ取り込み
 - [x] CUE sheet、booklet、歌詞、台本、同梱画像など audio 以外の Asset 取り込み
-- [ ] 複数 Disc Release の明示的な統合・分割
-- [ ] Work と Release の統合・分離・重複解消
+- [ ] 複数 Disc Work の明示的な統合・分割
+- [ ] Work の重複解消
 - [x] Creator の役割管理（circle、label、narrator、voice_actor、composer、publisher など）
 - [x] Tag の手動編集
 - [ ] 機械生成 Tag の承認・却下
@@ -32,7 +32,7 @@ Audixa は音楽専用ではなく、所有している音声 Work を取り込�
 
 ## Metadata and AI Enrichment
 
-- [x] Work / Release / Track / Creator を前提にした domain model
+- [x] Work / Track / Creator を前提にした domain model
 - [x] OpenAPI と JSON Schema による共有 contract
 - [x] contract schema とデスクトップ内部モデルの完全整合
 - [ ] メタデータ候補の差分比較、信頼度、採用理由の UI 表示
@@ -41,7 +41,7 @@ Audixa は音楽専用ではなく、所有している音声 Work を取り込�
 - [x] ASMR、drama、audiobook、spoken_word など Work kind の編集
 - [ ] 年齢制限、視聴済み、購入元、品番、レーベル、シリーズ情報の管理
 - [ ] DMM / DLsite 購入情報・作品ページ由来メタデータの取り込み
-- [ ] 重複 Work / Release の検出とマージ候補提示
+- [ ] 重複 Work の検出とマージ候補提示
 
 ## Contracts and Storage
 
@@ -75,7 +75,7 @@ Audixa は音楽専用ではなく、所有している音声 Work を取り込�
 - [x] audio / cover / metadata Asset のオンデマンド取得
 - [x] オフライン保存、容量上限、削除ポリシー
 - [x] Media3 による実再生、queue、resume、sleep timer
-- [x] Work / Release / Track / Creator / Tag の検索・絞り込み
+- [x] Work / Track / Creator / Tag の検索・絞り込み
 - [x] spoken audio 向けの章・長尺 Track UX
 - [x] バックグラウンド同期、失敗再試行、通信量制御
 - [ ] Android Auto / Bluetooth / lock screen controls
@@ -113,7 +113,7 @@ Audixa は音楽専用ではなく、所有している音声 Work を取り込�
 
 ## 初期優先度案
 
-- [x] P0: Desktop の内部モデルを `contracts/` の Work / Release / Track / Creator / Asset に寄せる
+- [x] P0: Desktop の内部モデルを `contracts/` の Work / Track / Creator / Asset に寄せる
 - [x] P0: Desktop から sync manifest と Work JSON を生成する
 - [x] P0: Worker の device registration、signed upload、signed download を実装する
 - [x] P0: Android で manifest 同期、一覧表示、基本再生まで通す

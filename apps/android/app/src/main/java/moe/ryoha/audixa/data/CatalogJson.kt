@@ -34,34 +34,25 @@ object CatalogJson {
                     name = creator.getString("name")
                 )
             },
-            releases = root.getJSONArray("releases").mapObjects { release ->
-                Release(
-                    id = release.getString("id"),
-                    source = release.getString("source"),
-                    mediaType = release.getString("mediaType"),
-                    catalogId = release.optNullableString("catalogId"),
-                    releasedAt = release.optNullableString("releasedAt"),
-                    tracks = release.getJSONArray("tracks").mapObjects { track ->
-                        Track(
-                            id = track.getString("id"),
-                            index = track.getInt("index"),
-                            title = track.getString("title"),
-                            durationMs = track.getLong("durationMs"),
-                            audioAssetId = track.getString("audioAssetId"),
-                            spokenLanguage = track.optNullableString("spokenLanguage"),
-                            contentTags = track.getJSONArray("contentTags").mapStrings()
-                        )
-                    },
-                    assets = release.getJSONArray("assets").mapObjects { asset ->
-                        Asset(
-                            id = asset.getString("id"),
-                            kind = asset.getString("kind"),
-                            storageKey = asset.getString("storageKey"),
-                            sha256 = asset.getString("sha256"),
-                            mimeType = asset.getString("mimeType"),
-                            byteLength = asset.getLong("byteLength")
-                        )
-                    }
+            tracks = root.getJSONArray("tracks").mapObjects { track ->
+                Track(
+                    id = track.getString("id"),
+                    index = track.getInt("index"),
+                    title = track.getString("title"),
+                    durationMs = track.getLong("durationMs"),
+                    audioAssetId = track.getString("audioAssetId"),
+                    spokenLanguage = track.optNullableString("spokenLanguage"),
+                    contentTags = track.getJSONArray("contentTags").mapStrings()
+                )
+            },
+            assets = root.getJSONArray("assets").mapObjects { asset ->
+                Asset(
+                    id = asset.getString("id"),
+                    kind = asset.getString("kind"),
+                    storageKey = asset.getString("storageKey"),
+                    sha256 = asset.getString("sha256"),
+                    mimeType = asset.getString("mimeType"),
+                    byteLength = asset.getLong("byteLength")
                 )
             },
             tags = root.getJSONArray("tags").mapStrings(),

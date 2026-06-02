@@ -24,13 +24,13 @@ public sealed partial class MainPage : Page
     private readonly MusicBrainzDiscMetadataService _discMetadataService = new();
     private readonly ExternalMetadataSearchService _externalMetadataSearchService = new();
     private readonly CoverArtArchiveService _coverArtService = new();
-    private readonly ObservableCollection<LibraryRelease> _releases = [];
-    private readonly ObservableCollection<LibraryRelease> _visibleReleases = [];
+    private readonly ObservableCollection<LibraryWork> _works = [];
+    private readonly ObservableCollection<LibraryWork> _visibleWorks = [];
     private readonly ObservableCollection<LibraryTrack> _leftTracks = [];
     private readonly ObservableCollection<LibraryTrack> _rightTracks = [];
 
-    private LibraryRelease? _selectedRelease;
-    private LibraryRelease? _nowPlayingRelease;
+    private LibraryWork? _SelectedWork;
+    private LibraryWork? _NowPlayingWork;
     private LibraryTrack? _nowPlayingTrack;
     private List<LibraryTrack> _playQueue = [];
     private int _playQueueIndex = -1;
@@ -38,8 +38,8 @@ public sealed partial class MainPage : Page
     private bool _isUpdatingPlaybackUi;
     private int _playbackPersistenceTicks;
     private bool _isImportCdFlowActive;
-    private bool _isReleasePaneOpen = true;
-    private PendingDeletedRelease? _pendingDeletedRelease;
+    private bool _isWorkPaneOpen = true;
+    private PendingDeletedWork? _PendingDeletedWork;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _deleteUndoTimer;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _playbackProgressTimer;
     private CancellationTokenSource? _activeImportCancellation;
@@ -64,7 +64,7 @@ public sealed partial class MainPage : Page
         mediaPlayer.MediaEnded += MediaPlayer_MediaEnded;
         PlayerElement.SetMediaPlayer(mediaPlayer);
 
-        RecentReleasesView.ItemsSource = _visibleReleases;
+        RecentWorksView.ItemsSource = _visibleWorks;
         LeftTrackList.ItemsSource = _leftTracks;
         RightTrackList.ItemsSource = _rightTracks;
         SmartCollectionComboBox.SelectedIndex = 0;
@@ -73,7 +73,7 @@ public sealed partial class MainPage : Page
         _playbackProgressTimer.Interval = TimeSpan.FromSeconds(1);
         _playbackProgressTimer.Tick += PlaybackProgressTimer_Tick;
         _playbackProgressTimer.Start();
-        SetReleasePaneOpen(isOpen: true);
+        SetWorkPaneOpen(isOpen: true);
         UpdatePlaybackUi();
 
         Loaded += MainPage_Loaded;
@@ -87,12 +87,12 @@ public sealed partial class MainPage : Page
     private async Task LoadLibraryAsync()
     {
         SetStatus("ライブラリを読み込み中");
-        _releases.Clear();
+        _works.Clear();
 
-        var releases = await _libraryStore.LoadAsync();
-        foreach (var release in releases)
+        var works = await _libraryStore.LoadAsync();
+        foreach (var work in works)
         {
-            _releases.Add(release);
+            _works.Add(work);
         }
 
         ApplyLibraryFilters(selectFirstIfNeeded: true);
@@ -100,30 +100,30 @@ public sealed partial class MainPage : Page
         SetStatus("待機中");
     }
 
-    private void RecentReleasesView_ItemClick(object sender, ItemClickEventArgs e)
+    private void RecentWorksView_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (e.ClickedItem is LibraryRelease release)
+        if (e.ClickedItem is LibraryWork work)
         {
-            SelectRelease(release);
+            SelectWork(work);
         }
     }
 
-    private void CloseReleasePaneButton_Click(object sender, RoutedEventArgs e)
+    private void CloseWorkPaneButton_Click(object sender, RoutedEventArgs e)
     {
-        SetReleasePaneOpen(isOpen: false);
+        SetWorkPaneOpen(isOpen: false);
     }
 
-    private void SetReleasePaneOpen(bool isOpen)
+    private void SetWorkPaneOpen(bool isOpen)
     {
-        _isReleasePaneOpen = isOpen;
-        SelectedReleasePane.Visibility = isOpen ? Visibility.Visible : Visibility.Collapsed;
+        _isWorkPaneOpen = isOpen;
+        SelectedWorkPane.Visibility = isOpen ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async void DeleteReleaseMenuItem_Click(object sender, RoutedEventArgs e)
+    private async void DeleteWorkMenuItem_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is MenuFlyoutItem { Tag: LibraryRelease release })
+        if (sender is MenuFlyoutItem { Tag: LibraryWork work })
         {
-            await ConfirmDeleteReleaseAsync(release);
+            await ConfirmDeleteWorkAsync(work);
         }
     }
 
@@ -182,7 +182,7 @@ public sealed partial class MainPage : Page
         {
             XamlRoot = XamlRoot,
             Title = "ローカル音声を取り込む",
-            Content = "フォルダまたはZIPから、音声と同梱Assetをリリースとして取り込みます。",
+            Content = "フォルダまたはZIPから、音声と同梱Assetをワークとして取り込みます。",
             PrimaryButtonText = "フォルダ",
             SecondaryButtonText = "ZIP",
             CloseButtonText = "キャンセル",
@@ -231,12 +231,12 @@ public sealed partial class MainPage : Page
 
         try
         {
-            var imported = await CreateReleaseFromLocalPathAsync(sourcePath, sourceName);
-            _releases.Insert(0, imported);
-            await _libraryStore.SaveAsync(_releases);
+            var imported = await CreateWorkFromLocalPathAsync(sourcePath, sourceName);
+            _works.Insert(0, imported);
+            await _libraryStore.SaveAsync(_works);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
             UpdateLibrarySummary();
-            SelectRelease(imported);
+            SelectWork(imported);
             SetStatus("ローカル音声を取り込みました");
         }
         catch (Exception ex)
@@ -252,7 +252,7 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private async Task<LibraryRelease> CreateReleaseFromLocalPathAsync(string sourcePath, string sourceName)
+    private async Task<LibraryWork> CreateWorkFromLocalPathAsync(string sourcePath, string sourceName)
     {
         var files = Directory.EnumerateFiles(sourcePath, "*", SearchOption.AllDirectories)
             .OrderBy(path => path, StringComparer.CurrentCultureIgnoreCase)
@@ -263,17 +263,16 @@ public sealed partial class MainPage : Page
             throw new InvalidOperationException("取り込み可能な音声ファイルが見つかりませんでした。");
         }
 
-        var releaseId = Guid.NewGuid().ToString("n");
-        var releaseDirectory = _libraryStore.CreateReleaseDirectory(releaseId);
-        var release = new LibraryRelease
+        var workId = Guid.NewGuid().ToString("n");
+        var workDirectory = _libraryStore.CreateWorkDirectory(workId);
+        var work = new LibraryWork
         {
-            Id = releaseId,
+            Id = workId,
             WorkTitle = sourceName,
             WorkKind = "other",
-            ReleaseTitle = sourceName,
             CreatorName = "Unknown creator",
             Creators = [new LibraryCreator { Name = "Unknown creator" }],
-            ReleaseKind = "file_import",
+            SourceKind = "file_import",
             ImportedAt = DateTimeOffset.Now,
             Tracks = []
         };
@@ -281,13 +280,13 @@ public sealed partial class MainPage : Page
         var trackIndex = 1;
         foreach (var audioFile in audioFiles)
         {
-            var destination = CopyImportAsset(audioFile, releaseDirectory, "audio", trackIndex);
-            release.Tracks.Add(new LibraryTrack
+            var destination = CopyImportAsset(audioFile, workDirectory, "audio", trackIndex);
+            work.Tracks.Add(new LibraryTrack
             {
                 DiscNumber = 1,
                 TrackNumber = trackIndex,
                 Title = Path.GetFileNameWithoutExtension(audioFile),
-                CreatorName = release.CreatorName,
+                CreatorName = work.CreatorName,
                 DurationSeconds = 0,
                 AssetPath = destination
             });
@@ -298,23 +297,23 @@ public sealed partial class MainPage : Page
         foreach (var assetFile in files.Except(audioFiles, StringComparer.OrdinalIgnoreCase).Where(IsImportableCompanionAsset))
         {
             var kind = GetCompanionAssetKind(assetFile);
-            var destination = CopyImportAsset(assetFile, releaseDirectory, kind, extraIndex);
-            var asset = await ContractCatalogExporter.CreateAssetAsync(release, destination, kind, extraIndex);
-            release.Assets.Add(asset);
-            if (kind == "cover_image" && string.IsNullOrWhiteSpace(release.CoverAssetPath))
+            var destination = CopyImportAsset(assetFile, workDirectory, kind, extraIndex);
+            var asset = await ContractCatalogExporter.CreateAssetAsync(work, destination, kind, extraIndex);
+            work.Assets.Add(asset);
+            if (kind == "cover_image" && string.IsNullOrWhiteSpace(work.CoverAssetPath))
             {
-                release.CoverAssetPath = destination;
+                work.CoverAssetPath = destination;
             }
 
             extraIndex++;
         }
 
-        return release;
+        return work;
     }
 
-    private static string CopyImportAsset(string sourcePath, string releaseDirectory, string kind, int index)
+    private static string CopyImportAsset(string sourcePath, string workDirectory, string kind, int index)
     {
-        var kindDirectory = Path.Combine(releaseDirectory, kind);
+        var kindDirectory = Path.Combine(workDirectory, kind);
         Directory.CreateDirectory(kindDirectory);
         var destination = Path.Combine(kindDirectory, $"{index:000}-{SanitizeLocalFileName(Path.GetFileName(sourcePath))}");
         File.Copy(sourcePath, destination, overwrite: true);
@@ -392,13 +391,12 @@ public sealed partial class MainPage : Page
         }
 
         var selectedDrive = drives[0];
-        var defaultTitle = $"CDリリース {DateTimeOffset.Now:yyyyMMdd HHmm}";
+        var defaultTitle = $"CDワーク {DateTimeOffset.Now:yyyyMMdd HHmm}";
         IReadOnlyList<DiscMetadataCandidate> metadataCandidates = [];
         var metadataOptions = new ObservableCollection<MetadataOption>(CreateMetadataOptions(metadataCandidates));
         var selectedMetadataOption = SelectDefaultMetadataOption(metadataOptions);
         var discMetadata = selectedMetadataOption.Metadata;
         var defaultWorkTitle = defaultTitle;
-        var defaultReleaseTitle = defaultTitle;
         var defaultCreatorName = "不明なクリエイター";
         var defaultWorkKind = InferWorkKind(discMetadata);
         var defaultTags = InferTags(discMetadata);
@@ -422,12 +420,6 @@ public sealed partial class MainPage : Page
             Header = "ワーク",
             Text = defaultWorkTitle,
             PlaceholderText = "ワーク名"
-        };
-        var releaseTitleBox = new TextBox
-        {
-            Header = "リリース",
-            Text = defaultReleaseTitle,
-            PlaceholderText = "リリース名"
         };
         var creatorBox = new TextBox
         {
@@ -561,7 +553,6 @@ public sealed partial class MainPage : Page
         {
             discMetadata = option.Metadata;
             defaultWorkTitle = option.Metadata?.WorkTitle ?? defaultTitle;
-            defaultReleaseTitle = option.Metadata?.ReleaseTitle ?? defaultTitle;
             defaultCreatorName = option.Metadata?.CreatorName ?? "不明なクリエイター";
             defaultWorkKind = InferWorkKind(option.Metadata);
             defaultTags = InferTags(option.Metadata);
@@ -571,7 +562,6 @@ public sealed partial class MainPage : Page
                 {
                     suppressFieldEditTracking = true;
                     workTitleBox.Text = defaultWorkTitle;
-                    releaseTitleBox.Text = defaultReleaseTitle;
                     creatorBox.Text = defaultCreatorName;
                     workKindBox.SelectedItem = FindWorkKindOption(defaultWorkKind);
                     tagsBox.Text = string.Join(", ", defaultTags);
@@ -612,7 +602,7 @@ public sealed partial class MainPage : Page
             trackPreviewList.SelectedItem = null;
             importPlaybackStatusText.Text = statusText;
             NowPlayingTitleText.Text = "停止中";
-            NowPlayingReleaseText.Text = "リリースまたはトラックを選択";
+            NowPlayingWorkText.Text = "ワークまたはトラックを選択";
             NowPlayingCoverImage.Source = null;
             UpdatePlaybackUi();
             SetStatus("待機中");
@@ -662,7 +652,7 @@ public sealed partial class MainPage : Page
                 PlayerElement.MediaPlayer.Source = MediaSource.CreateFromUri(new Uri(previewPath));
                 PlayerElement.MediaPlayer.Play();
                 NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
-                NowPlayingReleaseText.Text = "CDプレビュー";
+                NowPlayingWorkText.Text = "CDプレビュー";
                 NowPlayingCoverImage.Source = null;
                 UpdatePlaybackUi();
                 importPlaybackStatusText.Text = $"再生中: {track.TrackNumber:00}. {track.Title}";
@@ -687,13 +677,6 @@ public sealed partial class MainPage : Page
         }
 
         workTitleBox.TextChanged += (_, _) =>
-        {
-            if (!suppressFieldEditTracking)
-            {
-                userEditedFields = true;
-            }
-        };
-        releaseTitleBox.TextChanged += (_, _) =>
         {
             if (!suppressFieldEditTracking)
             {
@@ -766,7 +749,7 @@ public sealed partial class MainPage : Page
             }
 
             selectedDrive = drive;
-            defaultTitle = $"CDリリース {DateTimeOffset.Now:yyyyMMdd HHmm}";
+            defaultTitle = $"CDワーク {DateTimeOffset.Now:yyyyMMdd HHmm}";
             userEditedFields = false;
             metadataList.IsEnabled = false;
             metadataSearchButton.IsEnabled = false;
@@ -1056,7 +1039,6 @@ public sealed partial class MainPage : Page
 
         var fieldsPanel = new StackPanel { Spacing = 10 };
         fieldsPanel.Children.Add(workTitleBox);
-        fieldsPanel.Children.Add(releaseTitleBox);
         fieldsPanel.Children.Add(creatorBox);
         fieldsPanel.Children.Add(workKindBox);
         fieldsPanel.Children.Add(tagsBox);
@@ -1131,8 +1113,8 @@ public sealed partial class MainPage : Page
             selectedDrive = drive;
         }
 
-        var releaseId = Guid.NewGuid().ToString("n");
-        var releaseDirectory = _libraryStore.CreateReleaseDirectory(releaseId);
+        var workId = Guid.NewGuid().ToString("n");
+        var workDirectory = _libraryStore.CreateWorkDirectory(workId);
         discMetadata = await ResolveSelectedMetadataDetailAsync(selectedDrive, discMetadata);
         using var ripControl = new CdRipControl();
         using var ripCancellation = new CancellationTokenSource();
@@ -1141,17 +1123,16 @@ public sealed partial class MainPage : Page
         var request = new CdRipRequest(
             selectedDrive,
             NormalizeRequired(workTitleBox.Text, defaultWorkTitle),
-            NormalizeRequired(releaseTitleBox.Text, defaultReleaseTitle),
             NormalizeRequired(creatorBox.Text, defaultCreatorName),
             (workKindBox.SelectedItem as WorkKindOption)?.Value ?? defaultWorkKind,
             ParseTags(tagsBox.Text),
-            releaseDirectory,
+            workDirectory,
             discMetadata,
             ripControl);
 
         try
         {
-            ShowImportJob(request.ReleaseTitle, "準備中", "CD取り込みを開始しています", 0);
+            ShowImportJob(request.WorkTitle, "準備中", "CD取り込みを開始しています", 0);
             SetStatus("CD取り込みを開始中");
 
             var progress = new Progress<CdRipProgress>(ripProgress =>
@@ -1160,19 +1141,19 @@ public sealed partial class MainPage : Page
                 SetStatus(ripProgress.Message);
             });
 
-            var release = await Task.Run(() => _cdRippingService.RipAsync(request, progress, ripCancellation.Token).GetAwaiter().GetResult(), ripCancellation.Token);
-            await SaveCoverArtAsync(release, selectedCoverArt, releaseDirectory);
-            _releases.Insert(0, release);
-            await _libraryStore.SaveAsync(_releases);
+            var work = await Task.Run(() => _cdRippingService.RipAsync(request, progress, ripCancellation.Token).GetAwaiter().GetResult(), ripCancellation.Token);
+            await SaveCoverArtAsync(work, selectedCoverArt, workDirectory);
+            _works.Insert(0, work);
+            await _libraryStore.SaveAsync(_works);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
             UpdateLibrarySummary();
-            SelectRelease(release);
+            SelectWork(work);
             SetStatus("CD取り込みが完了しました");
         }
         catch (OperationCanceledException)
         {
             SetStatus("CD取り込みをキャンセルしました");
-            await ShowMessageAsync("CD取り込みをキャンセルしました", "途中まで作成されたファイルはリリース保存フォルダに残る場合があります。");
+            await ShowMessageAsync("CD取り込みをキャンセルしました", "途中まで作成されたファイルはワーク保存フォルダに残る場合があります。");
         }
         catch (Exception ex)
         {
@@ -1187,7 +1168,7 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private async Task SaveCoverArtAsync(LibraryRelease release, CoverArtImage? coverArt, string releaseDirectory)
+    private async Task SaveCoverArtAsync(LibraryWork work, CoverArtImage? coverArt, string workDirectory)
     {
         if (coverArt is null)
         {
@@ -1197,8 +1178,8 @@ public sealed partial class MainPage : Page
         try
         {
             SetStatus("カバー画像を取得中");
-            UpdateImportJobStep("カバー画像を取得中", "リリース画像を保存しています", 1);
-            release.CoverAssetPath = await _coverArtService.DownloadPreferredAsync(coverArt, releaseDirectory);
+            UpdateImportJobStep("カバー画像を取得中", "ワーク画像を保存しています", 1);
+            work.CoverAssetPath = await _coverArtService.DownloadPreferredAsync(coverArt, workDirectory);
         }
         catch
         {
@@ -1206,14 +1187,14 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private void ShowImportJob(string releaseTitle, string trackText, string detailText, double percent)
+    private void ShowImportJob(string WorkTitle, string trackText, string detailText, double percent)
     {
         ImportJobPanel.Visibility = Visibility.Visible;
         PauseImportJobButton.IsEnabled = true;
         ResumeImportJobButton.IsEnabled = false;
         CancelImportJobButton.IsEnabled = true;
         ImportJobTitleText.Text = "CDを取り込み中";
-        ImportJobReleaseText.Text = releaseTitle;
+        ImportJobWorkText.Text = WorkTitle;
         UpdateImportJobStep(trackText, detailText, percent);
     }
 
@@ -1442,31 +1423,31 @@ public sealed partial class MainPage : Page
         var query = SearchBox.Text.Trim();
         var smartCollection = GetSelectedComboTag(SmartCollectionComboBox, "all");
         var sortMode = GetSelectedComboTag(SortComboBox, "imported_desc");
-        var filtered = _releases
-            .Where(release => MatchesSearch(release, query))
-            .Where(release => MatchesSmartCollection(release, smartCollection));
+        var filtered = _works
+            .Where(work => MatchesSearch(work, query))
+            .Where(work => MatchesSmartCollection(work, smartCollection));
 
         filtered = ApplyLibrarySort(filtered, sortMode);
 
-        var selectedRelease = _selectedRelease;
-        _visibleReleases.Clear();
-        foreach (var release in filtered)
+        var SelectedWork = _SelectedWork;
+        _visibleWorks.Clear();
+        foreach (var work in filtered)
         {
-            _visibleReleases.Add(release);
+            _visibleWorks.Add(work);
         }
 
-        SearchResultText.Text = $"{_visibleReleases.Count} 件";
+        SearchResultText.Text = $"{_visibleWorks.Count} 件";
         ClearSearchButton.IsEnabled = query.Length > 0;
 
-        if (selectedRelease is not null && _visibleReleases.Contains(selectedRelease))
+        if (SelectedWork is not null && _visibleWorks.Contains(SelectedWork))
         {
-            RecentReleasesView.SelectedItem = selectedRelease;
+            RecentWorksView.SelectedItem = SelectedWork;
             return;
         }
 
         if (selectFirstIfNeeded)
         {
-            SelectRelease(_visibleReleases.FirstOrDefault());
+            SelectWork(_visibleWorks.FirstOrDefault());
         }
     }
 
@@ -1475,7 +1456,7 @@ public sealed partial class MainPage : Page
         return (comboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? fallback;
     }
 
-    private static bool MatchesSearch(LibraryRelease release, string query)
+    private static bool MatchesSearch(LibraryWork work, string query)
     {
         if (string.IsNullOrWhiteSpace(query))
         {
@@ -1490,20 +1471,20 @@ public sealed partial class MainPage : Page
 
         var fields = new List<string?>
         {
-            release.WorkTitle,
-            release.ReleaseTitle,
-            release.CreatorName,
-            release.CreatorLine,
-            release.Genre
+            work.WorkTitle,
+            work.WorkTitle,
+            work.CreatorName,
+            work.CreatorLine,
+            work.Genre
         };
-        fields.AddRange(release.Tags);
-        fields.AddRange(release.SearchAliases);
-        foreach (var creator in release.Creators)
+        fields.AddRange(work.Tags);
+        fields.AddRange(work.SearchAliases);
+        foreach (var creator in work.Creators)
         {
             fields.Add(creator.Name);
         }
 
-        foreach (var track in release.Tracks)
+        foreach (var track in work.Tracks)
         {
             fields.Add(track.Title);
             fields.Add(track.CreatorName);
@@ -1514,65 +1495,62 @@ public sealed partial class MainPage : Page
         return queryTokens.All(token => searchable.Contains(token, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static bool MatchesSmartCollection(LibraryRelease release, string smartCollection)
+    private static bool MatchesSmartCollection(LibraryWork work, string smartCollection)
     {
         return smartCollection switch
         {
-            "recent" => GetLastPlayedAt(release) is not null,
-            "unplayed" => release.PlayCount == 0 && release.Tracks.All(track => track.PlayCount == 0),
-            "in_progress" => IsInProgress(release),
-            "frequent" => GetPlayCount(release) > 0,
-            "favorites" => release.IsFavorite || release.Tracks.Any(track => track.IsFavorite),
+            "recent" => GetLastPlayedAt(work) is not null,
+            "unplayed" => work.PlayCount == 0 && work.Tracks.All(track => track.PlayCount == 0),
+            "in_progress" => IsInProgress(work),
+            "frequent" => GetPlayCount(work) > 0,
+            "favorites" => work.IsFavorite || work.Tracks.Any(track => track.IsFavorite),
             _ => true
         };
     }
 
-    private static IEnumerable<LibraryRelease> ApplyLibrarySort(IEnumerable<LibraryRelease> releases, string sortMode)
+    private static IEnumerable<LibraryWork> ApplyLibrarySort(IEnumerable<LibraryWork> works, string sortMode)
     {
         return sortMode switch
         {
-            "last_played_desc" => releases
-                .OrderByDescending(release => GetLastPlayedAt(release) ?? DateTimeOffset.MinValue)
-                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase),
-            "work_title" => releases
-                .OrderBy(release => release.WorkTitle, StringComparer.CurrentCultureIgnoreCase)
-                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase),
-            "release_title" => releases
-                .OrderBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase)
-                .ThenBy(release => release.CreatorName, StringComparer.CurrentCultureIgnoreCase),
-            "creator" => releases
-                .OrderBy(release => release.CreatorName, StringComparer.CurrentCultureIgnoreCase)
-                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase),
-            "duration_desc" => releases
-                .OrderByDescending(release => release.TotalDuration)
-                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase),
-            _ => releases
-                .OrderByDescending(release => release.ImportedAt)
-                .ThenBy(release => release.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase)
+            "last_played_desc" => works
+                .OrderByDescending(work => GetLastPlayedAt(work) ?? DateTimeOffset.MinValue)
+                .ThenBy(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase),
+            "work_title" => works
+                .OrderBy(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(work => work.CreatorName, StringComparer.CurrentCultureIgnoreCase),
+            "creator" => works
+                .OrderBy(work => work.CreatorName, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase),
+            "duration_desc" => works
+                .OrderByDescending(work => work.TotalDuration)
+                .ThenBy(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase),
+            _ => works
+                .OrderByDescending(work => work.ImportedAt)
+                .ThenBy(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase)
         };
     }
 
-    private static DateTimeOffset? GetLastPlayedAt(LibraryRelease release)
+    private static DateTimeOffset? GetLastPlayedAt(LibraryWork work)
     {
-        return new[] { release.LastPlayedAt }
-            .Concat(release.Tracks.Select(track => track.LastPlayedAt))
+        return new[] { work.LastPlayedAt }
+            .Concat(work.Tracks.Select(track => track.LastPlayedAt))
             .Where(value => value is not null)
             .Max();
     }
 
-    private static int GetPlayCount(LibraryRelease release)
+    private static int GetPlayCount(LibraryWork work)
     {
-        return release.PlayCount + release.Tracks.Sum(track => track.PlayCount);
+        return work.PlayCount + work.Tracks.Sum(track => track.PlayCount);
     }
 
-    private static bool IsInProgress(LibraryRelease release)
+    private static bool IsInProgress(LibraryWork work)
     {
-        if (release.PlaybackPositionSeconds > 0 && release.Tracks.Count > 0)
+        if (work.PlaybackPositionSeconds > 0 && work.Tracks.Count > 0)
         {
             return true;
         }
 
-        return release.Tracks.Any(track =>
+        return work.Tracks.Any(track =>
             track.PlaybackPositionSeconds > 0 &&
             (track.DurationSeconds == 0 || track.PlaybackPositionSeconds < Math.Max(0, track.DurationSeconds - 30)));
     }
@@ -1708,30 +1686,30 @@ public sealed partial class MainPage : Page
         };
     }
 
-    private static string CreateReleaseStatsText(LibraryRelease release)
+    private static string CreateWorkStatsText(LibraryWork work)
     {
         var parts = new List<string>
         {
-            $"{release.TrackCount} トラック / {release.TotalDurationText}"
+            $"{work.TrackCount} トラック / {work.TotalDurationText}"
         };
 
-        if (release.IsFavorite)
+        if (work.IsFavorite)
         {
             parts.Add("Favorite");
         }
 
-        var playCount = GetPlayCount(release);
+        var playCount = GetPlayCount(work);
         if (playCount > 0)
         {
             parts.Add($"{playCount} plays");
         }
 
-        if (GetLastPlayedAt(release) is { } lastPlayedAt)
+        if (GetLastPlayedAt(work) is { } lastPlayedAt)
         {
             parts.Add($"Last {lastPlayedAt:yyyy/MM/dd HH:mm}");
         }
 
-        if (IsInProgress(release))
+        if (IsInProgress(work))
         {
             parts.Add("In progress");
         }
@@ -1739,83 +1717,83 @@ public sealed partial class MainPage : Page
         return string.Join(" · ", parts);
     }
 
-    private void SelectRelease(LibraryRelease? release)
+    private void SelectWork(LibraryWork? work)
     {
-        _selectedRelease = release;
-        RecentReleasesView.SelectedItem = release;
+        _SelectedWork = work;
+        RecentWorksView.SelectedItem = work;
         _leftTracks.Clear();
         _rightTracks.Clear();
 
-        if (release is null)
+        if (work is null)
         {
-            SelectedReleaseTitleText.Text = "リリースがありません";
+            SelectedWorkTitleText.Text = "ワークがありません";
             SelectedCreatorText.Text = "CDを取り込んでライブラリを開始";
-            SelectedMetadataText.Text = "音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じリリースとして扱います。";
-            SelectedReleaseStatsText.Text = "リリースが選択されていません";
-            PlayReleaseButton.IsEnabled = false;
-            FavoriteReleaseButton.IsEnabled = false;
-            AddReleaseBookmarkButton.IsEnabled = false;
-            ShowReleaseNotesButton.IsEnabled = false;
-            EditReleaseMetadataButton.IsEnabled = false;
-            ReleaseShuffleButton.IsEnabled = false;
+            SelectedMetadataText.Text = "音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じワークとして扱います。";
+            SelectedWorkStatsText.Text = "ワークが選択されていません";
+            PlayWorkButton.IsEnabled = false;
+            FavoriteWorkButton.IsEnabled = false;
+            AddWorkBookmarkButton.IsEnabled = false;
+            ShowWorkNotesButton.IsEnabled = false;
+            EditWorkMetadataButton.IsEnabled = false;
+            WorkShuffleButton.IsEnabled = false;
             ShufflePlaybackButton.IsEnabled = false;
             SelectedCoverImage.Source = null;
             return;
         }
 
-        SelectedReleaseTitleText.Text = release.ReleaseTitle;
-        SelectedCreatorText.Text = release.CreatorLine;
-        SelectedMetadataText.Text = release.MetadataLine;
-        SelectedReleaseStatsText.Text = CreateReleaseStatsText(release);
-        PlayReleaseButton.IsEnabled = release.Tracks.Count > 0;
-        FavoriteReleaseButton.IsEnabled = true;
-        AddReleaseBookmarkButton.IsEnabled = release.Tracks.Count > 0;
-        ShowReleaseNotesButton.IsEnabled = true;
-        EditReleaseMetadataButton.IsEnabled = true;
-        ReleaseShuffleButton.IsEnabled = release.Tracks.Count > 0;
-        ShufflePlaybackButton.IsEnabled = release.Tracks.Count > 0;
-        SelectedCoverImage.Source = CreateBitmapImage(release.CoverAssetPath);
+        SelectedWorkTitleText.Text = work.WorkTitle;
+        SelectedCreatorText.Text = work.CreatorLine;
+        SelectedMetadataText.Text = work.MetadataLine;
+        SelectedWorkStatsText.Text = CreateWorkStatsText(work);
+        PlayWorkButton.IsEnabled = work.Tracks.Count > 0;
+        FavoriteWorkButton.IsEnabled = true;
+        AddWorkBookmarkButton.IsEnabled = work.Tracks.Count > 0;
+        ShowWorkNotesButton.IsEnabled = true;
+        EditWorkMetadataButton.IsEnabled = true;
+        WorkShuffleButton.IsEnabled = work.Tracks.Count > 0;
+        ShufflePlaybackButton.IsEnabled = work.Tracks.Count > 0;
+        SelectedCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
 
-        var splitIndex = (int)Math.Ceiling(release.Tracks.Count / 2.0);
-        foreach (var track in release.Tracks.Take(splitIndex))
+        var splitIndex = (int)Math.Ceiling(work.Tracks.Count / 2.0);
+        foreach (var track in work.Tracks.Take(splitIndex))
         {
             _leftTracks.Add(track);
         }
 
-        foreach (var track in release.Tracks.Skip(splitIndex))
+        foreach (var track in work.Tracks.Skip(splitIndex))
         {
             _rightTracks.Add(track);
         }
 
-        SetReleasePaneOpen(isOpen: true);
+        SetWorkPaneOpen(isOpen: true);
     }
 
-    private async void EditReleaseMetadataButton_Click(object sender, RoutedEventArgs e)
+    private async void EditWorkMetadataButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedRelease is not null)
+        if (_SelectedWork is not null)
         {
-            await ShowReleaseMetadataEditorAsync(_selectedRelease);
+            await ShowWorkMetadataEditorAsync(_SelectedWork);
         }
     }
 
-    private async void EditReleaseMetadataMenuItem_Click(object sender, RoutedEventArgs e)
+    private async void EditWorkMetadataMenuItem_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is MenuFlyoutItem { Tag: LibraryRelease release })
+        if (sender is MenuFlyoutItem { Tag: LibraryWork work })
         {
-            await ShowReleaseMetadataEditorAsync(release);
+            await ShowWorkMetadataEditorAsync(work);
         }
     }
 
-    private async void FavoriteReleaseButton_Click(object sender, RoutedEventArgs e)
+    private async void FavoriteWorkButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedRelease is null)
+        if (_SelectedWork is null)
         {
             return;
         }
 
-        _selectedRelease.IsFavorite = !_selectedRelease.IsFavorite;
+        _SelectedWork.IsFavorite = !_SelectedWork.IsFavorite;
         await SaveLibraryStateAsync();
-        SelectRelease(_selectedRelease);
+        SelectWork(_SelectedWork);
         ApplyLibraryFilters(selectFirstIfNeeded: false);
     }
 
@@ -1828,7 +1806,7 @@ public sealed partial class MainPage : Page
 
         track.IsFavorite = !track.IsFavorite;
         await SaveLibraryStateAsync();
-        SelectRelease(FindReleaseForTrack(track) ?? _selectedRelease);
+        SelectWork(FindWorkForTrack(track) ?? _SelectedWork);
         ApplyLibraryFilters(selectFirstIfNeeded: false);
     }
 
@@ -1839,7 +1817,7 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        var release = FindReleaseForTrack(track);
+        var work = FindWorkForTrack(track);
         track.SkipCount++;
         track.LastSkippedAt = DateTimeOffset.Now;
         track.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
@@ -1849,11 +1827,11 @@ public sealed partial class MainPage : Page
             Kind = "skip"
         });
 
-        if (release is not null)
+        if (work is not null)
         {
-            release.SkipCount++;
-            release.LastSkippedAt = DateTimeOffset.Now;
-            release.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
+            work.SkipCount++;
+            work.LastSkippedAt = DateTimeOffset.Now;
+            work.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
             {
                 TrackId = track.Id,
                 PositionSeconds = track.PlaybackPositionSeconds,
@@ -1863,7 +1841,7 @@ public sealed partial class MainPage : Page
 
         await SaveLibraryStateAsync();
         SetStatus("スキップ履歴を記録しました");
-        SelectRelease(release ?? _selectedRelease);
+        SelectWork(work ?? _SelectedWork);
     }
 
     private async void AddBookmarkMenuItem_Click(object sender, RoutedEventArgs e)
@@ -1882,11 +1860,11 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private async void AddReleaseBookmarkButton_Click(object sender, RoutedEventArgs e)
+    private async void AddWorkBookmarkButton_Click(object sender, RoutedEventArgs e)
     {
-        var track = _nowPlayingTrack is not null && ReferenceEquals(_nowPlayingRelease, _selectedRelease)
+        var track = _nowPlayingTrack is not null && ReferenceEquals(_NowPlayingWork, _SelectedWork)
             ? _nowPlayingTrack
-            : _selectedRelease?.Tracks.FirstOrDefault();
+            : _SelectedWork?.Tracks.FirstOrDefault();
         if (track is not null)
         {
             await AddBookmarkOrMemoAsync(track, isMemo: false);
@@ -1897,18 +1875,18 @@ public sealed partial class MainPage : Page
     {
         if (sender is MenuFlyoutItem { Tag: LibraryTrack track })
         {
-            await ShowNotesAsync(FindReleaseForTrack(track), track);
+            await ShowNotesAsync(FindWorkForTrack(track), track);
         }
     }
 
-    private async void ShowReleaseNotesButton_Click(object sender, RoutedEventArgs e)
+    private async void ShowWorkNotesButton_Click(object sender, RoutedEventArgs e)
     {
-        await ShowNotesAsync(_selectedRelease, null);
+        await ShowNotesAsync(_SelectedWork, null);
     }
 
     private async Task AddBookmarkOrMemoAsync(LibraryTrack track, bool isMemo)
     {
-        var release = FindReleaseForTrack(track);
+        var work = FindWorkForTrack(track);
         var position = ReferenceEquals(track, _nowPlayingTrack)
             ? CurrentPlaybackPositionSeconds()
             : Math.Max(0, track.PlaybackPositionSeconds);
@@ -1945,7 +1923,7 @@ public sealed partial class MainPage : Page
                 Text = string.IsNullOrWhiteSpace(input.Text) ? $"{track.Title} {FormatDurationText(position)}" : input.Text.Trim()
             };
             track.Memos.Add(memo);
-            release?.Memos.Add(memo);
+            work?.Memos.Add(memo);
         }
         else
         {
@@ -1957,23 +1935,23 @@ public sealed partial class MainPage : Page
                 Note = input.Text.Trim()
             };
             track.Bookmarks.Add(bookmark);
-            release?.Bookmarks.Add(bookmark);
+            work?.Bookmarks.Add(bookmark);
         }
 
         await SaveLibraryStateAsync();
         SetStatus(isMemo ? "メモを保存しました" : "ブックマークを保存しました");
     }
 
-    private async Task ShowNotesAsync(LibraryRelease? release, LibraryTrack? track)
+    private async Task ShowNotesAsync(LibraryWork? work, LibraryTrack? track)
     {
-        if (release is null)
+        if (work is null)
         {
             return;
         }
 
         var notes = new StackPanel { Spacing = 10 };
-        IEnumerable<LibraryBookmark> bookmarks = track is null ? release.Bookmarks : track.Bookmarks;
-        IEnumerable<LibraryMemo> memos = track is null ? release.Memos : track.Memos;
+        IEnumerable<LibraryBookmark> bookmarks = track is null ? work.Bookmarks : track.Bookmarks;
+        IEnumerable<LibraryMemo> memos = track is null ? work.Memos : track.Memos;
 
         foreach (var bookmark in bookmarks.OrderBy(item => item.PositionSeconds))
         {
@@ -2012,36 +1990,36 @@ public sealed partial class MainPage : Page
         await dialog.ShowAsync();
     }
 
-    private async Task ShowReleaseMetadataEditorAsync(LibraryRelease release)
+    private async Task ShowWorkMetadataEditorAsync(LibraryWork work)
     {
-        if (!_releases.Contains(release))
+        if (!_works.Contains(work))
         {
             return;
         }
 
-        var originalWorkKind = release.WorkKind;
-        var originalCreatorName = release.CreatorName;
-        var originalCreators = CloneCreators(release.Creators);
-        var originalTags = release.Tags.ToList();
-        var originalAliases = release.SearchAliases.ToList();
+        var originalWorkKind = work.WorkKind;
+        var originalCreatorName = work.CreatorName;
+        var originalCreators = CloneCreators(work.Creators);
+        var originalTags = work.Tags.ToList();
+        var originalAliases = work.SearchAliases.ToList();
 
         var kindBox = new ComboBox
         {
             Header = "Work kind",
             ItemsSource = WorkKindOptions,
-            SelectedItem = FindWorkKindOption(release.WorkKind),
+            SelectedItem = FindWorkKindOption(work.WorkKind),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
         var tagsBox = new TextBox
         {
             Header = "Tags",
-            Text = string.Join(", ", release.Tags),
+            Text = string.Join(", ", work.Tags),
             PlaceholderText = "comma / newline separated"
         };
         var aliasesBox = new TextBox
         {
             Header = "Search aliases",
-            Text = string.Join(", ", release.SearchAliases),
+            Text = string.Join(", ", work.SearchAliases),
             PlaceholderText = "読み、ローマ字、別名を comma / newline separated"
         };
         var creatorRowsPanel = new StackPanel { Spacing = 12 };
@@ -2106,9 +2084,9 @@ public sealed partial class MainPage : Page
             };
         }
 
-        var sourceCreators = release.Creators.Count == 0
-            ? new List<LibraryCreator> { new() { Name = release.CreatorName } }
-            : release.Creators.ToList();
+        var sourceCreators = work.Creators.Count == 0
+            ? new List<LibraryCreator> { new() { Name = work.CreatorName } }
+            : work.Creators.ToList();
         foreach (var creator in sourceCreators)
         {
             AddCreatorRow(creator.Name);
@@ -2179,42 +2157,42 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        release.WorkKind = (kindBox.SelectedItem as WorkKindOption)?.Value ?? "other";
-        release.Creators = new ObservableCollection<LibraryCreator>(ReadCreatorRows(creatorRows));
-        release.CreatorName = string.Join(" / ", release.Creators.Select(creator => creator.Name));
-        release.Tags = new ObservableCollection<string>(ParseTags(tagsBox.Text));
-        release.SearchAliases = new ObservableCollection<string>(ParseTags(aliasesBox.Text));
+        work.WorkKind = (kindBox.SelectedItem as WorkKindOption)?.Value ?? "other";
+        work.Creators = new ObservableCollection<LibraryCreator>(ReadCreatorRows(creatorRows));
+        work.CreatorName = string.Join(" / ", work.Creators.Select(creator => creator.Name));
+        work.Tags = new ObservableCollection<string>(ParseTags(tagsBox.Text));
+        work.SearchAliases = new ObservableCollection<string>(ParseTags(aliasesBox.Text));
 
         try
         {
-            await _libraryStore.SaveAsync(_releases);
+            await _libraryStore.SaveAsync(_works);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
-            RefreshRecentReleaseBindings();
-            SelectRelease(release);
+            RefreshRecentWorkBindings();
+            SelectWork(work);
             SetStatus("メタデータを保存しました");
         }
         catch (Exception ex)
         {
-            release.WorkKind = originalWorkKind;
-            release.CreatorName = originalCreatorName;
-            release.Creators = new ObservableCollection<LibraryCreator>(originalCreators);
-            release.Tags = new ObservableCollection<string>(originalTags);
-            release.SearchAliases = new ObservableCollection<string>(originalAliases);
+            work.WorkKind = originalWorkKind;
+            work.CreatorName = originalCreatorName;
+            work.Creators = new ObservableCollection<LibraryCreator>(originalCreators);
+            work.Tags = new ObservableCollection<string>(originalTags);
+            work.SearchAliases = new ObservableCollection<string>(originalAliases);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
-            RefreshRecentReleaseBindings();
-            SelectRelease(release);
+            RefreshRecentWorkBindings();
+            SelectWork(work);
             await ShowErrorAsync("メタデータを保存できませんでした", ex.Message);
         }
     }
 
-    private async Task ConfirmDeleteReleaseAsync(LibraryRelease release)
+    private async Task ConfirmDeleteWorkAsync(LibraryWork work)
     {
-        if (!_releases.Contains(release))
+        if (!_works.Contains(work))
         {
             return;
         }
 
-        var stats = GetReleaseDeleteStats(release);
+        var stats = GetWorkDeleteStats(work);
         var deleteLocalAssetsCheckBox = new CheckBox
         {
             Content = "ローカル音声ファイルとカバー画像も削除する",
@@ -2222,7 +2200,7 @@ public sealed partial class MainPage : Page
         };
         var irreversibleText = new TextBlock
         {
-            Text = "ファイルも削除すると元に戻せません。Audixa のリリース保存フォルダ内のAssetだけを削除します。",
+            Text = "ファイルも削除すると元に戻せません。Audixa のワーク保存フォルダ内のAssetだけを削除します。",
             FontSize = 12,
             Opacity = 0.78,
             TextWrapping = TextWrapping.Wrap,
@@ -2231,20 +2209,20 @@ public sealed partial class MainPage : Page
         var content = new StackPanel { Spacing = 8 };
         content.Children.Add(new TextBlock
         {
-            Text = release.ReleaseTitle,
+            Text = work.WorkTitle,
             FontSize = 16,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap
         });
         content.Children.Add(new TextBlock
         {
-            Text = release.CreatorName,
+            Text = work.CreatorName,
             Opacity = 0.78,
             TextWrapping = TextWrapping.Wrap
         });
         content.Children.Add(new TextBlock
         {
-            Text = $"{release.TrackCount} トラック / {stats.AssetCount} Asset / {stats.LocalFileSizeText}",
+            Text = $"{work.TrackCount} トラック / {stats.AssetCount} Asset / {stats.LocalFileSizeText}",
             FontSize = 12,
             Opacity = 0.78
         });
@@ -2260,7 +2238,7 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "このリリースを削除しますか？",
+            Title = "このワークを削除しますか？",
             Content = content,
             PrimaryButtonText = "削除",
             CloseButtonText = "キャンセル",
@@ -2284,58 +2262,58 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        await DeleteReleaseAsync(release, deleteLocalAssetsCheckBox.IsChecked == true);
+        await DeleteWorkAsync(work, deleteLocalAssetsCheckBox.IsChecked == true);
     }
 
-    private async Task DeleteReleaseAsync(LibraryRelease release, bool deleteLocalAssets)
+    private async Task DeleteWorkAsync(LibraryWork work, bool deleteLocalAssets)
     {
-        var index = _releases.IndexOf(release);
+        var index = _works.IndexOf(work);
         if (index < 0)
         {
             return;
         }
 
-        var nextSelection = _releases.ElementAtOrDefault(index + 1) ??
-            _releases.ElementAtOrDefault(index - 1);
-        var wasSelected = ReferenceEquals(_selectedRelease, release);
+        var nextSelection = _works.ElementAtOrDefault(index + 1) ??
+            _works.ElementAtOrDefault(index - 1);
+        var wasSelected = ReferenceEquals(_SelectedWork, work);
 
-        if (ReleaseIntersectsPlayQueue(release))
+        if (WorkIntersectsPlayQueue(work))
         {
             StopPlayback();
         }
 
-        _releases.RemoveAt(index);
+        _works.RemoveAt(index);
         if (wasSelected)
         {
-            SelectRelease(nextSelection);
+            SelectWork(nextSelection);
         }
 
         UpdateLibrarySummary();
 
         try
         {
-            await _libraryStore.SaveAsync(_releases);
+            await _libraryStore.SaveAsync(_works);
         }
         catch (Exception ex)
         {
-            _releases.Insert(Math.Min(index, _releases.Count), release);
+            _works.Insert(Math.Min(index, _works.Count), work);
             if (wasSelected)
             {
-                SelectRelease(release);
+                SelectWork(work);
             }
 
             UpdateLibrarySummary();
-            await ShowErrorAsync("リリースを削除できませんでした", ex.Message);
+            await ShowErrorAsync("ワークを削除できませんでした", ex.Message);
             return;
         }
 
         if (deleteLocalAssets)
         {
-            ClearPendingDeletedRelease();
+            ClearPendingDeletedWork();
             try
             {
-                DeleteLocalReleaseAssets(release);
-                SetStatus("リリースとローカルAssetを削除しました");
+                DeleteLocalWorkAssets(work);
+                SetStatus("ワークとローカルAssetを削除しました");
             }
             catch (Exception ex)
             {
@@ -2347,97 +2325,97 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        ShowDeleteUndo(release, index);
-        SetStatus("リリースをライブラリから削除しました");
+        ShowWorkDeleteUndo(work, index);
+        SetStatus("ワークをライブラリから削除しました");
     }
 
-    private void ShowDeleteUndo(LibraryRelease release, int index)
+    private void ShowWorkDeleteUndo(LibraryWork work, int index)
     {
-        ClearPendingDeletedRelease();
+        ClearPendingDeletedWork();
 
-        _pendingDeletedRelease = new PendingDeletedRelease(release, index);
-        DeleteUndoInfoBar.Title = "リリースを削除しました";
-        DeleteUndoInfoBar.Message = $"「{release.ReleaseTitle}」をライブラリから削除しました。";
+        _PendingDeletedWork = new PendingDeletedWork(work, index);
+        DeleteUndoInfoBar.Title = "ワークを削除しました";
+        DeleteUndoInfoBar.Message = $"「{work.WorkTitle}」をライブラリから削除しました。";
         DeleteUndoInfoBar.IsOpen = true;
 
         _deleteUndoTimer = DispatcherQueue.CreateTimer();
         _deleteUndoTimer.Interval = TimeSpan.FromSeconds(30);
         _deleteUndoTimer.Tick += (_, _) =>
         {
-            ClearPendingDeletedRelease();
+            ClearPendingDeletedWork();
         };
         _deleteUndoTimer.Start();
     }
 
     private async void UndoDeleteButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_pendingDeletedRelease is not { } pending ||
-            _releases.Any(release => release.Id == pending.Release.Id))
+        if (_PendingDeletedWork is not { } pending ||
+            _works.Any(work => work.Id == pending.Work.Id))
         {
-            ClearPendingDeletedRelease();
+            ClearPendingDeletedWork();
             return;
         }
 
-        var insertIndex = Math.Min(pending.Index, _releases.Count);
-        _releases.Insert(insertIndex, pending.Release);
+        var insertIndex = Math.Min(pending.Index, _works.Count);
+        _works.Insert(insertIndex, pending.Work);
         UpdateLibrarySummary();
-        SelectRelease(pending.Release);
+        SelectWork(pending.Work);
 
         try
         {
-            await _libraryStore.SaveAsync(_releases);
-            ClearPendingDeletedRelease();
-            SetStatus("リリースを復元しました");
+            await _libraryStore.SaveAsync(_works);
+            ClearPendingDeletedWork();
+            SetStatus("ワークを復元しました");
         }
         catch (Exception ex)
         {
-            _releases.Remove(pending.Release);
+            _works.Remove(pending.Work);
             UpdateLibrarySummary();
-            SelectRelease(_releases.FirstOrDefault());
-            await ShowErrorAsync("リリースを復元できませんでした", ex.Message);
+            SelectWork(_works.FirstOrDefault());
+            await ShowErrorAsync("ワークを復元できませんでした", ex.Message);
         }
     }
 
-    private void ClearPendingDeletedRelease()
+    private void ClearPendingDeletedWork()
     {
         _deleteUndoTimer?.Stop();
         _deleteUndoTimer = null;
-        _pendingDeletedRelease = null;
+        _PendingDeletedWork = null;
         DeleteUndoInfoBar.IsOpen = false;
     }
 
-    private void DeleteLocalReleaseAssets(LibraryRelease release)
+    private void DeleteLocalWorkAssets(LibraryWork work)
     {
-        if (string.IsNullOrWhiteSpace(release.Id))
+        if (string.IsNullOrWhiteSpace(work.Id))
         {
             return;
         }
 
-        var releasesPath = Path.GetFullPath(_libraryStore.ReleasesPath);
-        var releaseDirectory = Path.GetFullPath(_libraryStore.GetReleaseDirectory(release.Id));
-        if (!IsPathInsideDirectory(releaseDirectory, releasesPath) || !Directory.Exists(releaseDirectory))
+        var WorksPath = Path.GetFullPath(_libraryStore.WorksPath);
+        var workDirectory = Path.GetFullPath(_libraryStore.GetWorkDirectory(work.Id));
+        if (!IsPathInsideDirectory(workDirectory, WorksPath) || !Directory.Exists(workDirectory))
         {
             return;
         }
 
-        Directory.Delete(releaseDirectory, recursive: true);
+        Directory.Delete(workDirectory, recursive: true);
     }
 
-    private ReleaseDeleteStats GetReleaseDeleteStats(LibraryRelease release)
+    private WorkDeleteStats GetWorkDeleteStats(LibraryWork work)
     {
-        var assetPaths = EnumerateReleaseAssetPaths(release).ToList();
+        var assetPaths = EnumerateWorkAssetPaths(work).ToList();
         var localFileSize = assetPaths
             .Where(File.Exists)
             .Select(path => new FileInfo(path).Length)
             .Sum();
-        return new ReleaseDeleteStats(assetPaths.Count, FormatByteSize(localFileSize));
+        return new WorkDeleteStats(assetPaths.Count, FormatByteSize(localFileSize));
     }
 
-    private static IEnumerable<string> EnumerateReleaseAssetPaths(LibraryRelease release)
+    private static IEnumerable<string> EnumerateWorkAssetPaths(LibraryWork work)
     {
-        var paths = release.Tracks
+        var paths = work.Tracks
             .Select(track => track.AssetPath)
-            .Append(release.CoverAssetPath)
+            .Append(work.CoverAssetPath)
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Select(path => path!)
             .Distinct(StringComparer.OrdinalIgnoreCase);
@@ -2474,14 +2452,14 @@ public sealed partial class MainPage : Page
             : $"{value:0.0} {units[unitIndex]}";
     }
 
-    private bool ReleaseIntersectsPlayQueue(LibraryRelease release)
+    private bool WorkIntersectsPlayQueue(LibraryWork work)
     {
         if (_playQueue.Count == 0)
         {
             return false;
         }
 
-        var trackIds = release.Tracks.Select(track => track.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var trackIds = work.Tracks.Select(track => track.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return _playQueue.Any(track => trackIds.Contains(track.Id));
     }
 
@@ -2490,33 +2468,33 @@ public sealed partial class MainPage : Page
         SaveCurrentPlaybackPosition();
         PlayerElement.MediaPlayer.Pause();
         PlayerElement.MediaPlayer.Source = null;
-        _nowPlayingRelease = null;
+        _NowPlayingWork = null;
         _nowPlayingTrack = null;
         _playQueue = [];
         _playQueueIndex = -1;
         _playbackPersistenceTicks = 0;
         NowPlayingTitleText.Text = "停止中";
-        NowPlayingReleaseText.Text = "リリースまたはトラックを選択";
+        NowPlayingWorkText.Text = "ワークまたはトラックを選択";
         NowPlayingCoverImage.Source = null;
         UpdatePlaybackUi();
     }
 
-    private void PlayReleaseButton_Click(object sender, RoutedEventArgs e)
+    private void PlayWorkButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedRelease is { Tracks.Count: > 0 } release)
+        if (_SelectedWork is { Tracks.Count: > 0 } work)
         {
-            PlayQueue(release.Tracks.ToList(), 0);
+            PlayQueue(work.Tracks.ToList(), 0);
         }
     }
 
     private void ShuffleButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedRelease is null || _selectedRelease.Tracks.Count == 0)
+        if (_SelectedWork is null || _SelectedWork.Tracks.Count == 0)
         {
             return;
         }
 
-        var shuffled = _selectedRelease.Tracks.OrderBy(_ => Random.Shared.Next()).ToList();
+        var shuffled = _SelectedWork.Tracks.OrderBy(_ => Random.Shared.Next()).ToList();
         PlayQueue(shuffled, 0);
     }
 
@@ -2581,7 +2559,7 @@ public sealed partial class MainPage : Page
         }
 
         var track = _playQueue[_playQueueIndex];
-        var release = FindReleaseForTrack(track);
+        var work = FindWorkForTrack(track);
         if (!File.Exists(track.AssetPath))
         {
             _ = ShowErrorAsync("トラックファイルが見つかりません", track.AssetPath);
@@ -2589,8 +2567,8 @@ public sealed partial class MainPage : Page
         }
 
         _nowPlayingTrack = track;
-        _nowPlayingRelease = release;
-        RecordPlaybackStart(release, track);
+        _NowPlayingWork = work;
+        RecordPlaybackStart(work, track);
         PlayerElement.MediaPlayer.Source = MediaSource.CreateFromUri(new Uri(track.AssetPath));
         if (track.PlaybackPositionSeconds > 0 && (track.DurationSeconds == 0 || track.PlaybackPositionSeconds < track.DurationSeconds - 5))
         {
@@ -2600,10 +2578,10 @@ public sealed partial class MainPage : Page
         PlayerElement.MediaPlayer.Play();
 
         NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
-        NowPlayingReleaseText.Text = release is null
+        NowPlayingWorkText.Text = work is null
             ? "ローカルライブラリ"
-            : $"{release.ReleaseTitle} · {release.CreatorName}";
-        NowPlayingCoverImage.Source = CreateBitmapImage(release?.CoverAssetPath);
+            : $"{work.WorkTitle} · {work.CreatorName}";
+        NowPlayingCoverImage.Source = CreateBitmapImage(work?.CoverAssetPath);
         UpdatePlaybackUi();
         SetStatus("再生中");
         _ = SaveLibraryStateAsync();
@@ -2614,9 +2592,9 @@ public sealed partial class MainPage : Page
         var player = PlayerElement.MediaPlayer;
         if (player.Source is null)
         {
-            if (_selectedRelease is { Tracks.Count: > 0 } release)
+            if (_SelectedWork is { Tracks.Count: > 0 } work)
             {
-                PlayQueue(release.Tracks.ToList(), 0);
+                PlayQueue(work.Tracks.ToList(), 0);
             }
 
             return;
@@ -2684,15 +2662,15 @@ public sealed partial class MainPage : Page
         UpdatePlaybackUi();
     }
 
-    private void OpenNowPlayingReleaseButton_Click(object sender, RoutedEventArgs e)
+    private void OpenNowPlayingWorkButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_nowPlayingRelease is null)
+        if (_NowPlayingWork is null)
         {
             return;
         }
 
-        SelectRelease(_nowPlayingRelease);
-        SetReleasePaneOpen(isOpen: true);
+        SelectWork(_NowPlayingWork);
+        SetWorkPaneOpen(isOpen: true);
     }
 
     private void PlaybackPositionSlider_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -2763,11 +2741,11 @@ public sealed partial class MainPage : Page
         var isPlaying = player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
         PlayPauseGlyph.Glyph = isPlaying ? "\uE769" : "\uE768";
         PlayPauseGlyph.Margin = isPlaying ? new Thickness(0) : new Thickness(3, 0, 0, 0);
-        PlayPauseButton.IsEnabled = hasSource || _selectedRelease is { Tracks.Count: > 0 };
+        PlayPauseButton.IsEnabled = hasSource || _SelectedWork is { Tracks.Count: > 0 };
         StopPlaybackButton.IsEnabled = hasSource || _playQueue.Count > 0;
         PreviousTrackButton.IsEnabled = _playQueueIndex > 0 || (_playQueueIndex == 0 && positionSeconds > 0);
         NextTrackButton.IsEnabled = _playQueueIndex >= 0 && _playQueueIndex + 1 < _playQueue.Count;
-        OpenNowPlayingReleaseButton.IsEnabled = _nowPlayingRelease is not null;
+        OpenNowPlayingWorkButton.IsEnabled = _NowPlayingWork is not null;
         MuteGlyph.Glyph = player.IsMuted ? "\uE74F" : "\uE767";
     }
 
@@ -2813,10 +2791,10 @@ public sealed partial class MainPage : Page
 
         var position = CurrentPlaybackPositionSeconds();
         _nowPlayingTrack.PlaybackPositionSeconds = position;
-        if (_nowPlayingRelease is not null)
+        if (_NowPlayingWork is not null)
         {
-            _nowPlayingRelease.LastPlayedTrackId = _nowPlayingTrack.Id;
-            _nowPlayingRelease.PlaybackPositionSeconds = position;
+            _NowPlayingWork.LastPlayedTrackId = _nowPlayingTrack.Id;
+            _NowPlayingWork.PlaybackPositionSeconds = position;
         }
     }
 
@@ -2825,7 +2803,7 @@ public sealed partial class MainPage : Page
         return Math.Max(0, (int)Math.Round(PlayerElement.MediaPlayer.PlaybackSession.Position.TotalSeconds));
     }
 
-    private void RecordPlaybackStart(LibraryRelease? release, LibraryTrack track)
+    private void RecordPlaybackStart(LibraryWork? work, LibraryTrack track)
     {
         var now = DateTimeOffset.Now;
         track.PlayCount++;
@@ -2838,15 +2816,15 @@ public sealed partial class MainPage : Page
             Kind = "play"
         });
 
-        if (release is null)
+        if (work is null)
         {
             return;
         }
 
-        release.PlayCount++;
-        release.LastPlayedAt = now;
-        release.LastPlayedTrackId = track.Id;
-        release.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
+        work.PlayCount++;
+        work.LastPlayedAt = now;
+        work.LastPlayedTrackId = track.Id;
+        work.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
         {
             TrackId = track.Id,
             PositionSeconds = Math.Max(0, track.PlaybackPositionSeconds),
@@ -2863,22 +2841,22 @@ public sealed partial class MainPage : Page
         }
 
         _nowPlayingTrack.PlaybackPositionSeconds = 0;
-        if (_nowPlayingRelease is not null)
+        if (_NowPlayingWork is not null)
         {
-            _nowPlayingRelease.PlaybackPositionSeconds = 0;
+            _NowPlayingWork.PlaybackPositionSeconds = 0;
         }
     }
 
-    private LibraryRelease? FindReleaseForTrack(LibraryTrack track)
+    private LibraryWork? FindWorkForTrack(LibraryTrack track)
     {
-        return _releases.FirstOrDefault(release => release.Tracks.Any(candidate => candidate.Id == track.Id));
+        return _works.FirstOrDefault(work => work.Tracks.Any(candidate => candidate.Id == track.Id));
     }
 
     private async Task SaveLibraryStateAsync()
     {
         try
         {
-            await _libraryStore.SaveAsync(_releases);
+            await _libraryStore.SaveAsync(_works);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
         }
         catch
@@ -2964,8 +2942,8 @@ public sealed partial class MainPage : Page
 
     private void UpdateLibrarySummary()
     {
-        var trackCount = _releases.Sum(release => release.Tracks.Count);
-        LibrarySummaryText.Text = $"{_releases.Count} リリース · {trackCount} トラック";
+        var trackCount = _works.Sum(work => work.Tracks.Count);
+        LibrarySummaryText.Text = $"{_works.Count} ワーク · {trackCount} トラック";
     }
 
     private void SetStatus(string text)
@@ -3001,12 +2979,12 @@ public sealed partial class MainPage : Page
         await ShowMessageAsync(title, message);
     }
 
-    private void RefreshRecentReleaseBindings()
+    private void RefreshRecentWorkBindings()
     {
-        var selected = RecentReleasesView.SelectedItem;
-        RecentReleasesView.ItemsSource = null;
-        RecentReleasesView.ItemsSource = _visibleReleases;
-        RecentReleasesView.SelectedItem = selected;
+        var selected = RecentWorksView.SelectedItem;
+        RecentWorksView.ItemsSource = null;
+        RecentWorksView.ItemsSource = _visibleWorks;
+        RecentWorksView.SelectedItem = selected;
     }
 
     private static IEnumerable<LibraryCreator> ReadCreatorRows(IEnumerable<CreatorEditorRow> rows)
@@ -3057,7 +3035,7 @@ public sealed partial class MainPage : Page
 
     private static string InferWorkKind(DiscMetadata? metadata)
     {
-        var haystack = $"{metadata?.ReleaseTitle} {metadata?.WorkTitle} {metadata?.Genre}".ToLowerInvariant();
+        var haystack = $"{metadata?.WorkTitle} {metadata?.WorkTitle} {metadata?.Genre}".ToLowerInvariant();
         if (haystack.Contains("asmr", StringComparison.Ordinal))
         {
             return "asmr";
@@ -3119,7 +3097,7 @@ public sealed partial class MainPage : Page
         var orderedCandidates = candidates
             .OrderByDescending(candidate => candidate.IsDefault)
             .ThenByDescending(candidate => candidate.Score)
-            .ThenBy(candidate => candidate.Metadata.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(candidate => candidate.Metadata.WorkTitle, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
 
         var options = orderedCandidates
@@ -3328,7 +3306,7 @@ public sealed partial class MainPage : Page
             "候補がない場合や補正したい場合に使います。",
             false);
 
-        public string Title => Metadata?.ReleaseTitle ?? "手入力";
+        public string Title => Metadata?.WorkTitle ?? "手入力";
         public string Creator => Metadata?.CreatorName ?? "候補を使わず、右側の入力内容で取り込みます";
         public string SourceText => Metadata?.Source ?? "Manual";
         public string ScoreText
@@ -3357,7 +3335,7 @@ public sealed partial class MainPage : Page
             {
                 if (Metadata is null)
                 {
-                    return "ワーク、リリース、クリエイターを手入力します。";
+                    return "ワーク、クリエイターを手入力します。";
                 }
 
                 var parts = new List<string>();
@@ -3412,9 +3390,9 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private sealed record PendingDeletedRelease(LibraryRelease Release, int Index);
+    private sealed record PendingDeletedWork(LibraryWork Work, int Index);
 
-    private sealed record ReleaseDeleteStats(int AssetCount, string LocalFileSizeText);
+    private sealed record WorkDeleteStats(int AssetCount, string LocalFileSizeText);
 
     private sealed record WorkKindOption(string Value, string Label)
     {

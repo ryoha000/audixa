@@ -15,7 +15,7 @@ public sealed class ContractCatalogExporter
 
     public async Task ExportAsync(
         string rootPath,
-        IEnumerable<LibraryRelease> releases,
+        IEnumerable<LibraryWork> works,
         CancellationToken cancellationToken = default)
     {
         var catalogPath = Path.Combine(rootPath, "catalog");
@@ -23,20 +23,20 @@ public sealed class ContractCatalogExporter
         Directory.CreateDirectory(worksPath);
 
         var manifestWorks = new List<object>();
-        foreach (var release in releases)
+        foreach (var libraryWork in works)
         {
-            var work = await CreateWorkContractAsync(release, cancellationToken);
-            var workId = GetWorkId(release);
+            var workContract = await CreateWorkContractAsync(libraryWork, cancellationToken);
+            var workId = GetWorkId(libraryWork);
             var relativePath = $"catalog/works/{workId}.json";
             var workPath = Path.Combine(rootPath, relativePath.Replace('/', Path.DirectorySeparatorChar));
 
-            await WriteJsonAsync(workPath, work, cancellationToken);
+            await WriteJsonAsync(workPath, workContract, cancellationToken);
             manifestWorks.Add(new
             {
                 id = workId,
                 path = relativePath,
                 sha256 = await ComputeSha256Async(workPath, cancellationToken),
-                updatedAt = ToContractDateTime(release.ImportedAt)
+                updatedAt = ToContractDateTime(libraryWork.ImportedAt)
             });
         }
 
@@ -51,30 +51,25 @@ public sealed class ContractCatalogExporter
         await WriteJsonAsync(Path.Combine(catalogPath, "sync-manifest.json"), manifest, cancellationToken);
     }
 
-    public static string GetWorkId(LibraryRelease release)
+    public static string GetWorkId(LibraryWork work)
     {
-        return "work_" + NormalizeId(string.IsNullOrWhiteSpace(release.Id) ? release.WorkTitle : release.Id);
+        return "work_" + NormalizeId(string.IsNullOrWhiteSpace(work.Id) ? work.WorkTitle : work.Id);
     }
 
-    public static string GetReleaseId(LibraryRelease release)
+    public static string GetTrackId(LibraryWork work, LibraryTrack track)
     {
-        return "release_" + NormalizeId(release.Id);
+        return "track_" + NormalizeId($"{work.Id}_{track.DiscNumber}_{track.TrackNumber}_{track.Id}");
     }
 
-    public static string GetTrackId(LibraryRelease release, LibraryTrack track)
+    public static string GetAudioAssetId(LibraryWork work, LibraryTrack track)
     {
-        return "track_" + NormalizeId($"{release.Id}_{track.DiscNumber}_{track.TrackNumber}_{track.Id}");
+        return "asset_" + NormalizeId($"{work.Id}_{track.DiscNumber}_{track.TrackNumber}_audio");
     }
 
-    public static string GetAudioAssetId(LibraryRelease release, LibraryTrack track)
-    {
-        return "asset_" + NormalizeId($"{release.Id}_{track.DiscNumber}_{track.TrackNumber}_audio");
-    }
-
-    public static string CreateStorageKey(LibraryRelease release, string assetKind, string sourcePath, int index)
+    public static string CreateStorageKey(LibraryWork work, string assetKind, string sourcePath, int index)
     {
         var extension = Path.GetExtension(sourcePath).ToLowerInvariant();
-        var workId = GetWorkId(release);
+        var workId = GetWorkId(work);
         return assetKind switch
         {
             "audio" => $"audio/{workId}/{index:000}{extension}",
@@ -86,7 +81,7 @@ public sealed class ContractCatalogExporter
     }
 
     public static async Task<LibraryAsset> CreateAssetAsync(
-        LibraryRelease release,
+        LibraryWork work,
         string path,
         string kind,
         int index,
@@ -95,10 +90,10 @@ public sealed class ContractCatalogExporter
         var fileInfo = new FileInfo(path);
         return new LibraryAsset
         {
-            Id = "asset_" + NormalizeId($"{release.Id}_{kind}_{index}_{Path.GetFileNameWithoutExtension(path)}"),
+            Id = "asset_" + NormalizeId($"{work.Id}_{kind}_{index}_{Path.GetFileNameWithoutExtension(path)}"),
             Kind = kind,
             Path = path,
-            StorageKey = CreateStorageKey(release, kind, path, index),
+            StorageKey = CreateStorageKey(work, kind, path, index),
             Sha256 = await ComputeSha256Async(path, cancellationToken),
             MimeType = GetMimeType(path),
             ByteLength = fileInfo.Exists ? fileInfo.Length : 0
@@ -106,21 +101,20 @@ public sealed class ContractCatalogExporter
     }
 
     private static async Task<object> CreateWorkContractAsync(
-        LibraryRelease release,
+        LibraryWork work,
         CancellationToken cancellationToken)
     {
-        NormalizeReleaseForContract(release);
+        NormalizeWorkForContract(work);
 
-        var workId = GetWorkId(release);
-        var releaseId = GetReleaseId(release);
+        var workId = GetWorkId(work);
         var assets = new List<object>();
         var tracks = new List<object>();
 
         var trackIndex = 1;
-        foreach (var track in release.Tracks.OrderBy(track => track.DiscNumber).ThenBy(track => track.TrackNumber))
+        foreach (var track in work.Tracks.OrderBy(track => track.DiscNumber).ThenBy(track => track.TrackNumber))
         {
-            var assetId = GetAudioAssetId(release, track);
-            var storageKey = CreateStorageKey(release, "audio", track.AssetPath, trackIndex);
+            var assetId = GetAudioAssetId(work, track);
+            var storageKey = CreateStorageKey(work, "audio", track.AssetPath, trackIndex);
             var sha256 = File.Exists(track.AssetPath)
                 ? await ComputeSha256Async(track.AssetPath, cancellationToken)
                 : EmptySha256();
@@ -136,19 +130,19 @@ public sealed class ContractCatalogExporter
             });
             tracks.Add(new
             {
-                id = GetTrackId(release, track),
+                id = GetTrackId(work, track),
                 index = trackIndex,
                 title = string.IsNullOrWhiteSpace(track.Title) ? $"Track {trackIndex:00}" : track.Title,
                 durationMs = Math.Max(0, track.DurationSeconds) * 1000,
                 audioAssetId = assetId,
                 spokenLanguage = (string?)null,
-                contentTags = release.Tags.ToArray()
+                contentTags = work.Tags.ToArray()
             });
             trackIndex++;
         }
 
         var extraIndex = 1;
-        foreach (var asset in release.Assets)
+        foreach (var asset in work.Assets)
         {
             if (File.Exists(asset.Path))
             {
@@ -158,15 +152,15 @@ public sealed class ContractCatalogExporter
                 asset.ByteLength = asset.ByteLength <= 0 ? new FileInfo(asset.Path).Length : asset.ByteLength;
                 asset.MimeType = string.IsNullOrWhiteSpace(asset.MimeType) ? GetMimeType(asset.Path) : asset.MimeType;
                 asset.StorageKey = string.IsNullOrWhiteSpace(asset.StorageKey)
-                    ? CreateStorageKey(release, asset.Kind, asset.Path, extraIndex)
+                    ? CreateStorageKey(work, asset.Kind, asset.Path, extraIndex)
                     : asset.StorageKey;
             }
 
             assets.Add(new
             {
-                id = string.IsNullOrWhiteSpace(asset.Id) ? "asset_" + NormalizeId($"{release.Id}_{asset.Kind}_{extraIndex}") : EnsurePrefix(asset.Id, "asset_"),
+                id = string.IsNullOrWhiteSpace(asset.Id) ? "asset_" + NormalizeId($"{work.Id}_{asset.Kind}_{extraIndex}") : EnsurePrefix(asset.Id, "asset_"),
                 kind = NormalizeAssetKind(asset.Kind),
-                storageKey = string.IsNullOrWhiteSpace(asset.StorageKey) ? CreateStorageKey(release, asset.Kind, asset.Path, extraIndex) : asset.StorageKey,
+                storageKey = string.IsNullOrWhiteSpace(asset.StorageKey) ? CreateStorageKey(work, asset.Kind, asset.Path, extraIndex) : asset.StorageKey,
                 sha256 = string.IsNullOrWhiteSpace(asset.Sha256) ? EmptySha256() : asset.Sha256,
                 mimeType = string.IsNullOrWhiteSpace(asset.MimeType) ? GetMimeType(asset.Path) : asset.MimeType,
                 byteLength = Math.Max(0, asset.ByteLength)
@@ -174,10 +168,10 @@ public sealed class ContractCatalogExporter
             extraIndex++;
         }
 
-        if (!string.IsNullOrWhiteSpace(release.CoverAssetPath) && File.Exists(release.CoverAssetPath) &&
-            release.Assets.All(asset => !string.Equals(asset.Path, release.CoverAssetPath, StringComparison.OrdinalIgnoreCase)))
+        if (!string.IsNullOrWhiteSpace(work.CoverAssetPath) && File.Exists(work.CoverAssetPath) &&
+            work.Assets.All(asset => !string.Equals(asset.Path, work.CoverAssetPath, StringComparison.OrdinalIgnoreCase)))
         {
-            var cover = await CreateAssetAsync(release, release.CoverAssetPath, "cover_image", 1, cancellationToken);
+            var cover = await CreateAssetAsync(work, work.CoverAssetPath, "cover_image", 1, cancellationToken);
             assets.Add(new
             {
                 id = cover.Id,
@@ -192,47 +186,36 @@ public sealed class ContractCatalogExporter
         return new
         {
             id = workId,
-            title = release.WorkTitle,
+            title = work.WorkTitle,
             originalTitle = (string?)null,
-            kind = NormalizeWorkKind(release.WorkKind),
-            creators = release.Creators.Select(creator => new
+            kind = NormalizeWorkKind(work.WorkKind),
+            creators = work.Creators.Select(creator => new
             {
                 id = EnsurePrefix(creator.Id, "creator_"),
                 name = creator.Name
             }).ToArray(),
-            releases = new[]
-            {
-                new
-                {
-                    id = releaseId,
-                    source = NormalizeReleaseSource(release.ReleaseKind),
-                    mediaType = string.Equals(release.ReleaseKind, "CD", StringComparison.OrdinalIgnoreCase) ? "cd" : "local_files",
-                    catalogId = (string?)null,
-                    releasedAt = release.ReleaseYear is null ? null : $"{release.ReleaseYear.Value:0000}-01-01",
-                    tracks,
-                    assets
-                }
-            },
-            tags = release.Tags.Distinct(StringComparer.CurrentCultureIgnoreCase).ToArray(),
-            createdAt = ToContractDateTime(release.ImportedAt),
-            updatedAt = ToContractDateTime(release.ImportedAt)
+            tracks,
+            assets,
+            tags = work.Tags.Distinct(StringComparer.CurrentCultureIgnoreCase).ToArray(),
+            createdAt = ToContractDateTime(work.ImportedAt),
+            updatedAt = ToContractDateTime(work.ImportedAt)
         };
     }
 
-    private static void NormalizeReleaseForContract(LibraryRelease release)
+    private static void NormalizeWorkForContract(LibraryWork work)
     {
-        release.WorkKind = NormalizeWorkKind(release.WorkKind);
-        release.Tags = new([.. release.Tags.Select(tag => tag.Trim()).Where(tag => tag.Length > 0).Distinct(StringComparer.CurrentCultureIgnoreCase)]);
-        release.Creators ??= [];
-        if (release.Creators.Count == 0)
+        work.WorkKind = NormalizeWorkKind(work.WorkKind);
+        work.Tags = new([.. work.Tags.Select(tag => tag.Trim()).Where(tag => tag.Length > 0).Distinct(StringComparer.CurrentCultureIgnoreCase)]);
+        work.Creators ??= [];
+        if (work.Creators.Count == 0)
         {
-            release.Creators.Add(new LibraryCreator
+            work.Creators.Add(new LibraryCreator
             {
-                Name = string.IsNullOrWhiteSpace(release.CreatorName) ? "Unknown creator" : release.CreatorName.Trim()
+                Name = string.IsNullOrWhiteSpace(work.CreatorName) ? "Unknown creator" : work.CreatorName.Trim()
             });
         }
 
-        foreach (var creator in release.Creators)
+        foreach (var creator in work.Creators)
         {
             creator.Id = EnsurePrefix(creator.Id, "creator_");
             creator.Name = string.IsNullOrWhiteSpace(creator.Name) ? "Unknown creator" : creator.Name.Trim();
@@ -289,11 +272,6 @@ public sealed class ContractCatalogExporter
         return kind is "music" or "spoken_word" or "drama" or "asmr" or "audiobook" or "sound_effect" or "other"
             ? kind
             : "other";
-    }
-
-    private static string NormalizeReleaseSource(string releaseKind)
-    {
-        return string.Equals(releaseKind, "CD", StringComparison.OrdinalIgnoreCase) ? "cd" : "file_import";
     }
 
     private static string ToContractDateTime(DateTimeOffset value)
