@@ -21,6 +21,34 @@ data class WorkSearchRow(
     val inProgress: Boolean
 )
 
+data class TrackLibraryRow(
+    @Embedded val track: TrackEntity,
+    val workTitle: String,
+    val searchText: String?,
+    val createdAt: String,
+    val updatedAt: String,
+    val playCount: Long,
+    val lastPlayedAt: Long?,
+    val favorite: Boolean,
+    val inProgress: Boolean
+)
+
+data class CreatorLibraryRow(
+    val id: String,
+    val name: String,
+    val roles: String,
+    val coverWorkId: String?,
+    val searchText: String?,
+    val workCount: Int,
+    val trackCount: Int,
+    val createdAt: String,
+    val updatedAt: String,
+    val playCount: Long,
+    val lastPlayedAt: Long?,
+    val favorite: Boolean,
+    val inProgress: Boolean
+)
+
 data class BookmarkRow(
     @Embedded val bookmark: BookmarkEntity,
     val trackTitle: String,
@@ -61,6 +89,84 @@ interface CatalogDao {
         """
     )
     suspend fun getWorkSearchRows(): List<WorkSearchRow>
+
+    @Query(
+        """
+        SELECT
+            tracks.*,
+            works.title AS workTitle,
+            work_search_index.searchText AS searchText,
+            works.createdAt AS createdAt,
+            works.updatedAt AS updatedAt,
+            COALESCE(playback_states.playCount, 0) AS playCount,
+            playback_states.lastPlayedAt AS lastPlayedAt,
+            COALESCE(playback_states.favorite, 0) AS favorite,
+            COALESCE(
+                CASE
+                    WHEN playback_states.positionMs > 0
+                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
+                    THEN 1 ELSE 0
+                END,
+                0
+            ) AS inProgress
+        FROM tracks
+        INNER JOIN works ON works.id = tracks.workId
+        LEFT JOIN work_search_index ON work_search_index.workId = works.id
+        LEFT JOIN playback_states ON playback_states.trackId = tracks.id
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex
+        """
+    )
+    suspend fun getTrackLibraryRows(): List<TrackLibraryRow>
+
+    @Query(
+        """
+        SELECT
+            creators.id AS id,
+            creators.name AS name,
+            creators.roles AS roles,
+            MIN(works.id) AS coverWorkId,
+            creator_search.searchText AS searchText,
+            COUNT(DISTINCT works.id) AS workCount,
+            COALESCE(SUM(works.trackCount), 0) AS trackCount,
+            MIN(works.createdAt) AS createdAt,
+            MAX(works.updatedAt) AS updatedAt,
+            COALESCE(creator_playback.playCount, 0) AS playCount,
+            creator_playback.lastPlayedAt AS lastPlayedAt,
+            COALESCE(creator_playback.favorite, 0) AS favorite,
+            COALESCE(creator_playback.inProgress, 0) AS inProgress
+        FROM creators
+        INNER JOIN work_creators ON work_creators.creatorId = creators.id
+        INNER JOIN works ON works.id = work_creators.workId
+        LEFT JOIN (
+            SELECT
+                work_creators.creatorId AS creatorId,
+                GROUP_CONCAT(work_search_index.searchText, ' ') AS searchText
+            FROM work_creators
+            LEFT JOIN work_search_index ON work_search_index.workId = work_creators.workId
+            GROUP BY work_creators.creatorId
+        ) AS creator_search ON creator_search.creatorId = creators.id
+        LEFT JOIN (
+            SELECT
+                work_creators.creatorId AS creatorId,
+                COALESCE(SUM(playback_states.playCount), 0) AS playCount,
+                MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
+                COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
+                COALESCE(MAX(
+                    CASE
+                        WHEN playback_states.positionMs > 0
+                         AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
+                        THEN 1 ELSE 0
+                    END
+                ), 0) AS inProgress
+            FROM work_creators
+            LEFT JOIN playback_states ON playback_states.workId = work_creators.workId
+            GROUP BY work_creators.creatorId
+        ) AS creator_playback ON creator_playback.creatorId = creators.id
+        GROUP BY creators.id
+        ORDER BY creators.name COLLATE NOCASE
+        """
+    )
+    suspend fun getCreatorLibraryRows(): List<CreatorLibraryRow>
 
     @Query("SELECT * FROM tracks WHERE workId = :workId ORDER BY trackIndex")
     suspend fun getTracks(workId: String): List<TrackEntity>

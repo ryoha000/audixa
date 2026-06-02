@@ -62,6 +62,10 @@ class CatalogRepository(
         return dao.getWorkSearchRows()
     }
 
+    suspend fun getTrackLibraryRows(): List<TrackLibraryRow> = dao.getTrackLibraryRows()
+
+    suspend fun getCreatorLibraryRows(): List<CreatorLibraryRow> = dao.getCreatorLibraryRows()
+
     suspend fun getTracks(workId: String): List<TrackEntity> = dao.getTracks(workId)
 
     suspend fun getPlaybackState(trackId: String): PlaybackStateEntity? = dao.getPlaybackState(trackId)

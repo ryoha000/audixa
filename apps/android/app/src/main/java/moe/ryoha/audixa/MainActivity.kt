@@ -3,6 +3,7 @@ package moe.ryoha.audixa
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -34,6 +35,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -51,11 +54,14 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -89,7 +95,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import java.io.File
 import moe.ryoha.audixa.data.BookmarkEntity
@@ -103,6 +113,7 @@ import moe.ryoha.audixa.data.WorkSearchRow
 import moe.ryoha.audixa.ui.theme.AudixaInk
 import moe.ryoha.audixa.ui.theme.AudixaLine
 import moe.ryoha.audixa.ui.theme.AudixaMuted
+import moe.ryoha.audixa.ui.theme.AudixaSurface
 import moe.ryoha.audixa.ui.theme.AudixaTeal
 import moe.ryoha.audixa.ui.theme.AudixaTheme
 
@@ -112,29 +123,65 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         CatalogSyncWorker.schedule(this)
         setContent {
-            val player = remember { ExoPlayer.Builder(this).build() }
-            DisposableEffect(player) {
-                onDispose { player.release() }
-            }
             AudixaTheme {
                 val viewModel: AudixaViewModel = viewModel()
+                val player = remember {
+                    ExoPlayer.Builder(this@MainActivity)
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(C.USAGE_MEDIA)
+                                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                                .build(),
+                            true
+                        )
+                        .build()
+                }
+                val playTrackFile: (File, TrackEntity, Long) -> Unit = { file, _, resumeAtMs ->
+                    player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), resumeAtMs.coerceAtLeast(0))
+                    player.prepare()
+                    player.play()
+                }
+                DisposableEffect(player, viewModel) {
+                    val listener = object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_ENDED) {
+                                viewModel.playNext(player.duration.coerceAtLeast(player.currentPosition), playTrackFile)
+                            }
+                        }
+
+                        override fun onIsPlayingChanged(isPlaying: Boolean) {
+                            viewModel.setPlayerIsPlaying(isPlaying)
+                        }
+
+                        override fun onPlayerError(error: PlaybackException) {
+                            viewModel.reportPlaybackError("再生エラー: ${error.errorCodeName}")
+                        }
+                    }
+                    player.addListener(listener)
+                    onDispose {
+                        player.removeListener(listener)
+                        player.release()
+                    }
+                }
                 AudixaHome(
                     viewModel = viewModel,
-                    onPlayTrack = { file, _, resumeAtMs ->
-                        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-                        player.prepare()
-                        if (resumeAtMs > 0) {
-                            player.seekTo(resumeAtMs)
-                        }
-                        player.play()
-                    },
+                    onPlayTrack = playTrackFile,
                     onCurrentPosition = { player.currentPosition.coerceAtLeast(0) },
                     onPause = { player.pause() },
+                    onResumePlayback = {
+                        if (player.mediaItemCount == 0) {
+                            false
+                        } else {
+                            player.play()
+                            true
+                        }
+                    },
                     onSeekRelative = { deltaMs ->
                         val duration = player.duration
                         val maxPosition = if (duration > 0) duration else Long.MAX_VALUE
                         player.seekTo((player.currentPosition + deltaMs).coerceIn(0L, maxPosition))
                     },
+                    onSeekToStart = { player.seekTo(0) },
                     onSetPlaybackSpeed = { speed -> player.setPlaybackSpeed(speed) }
                 )
             }
@@ -177,7 +224,9 @@ fun AudixaHome(
     onPlayTrack: (File, TrackEntity, Long) -> Unit = { _, _, _ -> },
     onCurrentPosition: () -> Long = { 0L },
     onPause: () -> Unit = {},
+    onResumePlayback: () -> Boolean = { false },
     onSeekRelative: (Long) -> Unit = {},
+    onSeekToStart: () -> Unit = {},
     onSetPlaybackSpeed: (Float) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -195,6 +244,7 @@ fun AudixaHome(
         onClearQueue = viewModel::clearQueue,
         onShuffleQueue = viewModel::shuffleCurrentQueue,
         onPlay = { track -> viewModel.playTrack(track, onPlayTrack) },
+        onPlaySelected = { viewModel.playSelected(onPlayTrack) },
         onFavorite = viewModel::toggleFavorite,
         onQueueWork = viewModel::queueWork,
         onQueueTrack = viewModel::queueTrack,
@@ -204,10 +254,14 @@ fun AudixaHome(
             onSeekRelative(deltaMs)
             viewModel.saveCurrentPosition(onCurrentPosition())
         },
-        onSkip = { viewModel.skipCurrent(onCurrentPosition(), onPause) },
+        onPlayNext = { viewModel.playNext(onCurrentPosition(), onPlayTrack) },
         onSleepTimer = { minutes -> viewModel.setSleepTimer(minutes, onPause) },
-        onCycleLibrarySort = viewModel::cycleLibrarySort,
-        onToggleLibraryViewMode = viewModel::toggleLibraryViewMode,
+        onResumePlayback = { viewModel.resumeCurrent(onResumePlayback, onPlayTrack) },
+        onPreviousOrRestart = { viewModel.playPreviousOrRestart(onCurrentPosition(), onSeekToStart, onPlayTrack) },
+        onPlayWork = { workId -> viewModel.playWork(workId, onPlayTrack) },
+        onSetLibraryDisplayUnit = viewModel::setLibraryDisplayUnit,
+        onSetLibrarySortMode = viewModel::setLibrarySortMode,
+        onSetLibraryLayoutPreset = viewModel::setLibraryLayoutPreset,
         onSetSkipInterval = viewModel::setSkipIntervalSeconds,
         onSetPlaybackSpeed = { speed ->
             onSetPlaybackSpeed(speed)
@@ -242,16 +296,21 @@ private fun AudixaHomeContent(
     onClearQueue: () -> Unit,
     onShuffleQueue: () -> Unit,
     onPlay: (TrackEntity) -> Unit,
+    onPlaySelected: () -> Unit,
     onFavorite: (TrackEntity) -> Unit,
     onQueueWork: (String) -> Unit,
     onQueueTrack: (TrackEntity) -> Unit,
     onPauseSave: () -> Unit,
     onSavePosition: () -> Unit,
     onSeekRelative: (Long) -> Unit,
-    onSkip: () -> Unit,
+    onPlayNext: () -> Unit,
     onSleepTimer: (Int?) -> Unit,
-    onCycleLibrarySort: () -> Unit,
-    onToggleLibraryViewMode: () -> Unit,
+    onResumePlayback: () -> Unit,
+    onPreviousOrRestart: () -> Unit,
+    onPlayWork: (String) -> Unit,
+    onSetLibraryDisplayUnit: (LibraryDisplayUnit) -> Unit,
+    onSetLibrarySortMode: (LibrarySortMode) -> Unit,
+    onSetLibraryLayoutPreset: (LibraryLayoutPreset) -> Unit,
     onSetSkipInterval: (Int) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
     onSetResumeBehavior: (String) -> Unit,
@@ -268,12 +327,12 @@ private fun AudixaHomeContent(
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.Library.name) }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
+    var detailWorkId by rememberSaveable { mutableStateOf<String?>(null) }
     var activeDialogName by rememberSaveable { mutableStateOf(ActiveDialog.None.name) }
     var actionWorkId by rememberSaveable { mutableStateOf<String?>(null) }
     var actionTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     val tab = AppTab.valueOf(selectedTab)
     val activeDialog = ActiveDialog.valueOf(activeDialogName)
-    val selectedWork = state.selectedWork()
     val actionWork = actionWorkId?.let { id -> state.workRows.firstOrNull { it.work.id == id }?.work }
     val actionTrack = actionTrackId?.let { id -> state.tracks.map { it.track }.plus(state.trackQueue).firstOrNull { it.id == id } }
     val closeDialog = {
@@ -295,6 +354,7 @@ private fun AudixaHomeContent(
         onQueueWork = onQueueWork,
         onQueueTrack = onQueueTrack,
         onPlay = onPlay,
+        onPlaySelected = onPlaySelected,
         onFavorite = onFavorite,
         onQueueSelectedWork = onQueueSelectedWork,
         onSetQueueMode = onSetQueueMode,
@@ -313,7 +373,6 @@ private fun AudixaHomeContent(
         NowPlayingScreen(
             modifier = modifier,
             state = state,
-            selectedWork = selectedWork,
             onBack = { showPlayer = false },
             onSetQueueMode = onSetQueueMode,
             onQueueSelectedWork = onQueueSelectedWork,
@@ -322,7 +381,9 @@ private fun AudixaHomeContent(
             onPauseSave = onPauseSave,
             onSavePosition = onSavePosition,
             onSeekRelative = onSeekRelative,
-            onSkip = onSkip,
+            onPlayNext = onPlayNext,
+            onResumePlayback = onResumePlayback,
+            onPreviousOrRestart = onPreviousOrRestart,
             onOpenDialog = {
                 actionWorkId = null
                 actionTrackId = null
@@ -330,6 +391,25 @@ private fun AudixaHomeContent(
             },
             onSetBookmarkMemo = onSetBookmarkMemo,
             onAddBookmark = onAddBookmark
+        )
+        return
+    }
+
+    if (detailWorkId != null) {
+        WorkDetailScreen(
+            modifier = modifier,
+            state = state,
+            workId = detailWorkId,
+            onBack = { detailWorkId = null },
+            onSelectWork = onSelectWork,
+            onPlayWork = { workId ->
+                onPlayWork(workId)
+                showPlayer = true
+            },
+            onPlayTrack = { track ->
+                onPlay(track)
+                showPlayer = true
+            }
         )
         return
     }
@@ -343,14 +423,16 @@ private fun AudixaHomeContent(
                     .background(MaterialTheme.colorScheme.background)
                     .navigationBarsPadding()
             ) {
-                MiniPlayerBar(
-                    state = state,
-                    selectedWork = selectedWork,
-                    onOpenPlayer = { showPlayer = true },
-                    onPauseSave = onPauseSave,
-                    onSeekRelative = onSeekRelative,
-                    onSkip = onSkip
-                )
+                if (state.nowPlayingTrack != null) {
+                    MiniPlayerBar(
+                        state = state,
+                        onOpenPlayer = { showPlayer = true },
+                        onPauseSave = onPauseSave,
+                        onResumePlayback = onResumePlayback,
+                        onPlayNext = onPlayNext,
+                        onPreviousOrRestart = onPreviousOrRestart
+                    )
+                }
                 BottomNav(
                     selectedTab = tab,
                     onSelect = { selectedTab = it.name }
@@ -364,30 +446,27 @@ private fun AudixaHomeContent(
                 contentPadding = innerPadding,
                 onSetQuery = onSetQuery,
                 onToggleFilter = onToggleFilter,
-                onSelectSmartCollection = onSelectSmartCollection,
                 onSelectWork = onSelectWork,
-                onQueueWork = onQueueWork,
-                onOpenWorkActions = {
-                    actionTrackId = null
-                    actionWorkId = it
-                    activeDialogName = ActiveDialog.PlayerActions.name
+                onSetLibraryDisplayUnit = onSetLibraryDisplayUnit,
+                onSetLibrarySortMode = onSetLibrarySortMode,
+                onSetLibraryLayoutPreset = onSetLibraryLayoutPreset,
+                onPlay = onPlay,
+                onOpenWorkDetail = { workId ->
+                    onSelectWork(workId)
+                    detailWorkId = workId
                 },
-                onQueueFilteredWorks = onQueueFilteredWorks,
-                onCycleLibrarySort = onCycleLibrarySort,
-                onToggleLibraryViewMode = onToggleLibraryViewMode,
-                onOpenDialog = { activeDialogName = it.name },
                 onOpenPlayer = { showPlayer = true }
             )
 
             AppTab.Queue -> QueueScreen(
                 state = state,
-                selectedWork = selectedWork,
                 contentPadding = innerPadding,
                 onSetQueueMode = onSetQueueMode,
                 onQueueSelectedWork = onQueueSelectedWork,
                 onClearQueue = onClearQueue,
                 onShuffleQueue = onShuffleQueue,
                 onPlay = onPlay,
+                onPlaySelected = onPlaySelected,
                 onFavorite = onFavorite,
                 onQueueTrack = onQueueTrack,
                 onOpenTrackActions = {
@@ -426,6 +505,7 @@ private fun AudixaDialogs(
     onQueueWork: (String) -> Unit,
     onQueueTrack: (TrackEntity) -> Unit,
     onPlay: (TrackEntity) -> Unit,
+    onPlaySelected: () -> Unit,
     onFavorite: (TrackEntity) -> Unit,
     onQueueSelectedWork: () -> Unit,
     onSetQueueMode: (QueueMode) -> Unit,
@@ -563,8 +643,12 @@ private fun AudixaDialogs(
                         onSavePosition()
                         onClose()
                     }
-                    DialogAction("Queue selected work", enabled = state.selectedWorkId != null) {
+                    DialogAction("Queue selected", enabled = state.selectedWorkId != null) {
                         onQueueSelectedWork()
+                        onClose()
+                    }
+                    DialogAction("Play selected", enabled = state.selectedWorkId != null) {
+                        onPlaySelected()
                         onClose()
                     }
                     DialogAction("Use track queue") {
@@ -581,7 +665,7 @@ private fun AudixaDialogs(
             }
         }
         ActiveDialog.UpNext -> ActionDialog("Up Next", onClose) {
-            val tracks = state.trackQueue.ifEmpty { state.tracks.map { it.track }.drop(1) }
+            val tracks = state.upNextTracks()
             if (tracks.isEmpty()) {
                 Text("Queue is empty", color = AudixaMuted, style = MaterialTheme.typography.bodyMedium)
             } else {
@@ -722,16 +806,15 @@ private fun LibraryScreen(
     contentPadding: PaddingValues,
     onSetQuery: (String) -> Unit,
     onToggleFilter: (LibraryFilter) -> Unit,
-    onSelectSmartCollection: (String?) -> Unit,
     onSelectWork: (String) -> Unit,
-    onQueueWork: (String) -> Unit,
-    onOpenWorkActions: (String) -> Unit,
-    onQueueFilteredWorks: () -> Unit,
-    onCycleLibrarySort: () -> Unit,
-    onToggleLibraryViewMode: () -> Unit,
-    onOpenDialog: (ActiveDialog) -> Unit,
+    onSetLibraryDisplayUnit: (LibraryDisplayUnit) -> Unit,
+    onSetLibrarySortMode: (LibrarySortMode) -> Unit,
+    onSetLibraryLayoutPreset: (LibraryLayoutPreset) -> Unit,
+    onPlay: (TrackEntity) -> Unit,
+    onOpenWorkDetail: (String) -> Unit,
     onOpenPlayer: () -> Unit
 ) {
+    val libraryItems = state.filteredLibraryItems
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -740,7 +823,7 @@ private fun LibraryScreen(
             end = 24.dp,
             bottom = contentPadding.calculateBottomPadding() + 16.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             ScreenHeader()
@@ -748,40 +831,32 @@ private fun LibraryScreen(
         item {
             SearchBlock(
                 query = state.query,
-                onSetQuery = onSetQuery,
-                onOpenOptions = { onOpenDialog(ActiveDialog.SearchOptions) }
+                onSetQuery = onSetQuery
             )
         }
         item {
             LibraryControls(
                 state = state,
                 onToggleFilter = onToggleFilter,
-                onSelectSmartCollection = onSelectSmartCollection,
-                onOpenFilters = { onOpenDialog(ActiveDialog.Filters) }
+                onSetLibraryDisplayUnit = onSetLibraryDisplayUnit,
+                onSetLibrarySortMode = onSetLibrarySortMode
             )
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${state.filteredRows.size} Works",
+                    "${libraryItems.size} ${state.libraryDisplayUnit.label}",
                     color = AudixaMuted,
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = onCycleLibrarySort) {
-                    Icon(Icons.Filled.Sort, contentDescription = "Sort by ${state.librarySortMode.label}", tint = AudixaTeal, modifier = Modifier.size(24.dp))
-                }
-                IconButton(onClick = onToggleLibraryViewMode) {
-                    Icon(
-                        Icons.Filled.GridView,
-                        contentDescription = "Toggle view",
-                        tint = if (state.libraryViewMode == LibraryViewMode.Grid) AudixaTeal else AudixaMuted,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+                LayoutPresetDropdown(
+                    current = state.libraryLayoutPreset,
+                    onSelect = onSetLibraryLayoutPreset
+                )
             }
         }
-        if (state.filteredRows.isEmpty()) {
+        if (libraryItems.isEmpty()) {
             item {
                 EmptyState(
                     title = if (state.query.isBlank() && state.activeFilters.isEmpty()) "No works yet" else "No matches",
@@ -792,51 +867,49 @@ private fun LibraryScreen(
                     }
                 )
             }
-        } else if (state.libraryViewMode == LibraryViewMode.Grid) {
-            items(state.filteredRows.chunked(2), key = { row -> row.joinToString("|") { it.work.id } }) { row ->
+        } else if (state.libraryLayoutPreset.isGrid) {
+            val columns = state.libraryLayoutPreset.columns
+            items(libraryItems.chunked(columns), key = { row -> row.joinToString("|") { it.id } }) { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    row.forEach { workRow ->
-                        WorkGridTile(
-                            row = workRow,
+                    row.forEach { item ->
+                        LibraryGridTile(
+                            item = item,
                             onClick = {
-                                onSelectWork(workRow.work.id)
-                                if (workRow.work.id == state.selectedWorkId) {
-                                    onOpenPlayer()
+                                when {
+                                    item.track != null -> {
+                                        item.workId?.let(onSelectWork)
+                                        onPlay(item.track)
+                                        onOpenPlayer()
+                                    }
+                                    state.libraryDisplayUnit == LibraryDisplayUnit.Works && item.workId != null -> onOpenWorkDetail(item.workId)
+                                    item.workId != null -> onSelectWork(item.workId)
                                 }
                             },
-                            onQueue = { onQueueWork(workRow.work.id) },
-                            onMore = { onOpenWorkActions(workRow.work.id) },
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    if (row.size == 1) {
+                    repeat(columns - row.size) {
                         Spacer(Modifier.weight(1f))
                     }
                 }
             }
         } else {
-            items(state.filteredRows, key = { it.work.id }) { row ->
-                WorkListRow(
-                    row = row,
-                    selected = row.work.id == state.selectedWorkId,
+            items(libraryItems, key = { it.id }) { item ->
+                LibraryListRow(
+                    item = item,
+                    artworkSizeDp = state.libraryLayoutPreset.artworkSizeDp,
+                    selected = item.workId == state.selectedWorkId,
                     onClick = {
-                        onSelectWork(row.work.id)
-                        if (row.work.id == state.selectedWorkId) {
-                            onOpenPlayer()
+                        when {
+                            item.track != null -> {
+                                item.workId?.let(onSelectWork)
+                                onPlay(item.track)
+                                onOpenPlayer()
+                            }
+                            state.libraryDisplayUnit == LibraryDisplayUnit.Works && item.workId != null -> onOpenWorkDetail(item.workId)
+                            item.workId != null -> onSelectWork(item.workId)
                         }
-                    },
-                    onMore = { onOpenWorkActions(row.work.id) }
-                )
-            }
-        }
-        if (state.filteredWorks.isNotEmpty()) {
-            item {
-                TonalButton(
-                    text = "Queue visible works",
-                    icon = Icons.Filled.PlaylistPlay,
-                    tone = ButtonTone.Secondary,
-                    onClick = onQueueFilteredWorks,
-                    modifier = Modifier.fillMaxWidth()
+                    }
                 )
             }
         }
@@ -846,147 +919,138 @@ private fun LibraryScreen(
 @Composable
 private fun SearchBlock(
     query: String,
-    onSetQuery: (String) -> Unit,
-    onOpenOptions: () -> Unit
+    onSetQuery: (String) -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = onSetQuery,
-            modifier = Modifier
-                .weight(1f)
-                .height(58.dp),
-            singleLine = true,
-            placeholder = {
-                Text(
-                    "Search works, creators, genres...",
-                    color = AudixaMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = AudixaInk) },
-            shape = RoundedCornerShape(24.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AudixaLine,
-                unfocusedBorderColor = AudixaLine,
-                focusedContainerColor = Color.Transparent,
-                unfocusedContainerColor = Color.Transparent,
-                cursorColor = AudixaTeal,
-                focusedTextColor = AudixaInk,
-                unfocusedTextColor = AudixaInk
+    OutlinedTextField(
+        value = query,
+        onValueChange = onSetQuery,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(58.dp),
+        singleLine = true,
+        placeholder = {
+            Text(
+                "Search works, creators, genres...",
+                color = AudixaMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
+        },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = AudixaInk) },
+        shape = RoundedCornerShape(24.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = AudixaLine,
+            unfocusedBorderColor = AudixaLine,
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+            cursorColor = AudixaTeal,
+            focusedTextColor = AudixaInk,
+            unfocusedTextColor = AudixaInk
         )
-        IconButton(
-            onClick = onOpenOptions,
-            modifier = Modifier
-                .size(58.dp)
-                .clip(CircleShape)
-                .border(1.dp, AudixaLine, CircleShape)
-        ) {
-            Icon(Icons.Filled.Tune, contentDescription = "Search options", tint = AudixaInk)
-        }
-    }
+    )
 }
 
 @Composable
 private fun LibraryControls(
     state: AudixaUiState,
     onToggleFilter: (LibraryFilter) -> Unit,
-    onSelectSmartCollection: (String?) -> Unit,
-    onOpenFilters: () -> Unit
+    onSetLibraryDisplayUnit: (LibraryDisplayUnit) -> Unit,
+    onSetLibrarySortMode: (LibrarySortMode) -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        FilterChipButton(
-            label = "Works",
-            icon = Icons.Filled.Sort,
-            selected = state.selectedSmartCollectionId == null,
-            onClick = { onSelectSmartCollection(null) },
+        DropdownChipButton(
+            label = state.libraryDisplayUnit.label,
+            icon = Icons.Filled.ArrowDropDown,
+            selected = true,
             modifier = Modifier.weight(0.95f)
-        )
-        val collection = state.smartCollections.firstOrNull {
-            it.id == state.selectedSmartCollectionId
-        } ?: state.smartCollections.firstOrNull()
-        FilterChipButton(
-            label = "Recently Played",
-            icon = Icons.Filled.Sort,
-            selected = state.selectedSmartCollectionId != null,
-            onClick = {
-                val next = collection?.id
-                onSelectSmartCollection(if (state.selectedSmartCollectionId == next) null else next)
-            },
+        ) { dismiss ->
+            LibraryDisplayUnit.entries.forEach { unit ->
+                DropdownAction(unit.label, selected = unit == state.libraryDisplayUnit) {
+                    onSetLibraryDisplayUnit(unit)
+                    dismiss()
+                }
+            }
+        }
+        DropdownChipButton(
+            label = state.librarySortMode.label,
+            icon = Icons.Filled.SwapVert,
+            selected = true,
             modifier = Modifier.weight(1.45f)
-        )
-        FilterChipButton(
+        ) { dismiss ->
+            LibrarySortMode.entries.forEach { mode ->
+                DropdownAction(mode.label, selected = mode == state.librarySortMode) {
+                    onSetLibrarySortMode(mode)
+                    dismiss()
+                }
+            }
+        }
+        DropdownChipButton(
             label = "Filter",
             icon = Icons.Filled.FilterList,
             selected = state.activeFilters.isNotEmpty(),
-            onClick = {
-                onToggleFilter(LibraryFilter.InProgress)
-                onOpenFilters()
-            },
             modifier = Modifier.weight(0.95f)
-        )
+        ) { dismiss ->
+            DropdownAction("Favorite", selected = LibraryFilter.Favorite in state.activeFilters) {
+                onToggleFilter(LibraryFilter.Favorite)
+                dismiss()
+            }
+        }
     }
 }
 
 @Composable
-private fun WorkListRow(
-    row: WorkSearchRow,
+private fun LibraryListRow(
+    item: LibraryItemUi,
+    artworkSizeDp: Int,
     selected: Boolean,
-    onClick: () -> Unit,
-    onMore: () -> Unit
+    onClick: () -> Unit
 ) {
-    val work = row.work
-    val progress = row.estimatedProgress()
+    val progress = item.estimatedProgress()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .background(if (selected) Color(0x1416B8B2) else Color.Transparent)
-            .padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         CoverArt(
-            title = work.title,
-            workId = work.id,
-            modifier = Modifier.size(74.dp)
+            title = item.title,
+            workId = item.coverWorkId,
+            modifier = Modifier.size(artworkSizeDp.dp)
         )
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Text(
-                work.title,
+                item.title,
                 color = AudixaInk,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                work.originalTitle ?: work.kindLabel(),
-                color = AudixaMuted,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            item.subtitle?.let { subtitle ->
+                Text(
+                    subtitle,
+                    color = AudixaMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Capsule(text = work.kindLabel())
                 Text(
-                    "${work.trackCount} tracks  •  ${formatDuration(row.totalDurationHint())}",
+                    item.meta,
                     color = AudixaMuted,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
@@ -994,39 +1058,28 @@ private fun WorkListRow(
                 )
             }
         }
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            IconButton(onClick = onMore, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "Work actions", tint = AudixaMuted, modifier = Modifier.size(22.dp))
+        if (item.favorite) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(AudixaTeal),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("✓", color = Color.White, style = MaterialTheme.typography.labelSmall)
             }
-            if (row.favorite) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(AudixaTeal),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("✓", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                }
-            } else if (progress > 0f) {
-                ProgressWithPercent(progress = progress)
-            }
+        } else if (progress > 0f) {
+            ProgressWithPercent(progress = progress)
         }
     }
 }
 
 @Composable
-private fun WorkGridTile(
-    row: WorkSearchRow,
+private fun LibraryGridTile(
+    item: LibraryItemUi,
     onClick: () -> Unit,
-    onQueue: () -> Unit,
-    onMore: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val work = row.work
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
@@ -1035,16 +1088,219 @@ private fun WorkGridTile(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        CoverArt(title = work.title, workId = work.id, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
-        Text(work.title, color = AudixaInk, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(work.kindLabel(), color = AudixaMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onQueue, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Filled.PlaylistPlay, contentDescription = "Queue work", tint = AudixaInk, modifier = Modifier.size(20.dp))
+        CoverArt(title = item.title, workId = item.coverWorkId, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+        Text(item.title, color = AudixaInk, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(item.meta, color = AudixaMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun WorkDetailScreen(
+    modifier: Modifier,
+    state: AudixaUiState,
+    workId: String?,
+    onBack: () -> Unit,
+    onSelectWork: (String) -> Unit,
+    onPlayWork: (String) -> Unit,
+    onPlayTrack: (TrackEntity) -> Unit
+) {
+    val id = workId ?: return
+    val workRow = state.workRows.firstOrNull { it.work.id == id }
+    val work = workRow?.work
+    val tracks = if (state.selectedWorkId == id) state.tracks.map { it.track } else emptyList()
+    val totalDurationMs = tracks.sumOf { it.durationMs }.takeIf { it > 0 } ?: workRow?.totalDurationHint() ?: 0L
+    val canPlay = (work?.trackCount ?: tracks.size) > 0
+
+    BackHandler(onBack = onBack)
+    DisposableEffect(id) {
+        onSelectWork(id)
+        onDispose {}
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(start = 24.dp, top = 10.dp, end = 24.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = AudixaInk)
+                }
+                Text(
+                    work?.title ?: "Work",
+                    modifier = Modifier.weight(1f),
+                    color = AudixaInk,
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                IconButton(onClick = { onPlayWork(id) }, enabled = canPlay) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = "Play work", tint = AudixaInk)
+                }
             }
-            IconButton(onClick = onMore, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "Work actions", tint = AudixaMuted, modifier = Modifier.size(20.dp))
+        }
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                CoverArt(
+                    title = work?.title ?: "Audixa",
+                    workId = id,
+                    modifier = Modifier
+                        .fillMaxWidth(0.76f)
+                        .aspectRatio(1f),
+                    large = true
+                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        work?.title ?: "Loading work",
+                        color = AudixaInk,
+                        style = MaterialTheme.typography.headlineMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val subtitle = listOfNotNull(
+                        work?.originalTitle,
+                        work?.kindLabel()
+                    ).joinToString("  •  ")
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            subtitle,
+                            color = AudixaMuted,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        "${work?.trackCount ?: tracks.size} tracks  •  ${formatDuration(totalDurationMs)}",
+                        color = AudixaMuted,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(82.dp)
+                        .clip(CircleShape)
+                        .background(if (canPlay) AudixaTeal else AudixaLine)
+                        .clickable(enabled = canPlay) { onPlayWork(id) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = "Play work",
+                        tint = Color.White,
+                        modifier = Modifier.size(42.dp)
+                    )
+                }
             }
+        }
+        work?.description?.takeIf { it.isNotBlank() }?.let { description ->
+            item {
+                Text(
+                    description,
+                    color = AudixaMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        work?.tags?.takeIf { it.isNotBlank() }?.let { tags ->
+            item {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    tags.split(",")
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .take(3)
+                        .forEach { tag -> Capsule(tag) }
+                }
+            }
+        }
+        item {
+            Text("Tracks", color = AudixaMuted, style = MaterialTheme.typography.bodyLarge)
+        }
+        if (tracks.isEmpty()) {
+            item {
+                EmptyState(
+                    title = if (work == null) "Loading Work" else "No tracks",
+                    body = if (work == null) "Work 情報を読み込んでいます。" else "この Work には再生できる Track がありません。"
+                )
+            }
+        } else {
+            items(tracks, key = { it.id }) { track ->
+                WorkDetailTrackRow(
+                    track = track,
+                    isPlaying = track.id == state.nowPlayingTrackId,
+                    onPlay = { onPlayTrack(track) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkDetailTrackRow(
+    track: TrackEntity,
+    isPlaying: Boolean,
+    onPlay: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isPlaying) Color(0x1416B8B2) else Color.Transparent)
+            .clickable(onClick = onPlay)
+            .padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            track.trackIndex.toString(),
+            color = AudixaInk,
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.width(28.dp)
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                track.title,
+                color = AudixaInk,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                track.contentTags.ifBlank { track.spokenLanguage ?: "Track" },
+                color = AudixaMuted,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(formatDuration(track.durationMs), color = AudixaMuted, style = MaterialTheme.typography.bodySmall)
+        IconButton(onClick = onPlay) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = "Play track", tint = AudixaInk)
         }
     }
 }
@@ -1052,19 +1308,19 @@ private fun WorkGridTile(
 @Composable
 private fun QueueScreen(
     state: AudixaUiState,
-    selectedWork: WorkEntity?,
     contentPadding: PaddingValues,
     onSetQueueMode: (QueueMode) -> Unit,
     onQueueSelectedWork: () -> Unit,
     onClearQueue: () -> Unit,
     onShuffleQueue: () -> Unit,
     onPlay: (TrackEntity) -> Unit,
+    onPlaySelected: () -> Unit,
     onFavorite: (TrackEntity) -> Unit,
     onQueueTrack: (TrackEntity) -> Unit,
     onOpenTrackActions: (String) -> Unit,
     onOpenPlayer: () -> Unit
 ) {
-    val visibleQueue = if (state.trackQueue.isNotEmpty()) state.trackQueue else state.tracks.map { it.track }
+    val visibleQueue = state.trackQueue
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -1087,7 +1343,6 @@ private fun QueueScreen(
         item {
             NowPlayingCard(
                 state = state,
-                selectedWork = selectedWork,
                 onClick = onOpenPlayer
             )
         }
@@ -1099,7 +1354,7 @@ private fun QueueScreen(
                 TonalButton(
                     text = "Clear queue",
                     icon = Icons.Filled.Delete,
-                    enabled = state.workQueue.isNotEmpty() || state.trackQueue.isNotEmpty(),
+                    enabled = state.trackQueue.isNotEmpty(),
                     tone = ButtonTone.Secondary,
                     modifier = Modifier.weight(1f),
                     onClick = onClearQueue
@@ -1115,14 +1370,24 @@ private fun QueueScreen(
                     }
                 )
                 TonalButton(
-                    text = "Play next",
+                    text = "Queue selected",
                     icon = Icons.Filled.SkipNext,
-                    enabled = selectedWork != null,
+                    enabled = state.selectedWorkId != null,
                     tone = ButtonTone.Secondary,
                     modifier = Modifier.weight(1f),
                     onClick = onQueueSelectedWork
                 )
             }
+        }
+        item {
+            TonalButton(
+                text = "Play selected",
+                icon = Icons.Filled.PlayArrow,
+                enabled = state.selectedWorkId != null,
+                tone = ButtonTone.Primary,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onPlaySelected
+            )
         }
         item {
             Text("Up Next", color = AudixaMuted, style = MaterialTheme.typography.bodyLarge)
@@ -1131,7 +1396,7 @@ private fun QueueScreen(
             item {
                 EmptyState(
                     title = "Queue is empty",
-                    body = "Library で Work を選ぶと Queue に追加できます。"
+                    body = "Library で Work または Track を選び、明示的に Queue に追加してください。"
                 )
             }
         } else {
@@ -1150,10 +1415,10 @@ private fun QueueScreen(
 @Composable
 private fun NowPlayingCard(
     state: AudixaUiState,
-    selectedWork: WorkEntity?,
     onClick: () -> Unit
 ) {
-    val currentTrack = state.nowPlayingTrack ?: state.tracks.firstOrNull()?.track
+    val currentTrack = state.nowPlayingTrack
+    val currentWork = currentTrack?.let { state.workForTrack(it) }
     val playbackState = state.currentPlaybackState()
     Surface(
         modifier = Modifier
@@ -1172,29 +1437,29 @@ private fun NowPlayingCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 CoverArt(
-                    title = selectedWork?.title ?: currentTrack?.title ?: "Audixa",
-                    workId = selectedWork?.id ?: currentTrack?.workId,
+                    title = currentTrack?.title ?: "Audixa",
+                    workId = currentTrack?.workId,
                     modifier = Modifier.size(94.dp)
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text(
-                        selectedWork?.title ?: currentTrack?.title ?: "Nothing playing",
+                        currentTrack?.title ?: "Nothing playing",
                         color = AudixaInk,
                         style = MaterialTheme.typography.titleLarge,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        selectedWork?.originalTitle ?: selectedWork?.kindLabel() ?: "Select a Work",
+                        currentWork?.title ?: "Select a Track",
                         color = AudixaMuted,
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Capsule(text = selectedWork?.kindLabel() ?: "Work")
+                        Capsule(text = currentWork?.kindLabel() ?: "Track")
                         Text(
-                            formatDuration(currentTrack?.durationMs ?: selectedWork?.durationHint() ?: 0),
+                            formatDuration(currentTrack?.durationMs ?: 0),
                             color = AudixaMuted,
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -1207,7 +1472,12 @@ private fun NowPlayingCard(
                         .background(AudixaTeal),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.Pause, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
+                    Icon(
+                        if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
+                    )
                 }
             }
             ProgressLine(
@@ -1350,7 +1620,6 @@ private fun SettingsScreen(
 private fun NowPlayingScreen(
     modifier: Modifier,
     state: AudixaUiState,
-    selectedWork: WorkEntity?,
     onBack: () -> Unit,
     onSetQueueMode: (QueueMode) -> Unit,
     onQueueSelectedWork: () -> Unit,
@@ -1359,12 +1628,15 @@ private fun NowPlayingScreen(
     onPauseSave: () -> Unit,
     onSavePosition: () -> Unit,
     onSeekRelative: (Long) -> Unit,
-    onSkip: () -> Unit,
+    onPlayNext: () -> Unit,
+    onResumePlayback: () -> Unit,
+    onPreviousOrRestart: () -> Unit,
     onOpenDialog: (ActiveDialog) -> Unit,
     onSetBookmarkMemo: (String) -> Unit,
     onAddBookmark: () -> Unit
 ) {
-    val track = state.nowPlayingTrack ?: state.tracks.firstOrNull()?.track
+    val track = state.nowPlayingTrack
+    val work = track?.let { state.workForTrack(it) }
     val playbackState = state.currentPlaybackState()
     LazyColumn(
         modifier = modifier
@@ -1400,8 +1672,8 @@ private fun NowPlayingScreen(
         }
         item {
             CoverArt(
-                title = selectedWork?.title ?: track?.title ?: "Audixa",
-                workId = selectedWork?.id ?: track?.workId,
+                title = track?.title ?: "Audixa",
+                workId = track?.workId,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
@@ -1416,7 +1688,7 @@ private fun NowPlayingScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    selectedWork?.title ?: track?.title ?: "Nothing playing",
+                    track?.title ?: "Nothing playing",
                     color = AudixaInk,
                     style = MaterialTheme.typography.headlineMedium,
                     textAlign = TextAlign.Center,
@@ -1424,7 +1696,7 @@ private fun NowPlayingScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    selectedWork?.originalTitle ?: selectedWork?.kindLabel() ?: track?.contentTags ?: "Select a Work",
+                    work?.title ?: track?.contentTags ?: "Select a Track",
                     color = AudixaMuted,
                     style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center,
@@ -1432,7 +1704,7 @@ private fun NowPlayingScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Capsule(
-                    text = "${selectedWork?.kindLabel() ?: "Work"}  •  ${selectedWork?.trackCount ?: state.tracks.size} episodes  •  ${formatDuration(track?.durationMs ?: selectedWork?.durationHint() ?: 0)}"
+                    text = "${work?.kindLabel() ?: "Track"}  •  ${track?.contentTags?.ifBlank { "Track" } ?: "No active track"}  •  ${formatDuration(track?.durationMs ?: 0)}"
                 )
             }
         }
@@ -1455,8 +1727,8 @@ private fun NowPlayingScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onSavePosition) {
-                    Icon(Icons.Filled.SkipPrevious, contentDescription = "Save position", tint = AudixaInk, modifier = Modifier.size(30.dp))
+                IconButton(onClick = onPreviousOrRestart, enabled = track != null) {
+                    Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous track", tint = AudixaInk, modifier = Modifier.size(30.dp))
                 }
                 CircleAction(text = "10", onClick = { onSeekRelative(-10_000L) })
                 Box(
@@ -1464,14 +1736,28 @@ private fun NowPlayingScreen(
                         .size(78.dp)
                         .clip(CircleShape)
                         .background(AudixaTeal)
-                        .clickable(onClick = onPauseSave),
+                        .clickable(
+                            enabled = track != null,
+                            onClick = {
+                                if (state.isPlaying) {
+                                    onPauseSave()
+                                } else {
+                                    onResumePlayback()
+                                }
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.Pause, contentDescription = "Pause", tint = Color.White, modifier = Modifier.size(38.dp))
+                    Icon(
+                        if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (state.isPlaying) "Pause" else "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(38.dp)
+                    )
                 }
                 CircleAction(text = state.preferences.skipIntervalSeconds.toString(), onClick = { onSeekRelative(state.preferences.skipIntervalSeconds * 1000L) })
-                IconButton(onClick = onSkip) {
-                    Icon(Icons.Filled.SkipNext, contentDescription = "Skip", tint = AudixaInk, modifier = Modifier.size(30.dp))
+                IconButton(onClick = onPlayNext, enabled = track != null) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "Next track", tint = AudixaInk, modifier = Modifier.size(30.dp))
                 }
             }
         }
@@ -1509,14 +1795,23 @@ private fun NowPlayingScreen(
 @Composable
 private fun MiniPlayerBar(
     state: AudixaUiState,
-    selectedWork: WorkEntity?,
     onOpenPlayer: () -> Unit,
     onPauseSave: () -> Unit,
-    onSeekRelative: (Long) -> Unit,
-    onSkip: () -> Unit
+    onResumePlayback: () -> Unit,
+    onPlayNext: () -> Unit,
+    onPreviousOrRestart: () -> Unit
 ) {
-    val title = state.nowPlaying ?: selectedWork?.title ?: "Select a Work"
-    val subtitle = selectedWork?.originalTitle ?: selectedWork?.kindLabel() ?: "Audixa"
+    val currentTrack = state.nowPlayingTrack
+    val currentWork = currentTrack?.let { state.workForTrack(it) }
+    val title = currentTrack?.title ?: "Nothing playing"
+    val subtitle = currentWork?.title ?: "Select a Track"
+    val nextTrack = state.nextPlayableTrack()
+    val onPlayPause = {
+        when {
+            state.isPlaying -> onPauseSave()
+            state.nowPlayingTrack != null -> onResumePlayback()
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1533,19 +1828,24 @@ private fun MiniPlayerBar(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CoverArt(title = title, modifier = Modifier.size(54.dp))
+            CoverArt(title = title, workId = currentTrack?.workId, modifier = Modifier.size(54.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, color = AudixaInk, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, color = AudixaMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            IconButton(onClick = { onSeekRelative(-state.preferences.skipIntervalSeconds * 1000L) }, enabled = state.nowPlayingTrack != null) {
-                Icon(Icons.Filled.SkipPrevious, contentDescription = "Rewind", tint = AudixaInk, modifier = Modifier.size(28.dp))
+            IconButton(onClick = onPreviousOrRestart, enabled = currentTrack != null) {
+                Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous track", tint = AudixaInk, modifier = Modifier.size(28.dp))
             }
-            IconButton(onClick = onPauseSave, enabled = state.nowPlayingTrack != null) {
-                Icon(Icons.Filled.Pause, contentDescription = "Pause", tint = AudixaInk, modifier = Modifier.size(30.dp))
+            IconButton(onClick = onPlayPause, enabled = currentTrack != null) {
+                Icon(
+                    if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (state.isPlaying) "Stop" else "Play",
+                    tint = AudixaInk,
+                    modifier = Modifier.size(30.dp)
+                )
             }
-            IconButton(onClick = onSkip, enabled = state.nowPlayingTrack != null) {
-                Icon(Icons.Filled.SkipNext, contentDescription = "Skip", tint = AudixaInk, modifier = Modifier.size(28.dp))
+            IconButton(onClick = onPlayNext, enabled = currentTrack != null && nextTrack != null) {
+                Icon(Icons.Filled.SkipNext, contentDescription = "Next track", tint = AudixaInk, modifier = Modifier.size(28.dp))
             }
         }
     }
@@ -1683,6 +1983,86 @@ private fun TonalButton(
 }
 
 @Composable
+private fun LayoutPresetDropdown(
+    current: LibraryLayoutPreset,
+    onSelect: (LibraryLayoutPreset) -> Unit
+) {
+    DropdownChipButton(
+        label = "",
+        icon = if (current.isGrid) Icons.Filled.GridView else Icons.Filled.ViewList,
+        selected = true,
+        modifier = Modifier.width(58.dp)
+    ) { dismiss ->
+        LibraryLayoutPreset.entries.forEach { preset ->
+            DropdownAction(preset.label, selected = preset == current) {
+                onSelect(preset)
+                dismiss()
+            }
+        }
+    }
+}
+
+@Composable
+private fun DropdownChipButton(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        FilterChipButton(
+            label = label,
+            icon = icon,
+            selected = selected,
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth()
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            shape = RoundedCornerShape(14.dp),
+            containerColor = AudixaSurface,
+            tonalElevation = 0.dp,
+            shadowElevation = 8.dp,
+            border = BorderStroke(1.dp, AudixaLine)
+        ) {
+            content { expanded = false }
+        }
+    }
+}
+
+@Composable
+private fun DropdownAction(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    DropdownMenuItem(
+        modifier = Modifier
+            .height(42.dp)
+            .background(if (selected) Color(0x1416B8B2) else Color.Transparent),
+        text = {
+            Text(
+                text,
+                color = AudixaInk,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+        leadingIcon = {
+            if (selected) {
+                Icon(Icons.Filled.Check, contentDescription = null, tint = AudixaTeal, modifier = Modifier.size(18.dp))
+            }
+        }
+    )
+}
+
+@Composable
 private fun FilterChipButton(
     label: String,
     icon: ImageVector,
@@ -1701,14 +2081,16 @@ private fun FilterChipButton(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            label,
-            color = AudixaInk,
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.width(7.dp))
+        if (label.isNotEmpty()) {
+            Text(
+                label,
+                color = AudixaInk,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(7.dp))
+        }
         Icon(icon, contentDescription = null, tint = AudixaInk, modifier = Modifier.size(18.dp))
     }
 }
@@ -1919,7 +2301,7 @@ private fun UpNextBlock(
                 Text("Show All", color = AudixaTeal)
             }
         }
-        val upNext = state.trackQueue.ifEmpty { state.tracks.map { it.track }.drop(1) }.take(2)
+        val upNext = state.upNextTracks().take(2)
         if (upNext.isEmpty()) {
             Text("Queue is empty", color = AudixaMuted, style = MaterialTheme.typography.bodyMedium)
         } else {
@@ -1959,12 +2341,19 @@ private fun EmptyState(
     }
 }
 
-private fun AudixaUiState.selectedWork(): WorkEntity? =
-    workRows.firstOrNull { it.work.id == selectedWorkId }?.work
-
 private fun AudixaUiState.currentPlaybackState(): PlaybackStateEntity? {
-    val trackId = nowPlayingTrackId ?: tracks.firstOrNull()?.track?.id
-    return tracks.firstOrNull { it.track.id == trackId }?.state
+    val trackId = nowPlayingTrackId ?: return null
+    return nowPlayingPlaybackState ?: tracks.firstOrNull { it.track.id == trackId }?.state
+}
+
+private fun AudixaUiState.workForTrack(track: TrackEntity): WorkEntity? =
+    workRows.firstOrNull { it.work.id == track.workId }?.work
+
+private fun AudixaUiState.upNextTracks(): List<TrackEntity> {
+    if (trackQueue.isEmpty()) return emptyList()
+    val currentId = nowPlayingTrackId ?: return trackQueue
+    val currentIndex = trackQueue.indexOfFirst { it.id == currentId }
+    return if (currentIndex >= 0) trackQueue.drop(currentIndex + 1) else trackQueue
 }
 
 private fun AudixaUiState.syncLabel(): String =
@@ -1988,6 +2377,24 @@ private fun WorkSearchRow.estimatedProgress(): Float =
         playCount > 0 -> 0.26f
         else -> 0f
     }
+
+private fun LibraryItemUi.estimatedProgress(): Float =
+    when {
+        favorite -> 1f
+        inProgress -> 0.75f
+        playCount > 0 -> 0.26f
+        else -> 0f
+    }
+
+private fun AudixaUiState.nextPlayableTrack(): TrackEntity? {
+    val source = trackQueue
+    if (source.isEmpty()) {
+        return null
+    }
+    val currentId = nowPlayingTrackId ?: return null
+    val index = source.indexOfFirst { it.id == currentId }
+    return source.getOrNull(index + 1)
+}
 
 private fun playbackProgress(positionMs: Long, durationMs: Long): Float =
     if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
@@ -2089,7 +2496,6 @@ fun AudixaHomePreview() {
         selectedWorkId = work.id,
         status = "同期完了",
         nowPlayingTrackId = track.id,
-        nowPlaying = work.title,
         queueMode = QueueMode.Work
     )
     AudixaTheme {
@@ -2106,16 +2512,21 @@ fun AudixaHomePreview() {
             onClearQueue = {},
             onShuffleQueue = {},
             onPlay = {},
+            onPlaySelected = {},
             onFavorite = {},
             onQueueWork = {},
             onQueueTrack = {},
             onPauseSave = {},
             onSavePosition = {},
             onSeekRelative = {},
-            onSkip = {},
+            onPlayNext = {},
             onSleepTimer = {},
-            onCycleLibrarySort = {},
-            onToggleLibraryViewMode = {},
+            onResumePlayback = {},
+            onPreviousOrRestart = {},
+            onPlayWork = {},
+            onSetLibraryDisplayUnit = {},
+            onSetLibrarySortMode = {},
+            onSetLibraryLayoutPreset = {},
             onSetSkipInterval = {},
             onSetPlaybackSpeed = {},
             onSetResumeBehavior = {},

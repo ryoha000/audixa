@@ -80,13 +80,23 @@ powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
   -Direction Vertical
 ```
 
-Current Android smart collection flow:
+Current Android library controls flow:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
   -InputDirectory docs\screenshots\android\screens `
-  -OutputPath docs\screenshots\android\flows\smart-collections-flow.png `
-  -Images 001-home.png,004-smart-collections.png `
+  -OutputPath docs\screenshots\android\flows\library-controls-flow.png `
+  -Images 001-home.png,007-library-units.png,008-library-sort.png,002-search-filter.png,009-library-layout.png `
+  -Direction Vertical
+```
+
+Current Android feature flow:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
+  -InputDirectory docs\screenshots\android\screens `
+  -OutputPath docs\screenshots\android\flows\android-feature-flow.png `
+  -Images 001-home.png,007-library-units.png,008-library-sort.png,002-search-filter.png,009-library-layout.png,003-queue-bookmark.png,005-playback-queue.png,006-bookmark-memo.png `
   -Direction Vertical
 ```
 
