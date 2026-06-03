@@ -10,14 +10,14 @@ The project is audio-first rather than music-first. Music CDs, spoken-word CDs, 
 apps/
   desktop/   WinUI 3 desktop app for ingest, ripping, metadata enrichment, and library management.
   android/   Android client placeholder for sync, playback, and search.
-  worker/    Cloudflare Worker API for auth, signed URLs, manifests, and R2 access.
+  worker/    Cloudflare Worker API for auth and D1 catalog sync.
 
 assets/
   brand/     Source brand assets used to generate platform-specific app icons.
 
 contracts/
   openapi/   HTTP API contract shared by desktop, Android, and Worker.
-  schemas/   JSON Schemas for R2 catalog and sync file formats.
+  schemas/   JSON Schemas for catalog and sync API formats.
   examples/  Contract fixtures used by validation and documentation.
 
 docs/        Architecture and domain notes.
@@ -27,8 +27,8 @@ tools/       Local automation scripts.
 ## Current stack
 
 - Desktop: C# / .NET 10 / WinUI 3 / Windows App SDK
-- Android: Kotlin / Jetpack Compose / Media3, to be scaffolded
-- Cloud: Cloudflare Workers + R2
+- Android: Kotlin / Jetpack Compose / Media3
+- Cloud: Cloudflare Workers + D1, with Google Drive for audio and cover files
 - Contracts: OpenAPI for Worker APIs, JSON Schema for durable catalog and sync formats
 
 ## Development mock library
@@ -39,7 +39,7 @@ Local development can use real audio files copied into ignored `local/` director
 powershell -ExecutionPolicy Bypass -File tools\seed-dev-library.ps1
 ```
 
-The script copies the configured local music folders into `local/dev-audio/`, generates Android Debug mock assets under `local/android-mock-assets/`, and seeds the desktop `library.json` in the current user's Audixa app data. Use `-Restore` to restore the previous desktop library backup.
+The script copies the configured local music folders into `local/dev-audio/` and seeds the desktop `library.json` in the current user's Audixa app data. Use `-Restore` to restore the previous desktop library backup.
 
 ## App icon assets
 

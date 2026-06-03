@@ -2,6 +2,7 @@ name = "audixa-api"
 main = "src/index.ts"
 compatibility_date = "2026-05-30"
 
-[[r2_buckets]]
-binding = "AUDIXA_BUCKET"
-bucket_name = "audixa-library"
+[[d1_databases]]
+binding = "AUDIXA_DB"
+database_name = "audixa-library"
+database_id = "4972fe45-b082-46ec-b359-fae5f333442d"

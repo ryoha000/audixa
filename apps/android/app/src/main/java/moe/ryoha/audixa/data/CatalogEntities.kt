@@ -21,19 +21,10 @@ const val PLAYBACK_STATES_VIEW_SQL =
         "LEFT JOIN track_playback_stats ON track_playback_stats.trackId = tracks.id " +
         "LEFT JOIN track_user_marks ON track_user_marks.trackId = tracks.id"
 
-@Entity(tableName = "manifest_works")
-data class ManifestWorkEntity(
-    @PrimaryKey val id: String,
-    val path: String,
-    val sha256: String,
-    val updatedAt: String
-)
-
 @Entity(tableName = "sync_state")
 data class SyncStateEntity(
     @PrimaryKey val id: String = "default",
-    val libraryId: String? = null,
-    val manifestGeneratedAt: String? = null,
+    val lastSeq: Long = 0,
     val lastSyncStartedAt: Long? = null,
     val lastSyncFinishedAt: Long? = null,
     val lastError: String? = null
@@ -45,8 +36,10 @@ data class WorkEntity(
     val title: String,
     val originalTitle: String?,
     val kind: String,
+    val sourceKind: String,
+    val releaseYear: Int?,
     val tags: String,
-    val createdAt: String,
+    val importedAt: String,
     val updatedAt: String,
     val trackCount: Int,
     val coverAssetId: String?
@@ -67,12 +60,11 @@ data class WorkEntity(
 data class TrackEntity(
     @PrimaryKey val id: String,
     val workId: String,
+    val discNumber: Int,
     val trackIndex: Int,
     val title: String,
     val durationMs: Long,
-    val audioAssetId: String,
-    val spokenLanguage: String?,
-    val contentTags: String
+    val audioAssetId: String
 )
 
 @Entity(tableName = "creators")
@@ -102,7 +94,8 @@ data class CreatorEntity(
 )
 data class WorkCreatorCrossRef(
     val workId: String,
-    val creatorId: String
+    val creatorId: String,
+    val displayOrder: Int
 )
 
 @Entity(
@@ -120,10 +113,10 @@ data class WorkCreatorCrossRef(
 data class AssetEntity(
     @PrimaryKey val id: String,
     val workId: String,
+    val trackId: String?,
     val kind: String,
-    val storageKey: String,
-    val sha256: String,
-    val mimeType: String,
+    val driveFileId: String,
+    val fileName: String?,
     val byteLength: Long,
     val localPath: String?,
     val cachedAt: Long?,

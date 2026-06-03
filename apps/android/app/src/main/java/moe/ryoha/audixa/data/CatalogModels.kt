@@ -1,17 +1,28 @@
 package moe.ryoha.audixa.data
 
-data class SyncManifest(
-    val schemaVersion: Int,
-    val libraryId: String,
-    val generatedAt: String,
-    val works: List<ManifestWork>
+data class SyncChangesResponse(
+    val latestSeq: Long,
+    val changes: List<SyncChange>,
+    val entities: SyncEntities
 )
 
-data class ManifestWork(
-    val id: String,
-    val path: String,
-    val sha256: String,
-    val updatedAt: String
+data class SyncChange(
+    val seq: Long,
+    val entityType: String,
+    val entityId: String,
+    val operation: String,
+    val changedAt: String,
+    val deviceId: String?
+)
+
+data class SyncEntities(
+    val works: List<WorkRow>,
+    val tracks: List<TrackRow>,
+    val creators: List<CreatorRow>,
+    val workCreators: List<WorkCreatorRow>,
+    val tags: List<TagRow>,
+    val workTags: List<WorkTagRow>,
+    val assets: List<AssetRow>
 )
 
 data class Work(
@@ -19,41 +30,95 @@ data class Work(
     val title: String,
     val originalTitle: String?,
     val kind: String,
+    val sourceKind: String,
+    val releaseYear: Int?,
     val creators: List<Creator>,
     val tracks: List<Track>,
     val assets: List<Asset>,
     val tags: List<String>,
-    val createdAt: String,
+    val importedAt: String,
+    val updatedAt: String
+)
+
+data class WorkRow(
+    val id: String,
+    val title: String,
+    val originalTitle: String?,
+    val kind: String,
+    val sourceKind: String,
+    val releaseYear: Int?,
+    val importedAt: String,
     val updatedAt: String
 )
 
 data class Creator(
     val id: String,
-    val name: String
+    val name: String,
+    val sortName: String? = null
+)
+
+data class CreatorRow(
+    val id: String,
+    val name: String,
+    val sortName: String?,
+    val updatedAt: String
+)
+
+data class WorkCreatorRow(
+    val workId: String,
+    val creatorId: String,
+    val displayOrder: Int
 )
 
 data class Track(
     val id: String,
-    val index: Int,
+    val discNumber: Int,
+    val trackNumber: Int,
+    val title: String,
+    val durationMs: Long,
+    val audioAssetId: String
+)
+
+data class TrackRow(
+    val id: String,
+    val workId: String,
+    val discNumber: Int,
+    val trackNumber: Int,
     val title: String,
     val durationMs: Long,
     val audioAssetId: String,
-    val spokenLanguage: String?,
-    val contentTags: List<String>
+    val updatedAt: String
 )
 
 data class Asset(
     val id: String,
+    val workId: String,
+    val trackId: String?,
     val kind: String,
-    val storageKey: String,
-    val sha256: String,
-    val mimeType: String,
-    val byteLength: Long
+    val driveFileId: String,
+    val fileName: String?,
+    val byteLength: Long?
 )
 
-data class SignedUrl(
-    val url: String,
-    val expiresAt: String
+data class AssetRow(
+    val id: String,
+    val workId: String,
+    val trackId: String?,
+    val kind: String,
+    val driveFileId: String,
+    val fileName: String?,
+    val byteLength: Long?,
+    val updatedAt: String
+)
+
+data class TagRow(
+    val id: String,
+    val name: String
+)
+
+data class WorkTagRow(
+    val workId: String,
+    val tagId: String
 )
 
 data class DeviceRegistration(

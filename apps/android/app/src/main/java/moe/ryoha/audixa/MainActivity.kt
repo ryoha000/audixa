@@ -133,13 +133,15 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.Scope
 import coil.request.ImageRequest
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import moe.ryoha.audixa.data.BookmarkEntity
 import moe.ryoha.audixa.data.BookmarkRow
-import moe.ryoha.audixa.data.CatalogSyncWorker
 import moe.ryoha.audixa.data.CreatorEntity
 import moe.ryoha.audixa.data.MetadataCandidate
 import moe.ryoha.audixa.data.PlaybackStateEntity
@@ -160,7 +162,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        CatalogSyncWorker.schedule(this)
         setContent {
             AudixaTheme {
                 val viewModel: AudixaViewModel = viewModel()
@@ -202,8 +203,28 @@ class MainActivity : ComponentActivity() {
                         player.release()
                     }
                 }
+                val context = LocalContext.current
+                var driveAccountEmail by remember {
+                    mutableStateOf(GoogleSignIn.getLastSignedInAccount(context)?.email)
+                }
+                val driveSignInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+                    GoogleSignIn.getSignedInAccountFromIntent(result.data)
+                        .addOnSuccessListener { account -> driveAccountEmail = account.email }
+                        .addOnFailureListener { error ->
+                            viewModel.reportPlaybackError("Google Drive接続に失敗しました: ${error.message ?: error.javaClass.simpleName}")
+                        }
+                }
+                val connectDrive = {
+                    val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                        .requestEmail()
+                        .requestScopes(Scope("https://www.googleapis.com/auth/drive.file"))
+                        .build()
+                    driveSignInLauncher.launch(GoogleSignIn.getClient(context, options).signInIntent)
+                }
                 AudixaHome(
                     viewModel = viewModel,
+                    driveAccountEmail = driveAccountEmail,
+                    onConnectDrive = connectDrive,
                     onPlayTrack = playTrackFile,
                     onCurrentPosition = { player.currentPosition.coerceAtLeast(0) },
                     onPause = { player.pause() },
@@ -253,6 +274,8 @@ private enum class ActiveDialog {
 fun AudixaHome(
     modifier: Modifier = Modifier,
     viewModel: AudixaViewModel = viewModel(),
+    driveAccountEmail: String? = null,
+    onConnectDrive: () -> Unit = {},
     onPlayTrack: (File, TrackEntity, Long) -> Unit = { _, _, _ -> },
     onCurrentPosition: () -> Long = { 0L },
     onPause: () -> Unit = {},
@@ -274,6 +297,8 @@ fun AudixaHome(
         state = uiState,
         playerState = playerUiState,
         onSync = viewModel::sync,
+        driveAccountEmail = driveAccountEmail,
+        onConnectDrive = onConnectDrive,
         onSetQuery = viewModel::setQuery,
         onToggleFilter = viewModel::toggleFilter,
         onSelectSmartCollection = viewModel::selectSmartCollection,
@@ -344,6 +369,8 @@ private fun AudixaHomeContent(
     state: AudixaUiState,
     playerState: AudixaUiState,
     onSync: () -> Unit,
+    driveAccountEmail: String?,
+    onConnectDrive: () -> Unit,
     onSetQuery: (String) -> Unit,
     onToggleFilter: (LibraryFilter) -> Unit,
     onSelectSmartCollection: (String?) -> Unit,
@@ -491,6 +518,8 @@ private fun AudixaHomeContent(
                 contentPadding = innerPadding,
                 onBack = { showSettings = false },
                 onSync = onSync,
+                driveAccountEmail = driveAccountEmail,
+                onConnectDrive = onConnectDrive,
                 onOpenDialog = { activeDialogName = it.name },
                 onSetShowTags = onSetShowTags,
                 onSetShowCreatorLabels = onSetShowCreatorLabels,
@@ -3142,7 +3171,7 @@ private fun QueueTrackRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                track.contentTags.ifBlank { track.spokenLanguage ?: "Track" },
+                "Track ${track.trackIndex}",
                 color = AudixaMuted,
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
@@ -3164,6 +3193,8 @@ private fun SettingsScreen(
     contentPadding: PaddingValues,
     onBack: () -> Unit,
     onSync: () -> Unit,
+    driveAccountEmail: String?,
+    onConnectDrive: () -> Unit,
     onOpenDialog: (ActiveDialog) -> Unit,
     onSetShowTags: (Boolean) -> Unit,
     onSetShowCreatorLabels: (Boolean) -> Unit,
@@ -3200,21 +3231,12 @@ private fun SettingsScreen(
             }
         }
         item {
-            SettingsCard {
-                SettingsHeaderRow(
-                    icon = Icons.Filled.CloudDone,
-                    title = "Sync",
-                    detail = state.syncLabel()
-                ) {
-                    Capsule(text = if (state.isSyncing) "Syncing" else "Up to date", filled = true)
-                    TonalButton(
-                        text = "Sync now",
-                        tone = ButtonTone.Secondary,
-                        enabled = !state.isSyncing,
-                        onClick = onSync
-                    )
-                }
-            }
+            SyncSettingsCard(
+                state = state,
+                driveAccountEmail = driveAccountEmail,
+                onSync = onSync,
+                onConnectDrive = onConnectDrive
+            )
         }
         item {
             SettingsCard {
@@ -3332,7 +3354,7 @@ private fun NowPlayingScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        work?.title ?: track?.contentTags ?: "Select a Track",
+                        work?.title ?: track?.title ?: "Select a Track",
                         color = AudixaMuted,
                         style = MaterialTheme.typography.bodyLarge,
                         textAlign = TextAlign.Center,
@@ -3488,28 +3510,36 @@ private fun CoverArt(
     showInitials: Boolean = true
 ) {
     val context = LocalContext.current
-    val coverBitmap = remember(workId) {
+    val localCoverFiles = remember(workId) {
+        workId?.let {
+            listOf(
+                File(context.filesDir, "assets/covers/$it/front.jpg"),
+                File(context.filesDir, "assets/covers/$it/front.png"),
+                File(context.filesDir, "assets/covers/$it/front.webp")
+            )
+        } ?: emptyList()
+    }
+    val localCoverStamp = localCoverFiles.joinToString("|") { file ->
+        if (file.exists()) {
+            "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+        } else {
+            "${file.absolutePath}:missing"
+        }
+    }
+    val coverBitmap = remember(workId, localCoverStamp) {
         workId?.let {
             runCatching {
                 context.assets.open("covers/$it/front.jpg").use { input ->
                     BitmapFactory.decodeStream(input)?.asImageBitmap()
                 }
-            }.getOrNull() ?: runCatching {
-                File(context.filesDir, "assets/covers/$it/front.jpg")
+            }.getOrNull() ?: localCoverFiles.firstNotNullOfOrNull { file ->
+                runCatching {
+                    file
                     .takeIf(File::exists)
                     ?.inputStream()
                     ?.use { input -> BitmapFactory.decodeStream(input)?.asImageBitmap() }
-            }.getOrNull() ?: runCatching {
-                File(context.filesDir, "assets/covers/$it/front.png")
-                    .takeIf(File::exists)
-                    ?.inputStream()
-                    ?.use { input -> BitmapFactory.decodeStream(input)?.asImageBitmap() }
-            }.getOrNull() ?: runCatching {
-                File(context.filesDir, "assets/covers/$it/front.webp")
-                    .takeIf(File::exists)
-                    ?.inputStream()
-                    ?.use { input -> BitmapFactory.decodeStream(input)?.asImageBitmap() }
-            }.getOrNull()
+                }.getOrNull()
+            }
         }
     }
     val palette = remember(title) { coverPalette(title) }
@@ -3756,6 +3786,60 @@ private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
+private fun SyncSettingsCard(
+    state: AudixaUiState,
+    driveAccountEmail: String?,
+    onSync: () -> Unit,
+    onConnectDrive: () -> Unit
+) {
+    SettingsCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.CloudDone, contentDescription = null, tint = AudixaTeal, modifier = Modifier.size(28.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "Sync",
+                    color = AudixaInk,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    state.syncLabel(),
+                    color = AudixaMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Capsule(text = if (state.isSyncing) "Syncing" else "Up to date", filled = true)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TonalButton(
+                text = "Sync now",
+                tone = ButtonTone.Secondary,
+                enabled = !state.isSyncing,
+                modifier = Modifier.weight(1f),
+                onClick = onSync
+            )
+            TonalButton(
+                text = driveAccountEmail ?: "Connect Drive",
+                tone = ButtonTone.Secondary,
+                modifier = Modifier.weight(1f),
+                onClick = onConnectDrive
+            )
+        }
+    }
+}
+
+@Composable
 private fun SettingsHeaderRow(
     icon: ImageVector,
     title: String,
@@ -3769,8 +3853,22 @@ private fun SettingsHeaderRow(
     ) {
         Icon(icon, contentDescription = null, tint = AudixaTeal, modifier = Modifier.size(28.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = AudixaInk, style = MaterialTheme.typography.titleMedium)
-            detail?.let { Text(it, color = AudixaMuted, style = MaterialTheme.typography.bodyMedium) }
+            Text(
+                title,
+                color = AudixaInk,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            detail?.let {
+                Text(
+                    it,
+                    color = AudixaMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
     }
@@ -4368,8 +4466,10 @@ fun AudixaHomePreview() {
         title = "空白とカタルシス",
         originalTitle = "トゲナシトゲアリ",
         kind = "album",
+        sourceKind = "cd",
+        releaseYear = 2026,
         tags = "drama, spoken-word, music",
-        createdAt = "2026-05-31T00:00:00Z",
+        importedAt = "2026-05-31T00:00:00Z",
         updatedAt = "2026-05-31T00:00:00Z",
         trackCount = 8,
         coverAssetId = null
@@ -4377,12 +4477,11 @@ fun AudixaHomePreview() {
     val track = TrackEntity(
         id = "track_1",
         workId = work.id,
+        discNumber = 1,
         trackIndex = 1,
         title = "第2話 まっさらな私たち",
         durationMs = 2_412_000,
-        audioAssetId = "asset_1",
-        spokenLanguage = "ja",
-        contentTags = "episode"
+        audioAssetId = "asset_1"
     )
     val state = AudixaUiState(
         workRows = listOf(
@@ -4419,6 +4518,8 @@ fun AudixaHomePreview() {
             state = state,
             playerState = state,
             onSync = {},
+            driveAccountEmail = null,
+            onConnectDrive = {},
             onSetQuery = {},
             onToggleFilter = {},
             onSelectSmartCollection = {},

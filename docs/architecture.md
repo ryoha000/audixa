@@ -12,26 +12,28 @@ The WinUI 3 desktop app is the primary ingestion surface:
 - use LLMs to rank, enrich, and repair metadata
 - choose and normalize cover assets
 - write the local SQLite library
-- upload catalog and assets to R2
+- upload audio and cover assets to Google Drive
+- publish Work, Track, Creator, Tag, and Asset metadata to Worker/D1
 
 ## Worker
 
 The Cloudflare Worker owns the network boundary:
 
 - authenticate devices
-- serve the sync manifest
-- provide signed upload and download URLs
-- mediate R2 access so mobile clients never hold R2 secrets
+- store catalog metadata in D1
+- serve explicit cursor-based sync changes
+- record physical deletes as delete events in `sync_changes`
 
 ## Android
 
 The Android app is the consumption surface:
 
-- sync catalog and selected assets
+- sync catalog changes after the user presses Sync
+- connect to Google Drive for asset download
 - play audio
 - search and filter works
-- keep background sync bounded and resumable
+- keep playback state local to the device
 
 ## Contracts
 
-OpenAPI describes Worker endpoints. JSON Schema describes durable catalog files stored in R2. The schemas are the more important long-term contract because they define the shape of the personal library.
+OpenAPI describes Worker endpoints. JSON Schema describes the Work payload and sync changes response shared by desktop, Android, and Worker.

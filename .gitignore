@@ -34,3 +34,5 @@ local/dev-audio/
 local/android-mock-assets/
 local/
 tmp/
+secret.md
+.kotlin/

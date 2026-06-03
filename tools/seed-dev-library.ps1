@@ -8,10 +8,6 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = Resolve-Path "$PSScriptRoot\.."
 $localAudioRoot = Join-Path $repoRoot "local\dev-audio"
-$androidAssetsRoot = Join-Path $repoRoot "local\android-mock-assets"
-$androidCatalogRoot = Join-Path $androidAssetsRoot "mock-catalog"
-$androidWorksRoot = Join-Path $androidCatalogRoot "works"
-$androidAudioRoot = Join-Path $androidAssetsRoot "audio"
 
 $audioExtensions = @(".wav", ".flac", ".opus", ".ogg", ".mp3", ".m4a")
 $generatedAt = "2026-06-01T00:00:00+09:00"
@@ -194,11 +190,7 @@ function ConvertTo-JsonFile {
 }
 
 function New-MockCatalog {
-    Clear-DirectoryContents -Path $androidAssetsRoot
-    New-Item -ItemType Directory -Force -Path $androidWorksRoot, $androidAudioRoot | Out-Null
-
     $desktopReleases = @()
-    $manifestWorks = @()
 
     foreach ($release in $sourceReleases) {
         $files = Get-AudioFiles -Release $release
@@ -211,39 +203,16 @@ function New-MockCatalog {
             -DestinationPath (Join-Path (Join-Path $localAudioRoot $release.LocalName) "cover.jpg")
         $assetIndex = 1
         $desktopTracks = @()
-        $workTracks = @()
-        $workAssets = @()
-        $workAudioDir = Join-Path $androidAudioRoot $release.WorkId
-        New-Item -ItemType Directory -Force -Path $workAudioDir | Out-Null
 
         if ($coverPath) {
-            $coverAssetId = "asset_$($release.Id)_cover"
-            $coverStorageKey = "covers/$($release.WorkId)/front.jpg"
-            $coverDestination = Join-Path $androidAssetsRoot $coverStorageKey
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $coverDestination) | Out-Null
-            Copy-Item -LiteralPath $coverPath -Destination $coverDestination -Force
-            $coverFile = Get-Item -LiteralPath $coverPath
-            $workAssets += [ordered]@{
-                id = $coverAssetId
-                kind = "cover_image"
-                storageKey = $coverStorageKey
-                sha256 = (Get-FileHash -LiteralPath $coverPath -Algorithm SHA256).Hash.ToLowerInvariant()
-                mimeType = "image/jpeg"
-                byteLength = $coverFile.Length
-            }
+            $null = Get-Item -LiteralPath $coverPath
         }
 
         foreach ($file in $files) {
             $trackNumber = Get-TrackNumber -Name $file.Name -Fallback $assetIndex
             $title = Get-TrackTitle -Name $file.Name
             $durationMs = Get-DurationMs -Path $file.FullName
-            $assetId = "asset_$($release.Id)_$($trackNumber.ToString("000"))_audio"
             $trackId = "track_$($release.Id)_$($trackNumber.ToString("000"))"
-            $androidFileName = "$($trackNumber.ToString("000"))-$($file.Name)"
-            $storageKey = "audio/$($release.WorkId)/$androidFileName"
-            $androidDestination = Join-Path $androidAudioRoot (Join-Path $release.WorkId $androidFileName)
-
-            Copy-Item -LiteralPath $file.FullName -Destination $androidDestination -Force
 
             $desktopTracks += [ordered]@{
                 id = $trackId
@@ -260,25 +229,6 @@ function New-MockCatalog {
                 playbackPositionSeconds = 0
                 playbackHistory = @()
                 bookmarks = @()
-            }
-
-            $workTracks += [ordered]@{
-                id = $trackId
-                index = $trackNumber
-                title = $title
-                durationMs = $durationMs
-                audioAssetId = $assetId
-                spokenLanguage = $null
-                contentTags = @("music")
-            }
-
-            $workAssets += [ordered]@{
-                id = $assetId
-                kind = "audio"
-                storageKey = $storageKey
-                sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-                mimeType = Get-MimeType -Path $file.FullName
-                byteLength = $file.Length
             }
 
             $assetIndex++
@@ -299,9 +249,9 @@ function New-MockCatalog {
             )
             tags = $release.Tags
             assets = @()
-            releaseKind = "file_import"
+            sourceKind = "local_files"
             genre = "Music"
-            releaseYear = $release.ReleaseYear
+            year = $release.ReleaseYear
             importedAt = $release.ImportedAt
             sourceDrive = "Development mock"
             coverAssetPath = $coverPath
@@ -313,43 +263,7 @@ function New-MockCatalog {
             playbackHistory = @()
             bookmarks = @()
         }
-
-        $workJson = [ordered]@{
-            id = $release.WorkId
-            title = $release.WorkTitle
-            originalTitle = $null
-            kind = "music"
-            creators = @(
-                [ordered]@{
-                    id = $release.CreatorId
-                    name = $release.CreatorName
-                }
-            )
-            tracks = $workTracks
-            assets = $workAssets
-            tags = $release.Tags
-            createdAt = $release.ImportedAt
-            updatedAt = $generatedAt
-        }
-
-        $workPath = Join-Path $androidWorksRoot "$($release.WorkId).json"
-        ConvertTo-JsonFile -InputObject $workJson -Path $workPath
-
-        $manifestWorks += [ordered]@{
-            id = $release.WorkId
-            path = "catalog/works/$($release.WorkId).json"
-            sha256 = (Get-FileHash -LiteralPath $workPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            updatedAt = $generatedAt
-        }
     }
-
-    $manifest = [ordered]@{
-        schemaVersion = 1
-        libraryId = "library_audixa_dev_mock"
-        generatedAt = $generatedAt
-        works = $manifestWorks
-    }
-    ConvertTo-JsonFile -InputObject $manifest -Path (Join-Path $androidCatalogRoot "manifest.json")
 
     return $desktopReleases
 }

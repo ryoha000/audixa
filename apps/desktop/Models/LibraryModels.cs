@@ -13,7 +13,7 @@ public sealed class LibraryWork
     public ObservableCollection<LibraryCreator> Creators { get; set; } = [];
     public ObservableCollection<string> Tags { get; set; } = [];
     public ObservableCollection<LibraryAsset> Assets { get; set; } = [];
-    public string SourceKind { get; set; } = "CD";
+    public string SourceKind { get; set; } = "cd";
     public string? Genre { get; set; }
     public int? Year { get; set; }
     public DateTimeOffset ImportedAt { get; set; } = DateTimeOffset.Now;
@@ -142,11 +142,10 @@ public sealed class LibraryCreator
 public sealed class LibraryAsset
 {
     public string Id { get; set; } = "asset_" + Guid.NewGuid().ToString("n");
-    public string Kind { get; set; } = "metadata";
+    public string Kind { get; set; } = "audio";
     public string Path { get; set; } = "";
-    public string StorageKey { get; set; } = "";
-    public string Sha256 { get; set; } = "";
-    public string MimeType { get; set; } = "application/octet-stream";
+    public string DriveFileId { get; set; } = "";
+    public string FileName { get; set; } = "";
     public long ByteLength { get; set; }
 }
 

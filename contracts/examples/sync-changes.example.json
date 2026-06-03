@@ -1,0 +1,60 @@
+{
+  "latestSeq": 3,
+  "changes": [
+    {
+      "seq": 1,
+      "entityType": "work",
+      "entityId": "work_sample_story_cd",
+      "operation": "upsert",
+      "changedAt": "2026-05-31T00:00:00Z",
+      "deviceId": "device_desktop_sample"
+    },
+    {
+      "seq": 2,
+      "entityType": "asset",
+      "entityId": "asset_sample_story_cd_01_flac",
+      "operation": "upsert",
+      "changedAt": "2026-05-31T00:00:00Z",
+      "deviceId": "device_desktop_sample"
+    },
+    {
+      "seq": 3,
+      "entityType": "track",
+      "entityId": "track_removed",
+      "operation": "delete",
+      "changedAt": "2026-06-01T00:00:00Z",
+      "deviceId": "device_desktop_sample"
+    }
+  ],
+  "entities": {
+    "works": [
+      {
+        "id": "work_sample_story_cd",
+        "title": "Sample Story CD",
+        "originalTitle": null,
+        "kind": "spoken_word",
+        "sourceKind": "cd",
+        "releaseYear": 2026,
+        "importedAt": "2026-05-31T00:00:00Z",
+        "updatedAt": "2026-05-31T00:00:00Z"
+      }
+    ],
+    "tracks": [],
+    "creators": [],
+    "workCreators": [],
+    "tags": [],
+    "workTags": [],
+    "assets": [
+      {
+        "id": "asset_sample_story_cd_01_flac",
+        "workId": "work_sample_story_cd",
+        "trackId": "track_sample_story_cd_01",
+        "kind": "audio",
+        "driveFileId": "drive_audio_file_id",
+        "fileName": "01.flac",
+        "byteLength": 12345678,
+        "updatedAt": "2026-05-31T00:00:00Z"
+      }
+    ]
+  }
+}

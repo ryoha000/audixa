@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://audixa.local/schemas/audixa-sync-changes.schema.json",
+  "title": "Audixa Sync Changes",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["latestSeq", "changes", "entities"],
+  "properties": {
+    "latestSeq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/syncChange"
+      }
+    },
+    "entities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["works", "tracks", "creators", "workCreators", "tags", "workTags", "assets"],
+      "properties": {
+        "works": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/workRow" }
+        },
+        "tracks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/trackRow" }
+        },
+        "creators": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/creatorRow" }
+        },
+        "workCreators": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/workCreatorRow" }
+        },
+        "tags": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/tagRow" }
+        },
+        "workTags": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/workTagRow" }
+        },
+        "assets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/assetRow" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "syncChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "entityType", "entityId", "operation", "changedAt", "deviceId"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "entityType": {
+          "type": "string",
+          "enum": ["work", "track", "creator", "work_creator", "tag", "work_tag", "asset"]
+        },
+        "entityId": { "type": "string", "minLength": 1 },
+        "operation": {
+          "type": "string",
+          "enum": ["upsert", "delete"]
+        },
+        "changedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deviceId": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "workRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "kind", "sourceKind", "importedAt", "updatedAt"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^work_[a-z0-9][a-z0-9_-]*$" },
+        "title": { "type": "string", "minLength": 1 },
+        "originalTitle": { "type": ["string", "null"] },
+        "kind": { "type": "string" },
+        "sourceKind": { "type": "string" },
+        "releaseYear": { "type": ["integer", "null"] },
+        "importedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "trackRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "workId", "discNumber", "trackNumber", "title", "durationMs", "audioAssetId", "updatedAt"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^track_[a-z0-9][a-z0-9_-]*$" },
+        "workId": { "type": "string", "pattern": "^work_[a-z0-9][a-z0-9_-]*$" },
+        "discNumber": { "type": "integer", "minimum": 1 },
+        "trackNumber": { "type": "integer", "minimum": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "audioAssetId": { "type": "string", "pattern": "^asset_[a-z0-9][a-z0-9_-]*$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "creatorRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "updatedAt"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^creator_[a-z0-9][a-z0-9_-]*$" },
+        "name": { "type": "string", "minLength": 1 },
+        "sortName": { "type": ["string", "null"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "workCreatorRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workId", "creatorId", "displayOrder"],
+      "properties": {
+        "workId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "displayOrder": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "tagRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^tag_[a-z0-9][a-z0-9_-]*$" },
+        "name": { "type": "string", "minLength": 1 }
+      }
+    },
+    "workTagRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workId", "tagId"],
+      "properties": {
+        "workId": { "type": "string" },
+        "tagId": { "type": "string" }
+      }
+    },
+    "assetRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "workId", "kind", "driveFileId", "updatedAt"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^asset_[a-z0-9][a-z0-9_-]*$" },
+        "workId": { "type": "string" },
+        "trackId": { "type": ["string", "null"] },
+        "kind": { "type": "string", "enum": ["audio", "cover_image"] },
+        "driveFileId": { "type": "string", "minLength": 1 },
+        "fileName": { "type": ["string", "null"] },
+        "byteLength": { "type": ["integer", "null"], "minimum": 0 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

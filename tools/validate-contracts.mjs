@@ -30,8 +30,8 @@ const checks = [
     example: "work.example.json"
   },
   {
-    schemaId: "https://audixa.local/schemas/audixa-manifest.schema.json",
-    example: "sync-manifest.example.json"
+    schemaId: "https://audixa.local/schemas/audixa-sync-changes.schema.json",
+    example: "sync-changes.example.json"
   }
 ];
 

@@ -46,38 +46,37 @@ Audixa は音楽専用ではなく、所有している音声 Work を取り込�
 ## Contracts and Storage
 
 - [x] Worker HTTP API の OpenAPI 初期 contract
-- [x] R2 catalog / sync 用 JSON Schema 初期 contract
+- [x] D1 catalog / sync 用 JSON Schema 初期 contract
 - [x] contract validation script
-- [x] asset ID、storage key、hash、mime type、byte length の生成規則
-- [x] Desktop から contract 形式の Work JSON と sync manifest を出力
-- [ ] R2 への Work catalog、manifest、audio、cover、booklet のアップロード
-- [ ] manifest の差分更新、世代管理、rollback
+- [x] asset ID、Drive file ID、byte length の生成規則
+- [x] Desktop から Google Drive と D1 catalog へ明示同期
+- [x] sync_changes による差分同期
 - [ ] schema migration と後方互換性ポリシー
 - [ ] catalog とローカル DB の整合性チェック・修復
 
 ## Worker and Cloud Boundary
 
 - [x] `/health` endpoint
-- [x] `/v1/library/manifest` の読み取り
+- [x] `/v1/sync/changes` の読み取り
 - [x] device registration の実装
 - [x] 認証・認可、device token、token rotation
-- [x] signed upload URL の実装
-- [x] signed download URL の実装
-- [x] R2 secrets を Android に置かないアクセス設計
-- [ ] upload 完了確認、hash 検証、manifest publish
+- [x] D1 Work upsert / delete の実装
+- [x] Google Drive file ID を Asset として同期する設計
+- [x] catalog DB secret を Android に置かないアクセス設計
+- [ ] Drive file ID の整合性チェック
 - [ ] rate limit、監査ログ、エラー形式の contract 化
 
 ## Android: Sync, Playback, Search
 
 - [x] Android app scaffold と基本画面
-- [x] device registration と初期同期
-- [x] manifest 取得、Work JSON 取得、ローカル Room cache
-- [x] audio / cover / metadata Asset のオンデマンド取得
+- [x] device registration と明示同期
+- [x] sync changes 取得、ローカル Room cache
+- [x] audio / cover Asset の Google Drive オンデマンド取得
 - [x] オフライン保存、容量上限、削除ポリシー
 - [x] Media3 による実再生、queue、resume、sleep timer
 - [x] Work / Track / Creator / Tag の検索・絞り込み
 - [x] spoken audio 向けの章・長尺 Track UX
-- [x] バックグラウンド同期、失敗再試行、通信量制御
+- [x] 手動同期、失敗表示、通信量制御
 - [ ] Android Auto / Bluetooth / lock screen controls
 
 ## Search and Playback Experience
@@ -114,9 +113,9 @@ Audixa は音楽専用ではなく、所有している音声 Work を取り込�
 ## 初期優先度案
 
 - [x] P0: Desktop の内部モデルを `contracts/` の Work / Track / Creator / Asset に寄せる
-- [x] P0: Desktop から sync manifest と Work JSON を生成する
-- [x] P0: Worker の device registration、signed upload、signed download を実装する
-- [x] P0: Android で manifest 同期、一覧表示、基本再生まで通す
+- [x] P0: Desktop から Google Drive と D1 catalog へ明示同期する
+- [x] P0: Worker の device registration、D1 upsert/delete、sync_changes を実装する
+- [x] P0: Android で sync changes 同期、Drive ダウンロード、一覧表示、基本再生まで通す
 - [x] P1: CD 取り込みの品質検証、FLAC 化、失敗復旧を入れる
 - [x] P1: local folder / ZIP import を入れる
 - [x] P1: Tag / Work kind の編集 UI を入れる

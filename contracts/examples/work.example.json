@@ -3,46 +3,49 @@
   "title": "Sample Story CD",
   "originalTitle": null,
   "kind": "spoken_word",
+  "sourceKind": "cd",
+  "releaseYear": 2026,
   "creators": [
     {
       "id": "creator_sample_circle",
-      "name": "Sample Circle"
+      "name": "Sample Circle",
+      "sortName": "Sample Circle"
     },
     {
       "id": "creator_sample_narrator",
-      "name": "Sample Narrator"
+      "name": "Sample Narrator",
+      "sortName": "Sample Narrator"
     }
   ],
   "tracks": [
     {
       "id": "track_sample_story_cd_01",
-      "index": 1,
+      "discNumber": 1,
+      "trackNumber": 1,
       "title": "Opening",
       "durationMs": 184000,
-      "audioAssetId": "asset_sample_story_cd_01_flac",
-      "spokenLanguage": "ja",
-      "contentTags": ["spoken-word"]
+      "audioAssetId": "asset_sample_story_cd_01_flac"
     }
   ],
   "assets": [
     {
       "id": "asset_sample_story_cd_01_flac",
       "kind": "audio",
-      "storageKey": "audio/work_sample_story_cd/01.flac",
-      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "mimeType": "audio/flac",
+      "trackId": "track_sample_story_cd_01",
+      "driveFileId": "drive_audio_file_id",
+      "fileName": "01.flac",
       "byteLength": 12345678
     },
     {
       "id": "asset_sample_story_cd_cover",
       "kind": "cover_image",
-      "storageKey": "covers/work_sample_story_cd/front.jpg",
-      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "mimeType": "image/jpeg",
+      "trackId": null,
+      "driveFileId": "drive_cover_file_id",
+      "fileName": "front.jpg",
       "byteLength": 123456
     }
   ],
   "tags": ["spoken-word", "cd-import"],
-  "createdAt": "2026-05-31T00:00:00Z",
+  "importedAt": "2026-05-31T00:00:00Z",
   "updatedAt": "2026-05-31T00:00:00Z"
 }

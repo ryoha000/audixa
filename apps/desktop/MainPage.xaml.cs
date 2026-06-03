@@ -24,6 +24,7 @@ public sealed partial class MainPage : Page
     private readonly MusicBrainzDiscMetadataService _discMetadataService = new();
     private readonly ExternalMetadataSearchService _externalMetadataSearchService = new();
     private readonly CoverArtArchiveService _coverArtService = new();
+    private readonly CloudSyncService _cloudSyncService;
     private readonly ObservableCollection<LibraryWork> _works = [];
     private readonly ObservableCollection<LibraryWork> _visibleWorks = [];
     private readonly ObservableCollection<LibraryTrack> _leftTracks = [];
@@ -59,6 +60,7 @@ public sealed partial class MainPage : Page
     public MainPage()
     {
         InitializeComponent();
+        _cloudSyncService = new CloudSyncService(_libraryStore);
 
         var mediaPlayer = new MediaPlayer();
         mediaPlayer.MediaEnded += MediaPlayer_MediaEnded;
@@ -176,6 +178,35 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async void SyncButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Control control)
+        {
+            control.IsEnabled = false;
+        }
+
+        try
+        {
+            var progress = new Progress<string>(SetStatus);
+            SetStatus("同期を開始しています");
+            await _cloudSyncService.SyncAsync(_works.ToList(), progress);
+            await _libraryStore.SaveAsync(_works);
+            SetStatus("同期完了");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("同期に失敗しました");
+            await ShowErrorAsync("同期に失敗しました", ex.Message);
+        }
+        finally
+        {
+            if (sender is Control clickedControl)
+            {
+                clickedControl.IsEnabled = true;
+            }
+        }
+    }
+
     private async Task ImportLocalFilesAsync()
     {
         var choiceDialog = new ContentDialog
@@ -272,7 +303,7 @@ public sealed partial class MainPage : Page
             WorkKind = "other",
             CreatorName = "Unknown creator",
             Creators = [new LibraryCreator { Name = "Unknown creator" }],
-            SourceKind = "file_import",
+            SourceKind = "local_files",
             ImportedAt = DateTimeOffset.Now,
             Tracks = []
         };
@@ -298,7 +329,7 @@ public sealed partial class MainPage : Page
         {
             var kind = GetCompanionAssetKind(assetFile);
             var destination = CopyImportAsset(assetFile, workDirectory, kind, extraIndex);
-            var asset = await ContractCatalogExporter.CreateAssetAsync(work, destination, kind, extraIndex);
+            var asset = LocalAssetFactory.Create(work, destination, kind, extraIndex);
             work.Assets.Add(asset);
             if (kind == "cover_image" && string.IsNullOrWhiteSpace(work.CoverAssetPath))
             {
@@ -327,7 +358,7 @@ public sealed partial class MainPage : Page
 
     private static bool IsImportableCompanionAsset(string path)
     {
-        return Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp" or ".pdf" or ".cue" or ".lrc" or ".txt" or ".json";
+        return Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp";
     }
 
     private static string GetCompanionAssetKind(string path)
@@ -336,11 +367,7 @@ public sealed partial class MainPage : Page
         return Path.GetExtension(path).ToLowerInvariant() switch
         {
             ".jpg" or ".jpeg" or ".png" or ".webp" => "cover_image",
-            ".pdf" => "booklet",
-            ".cue" => "cue_sheet",
-            ".lrc" or ".txt" when fileName.Contains("lyric", StringComparison.Ordinal) || fileName.Contains("歌詞", StringComparison.Ordinal) => "metadata",
-            ".txt" when fileName.Contains("script", StringComparison.Ordinal) || fileName.Contains("台本", StringComparison.Ordinal) => "metadata",
-            _ => "metadata"
+            _ => "cover_image"
         };
     }
 
@@ -2237,6 +2264,7 @@ public sealed partial class MainPage : Page
         try
         {
             await _libraryStore.SaveAsync(_works);
+            await _libraryStore.MarkWorkDeletedAsync(work.Id);
         }
         catch (Exception ex)
         {
@@ -2308,6 +2336,7 @@ public sealed partial class MainPage : Page
         try
         {
             await _libraryStore.SaveAsync(_works);
+            await _libraryStore.UnmarkWorkDeletedAsync(pending.Work.Id);
             ClearPendingDeletedWork();
             SetStatus("ワークを復元しました");
         }

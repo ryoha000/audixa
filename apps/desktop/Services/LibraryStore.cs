@@ -6,8 +6,6 @@ namespace Audixa.Desktop.Services;
 
 public sealed class LibraryStore
 {
-    private readonly ContractCatalogExporter _contractCatalogExporter = new();
-
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         WriteIndented = true,
@@ -21,6 +19,7 @@ public sealed class LibraryStore
     public string WorksPath => Path.Combine(RootPath, "Works");
 
     private string LibraryPath => Path.Combine(RootPath, "library.json");
+    private string DeletedWorksPath => Path.Combine(RootPath, "deleted-works.json");
 
     public async Task<ObservableCollection<LibraryWork>> LoadAsync(CancellationToken cancellationToken = default)
     {
@@ -61,7 +60,6 @@ public sealed class LibraryStore
         }
 
         File.Move(tempPath, LibraryPath, overwrite: true);
-        await _contractCatalogExporter.ExportAsync(RootPath, works.Select(NormalizeWork), cancellationToken);
     }
 
     public string CreateWorkDirectory(string workId)
@@ -83,6 +81,7 @@ public sealed class LibraryStore
             work.WorkKind = "other";
         }
 
+        work.SourceKind = NormalizeSourceKind(work.SourceKind);
         work.Tags = new ObservableCollection<string>(NormalizeTags(work.Tags ?? []));
         work.SearchAliases = new ObservableCollection<string>(NormalizeAliases(work.SearchAliases ?? []));
         work.Creators ??= [];
@@ -118,10 +117,11 @@ public sealed class LibraryStore
                 asset.Id = "asset_" + Guid.NewGuid().ToString("n");
             }
 
-            asset.Kind = string.IsNullOrWhiteSpace(asset.Kind) ? "metadata" : asset.Kind.Trim();
+            asset.Kind = NormalizeAssetKind(asset.Kind);
             asset.Path = string.IsNullOrWhiteSpace(asset.Path) ? "" : asset.Path.Trim();
-            asset.MimeType = string.IsNullOrWhiteSpace(asset.MimeType) ? "application/octet-stream" : asset.MimeType.Trim();
-            asset.StorageKey = string.IsNullOrWhiteSpace(asset.StorageKey) ? "" : asset.StorageKey.Trim();
+            asset.DriveFileId = string.IsNullOrWhiteSpace(asset.DriveFileId) ? "" : asset.DriveFileId.Trim();
+            asset.FileName = string.IsNullOrWhiteSpace(asset.FileName) ? Path.GetFileName(asset.Path) : asset.FileName.Trim();
+            asset.ByteLength = asset.ByteLength <= 0 && File.Exists(asset.Path) ? new FileInfo(asset.Path).Length : Math.Max(0, asset.ByteLength);
         }
 
         work.CreatorName = work.Creators.Count == 0
@@ -157,6 +157,67 @@ public sealed class LibraryStore
             NormalizePlaybackEvents(track.PlaybackHistory ?? [], [track]));
         track.Bookmarks = new ObservableCollection<LibraryBookmark>(
             NormalizeBookmarks(track.Bookmarks ?? [], [track]));
+    }
+
+    private static string NormalizeAssetKind(string kind)
+    {
+        return kind is "audio" or "cover_image" ? kind : "audio";
+    }
+
+    private static string NormalizeSourceKind(string kind)
+    {
+        return kind switch
+        {
+            "CD" or "cd" => "cd",
+            "file_import" or "local_files" => "local_files",
+            "dlsite" => "dlsite",
+            "dmm" => "dmm",
+            _ => "other"
+        };
+    }
+
+    public async Task<IReadOnlyList<string>> LoadDeletedWorkIdsAsync(CancellationToken cancellationToken = default)
+    {
+        if (!File.Exists(DeletedWorksPath))
+        {
+            return [];
+        }
+
+        await using var stream = File.OpenRead(DeletedWorksPath);
+        return await JsonSerializer.DeserializeAsync<List<string>>(stream, SerializerOptions, cancellationToken) ?? [];
+    }
+
+    public async Task MarkWorkDeletedAsync(string workId, CancellationToken cancellationToken = default)
+    {
+        var deleted = (await LoadDeletedWorkIdsAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        deleted.Add(workId);
+        await SaveDeletedWorkIdsAsync(deleted, cancellationToken);
+    }
+
+    public async Task ClearDeletedWorkIdsAsync(IEnumerable<string> workIds, CancellationToken cancellationToken = default)
+    {
+        var remove = workIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var deleted = (await LoadDeletedWorkIdsAsync(cancellationToken))
+            .Where(workId => !remove.Contains(workId))
+            .ToList();
+        await SaveDeletedWorkIdsAsync(deleted, cancellationToken);
+    }
+
+    public async Task UnmarkWorkDeletedAsync(string workId, CancellationToken cancellationToken = default)
+    {
+        await ClearDeletedWorkIdsAsync([workId], cancellationToken);
+    }
+
+    private async Task SaveDeletedWorkIdsAsync(IEnumerable<string> workIds, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(RootPath);
+        var tempPath = DeletedWorksPath + ".tmp";
+        await using (var stream = File.Create(tempPath))
+        {
+            await JsonSerializer.SerializeAsync(stream, workIds.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(id => id).ToList(), SerializerOptions, cancellationToken);
+        }
+
+        File.Move(tempPath, DeletedWorksPath, overwrite: true);
     }
 
     private static IEnumerable<string> NormalizeTags(IEnumerable<string> tags)

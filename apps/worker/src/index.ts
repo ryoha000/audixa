@@ -1,63 +1,580 @@
 export interface Env {
-  AUDIXA_BUCKET: R2Bucket;
+  AUDIXA_DB: D1Database;
   DEVICE_TOKEN_SECRET?: string;
 }
 
 type DevicePlatform = "desktop" | "android";
-
-type TokenPurpose = "device" | "asset_upload" | "asset_download";
+type TokenPurpose = "device";
+type SyncOperation = "upsert" | "delete";
 
 type SignedTokenPayload = {
   purpose: TokenPurpose;
   exp: number;
-  deviceId?: string;
-  storageKey?: string;
-  contentType?: string;
-  byteLength?: number;
-  sha256?: string;
+  deviceId: string;
 };
 
-type ManifestWork = {
+type DeviceContext = {
+  deviceId: string;
+};
+
+type Creator = {
   id: string;
-  path: string;
-  sha256?: string;
+  name: string;
+  sortName?: string | null;
+};
+
+type Track = {
+  id: string;
+  workId?: string;
+  discNumber: number;
+  trackNumber: number;
+  title: string;
+  durationMs: number;
+  audioAssetId: string;
   updatedAt?: string;
 };
 
-type Manifest = {
-  schemaVersion?: number;
-  libraryId?: string;
-  generatedAt?: string;
-  works?: ManifestWork[];
+type Asset = {
+  id: string;
+  workId?: string;
+  trackId?: string | null;
+  kind: "audio" | "cover_image";
+  driveFileId: string;
+  fileName?: string | null;
+  byteLength?: number | null;
+  updatedAt?: string;
 };
 
 type Work = {
-  id?: string;
-  title?: string;
+  id: string;
+  title: string;
   originalTitle?: string | null;
-  kind?: string;
-  creators?: Array<{ id?: string; name?: string }>;
-  tags?: string[];
-  createdAt?: string;
+  kind: string;
+  sourceKind?: string | null;
+  releaseYear?: number | null;
+  importedAt?: string | null;
   updatedAt?: string;
-  tracks?: Array<{
-    id?: string;
-    index?: number;
-    title?: string;
-    durationMs?: number;
-    audioAssetId?: string;
-    spokenLanguage?: string | null;
-    contentTags?: string[];
-  }>;
-  assets?: Array<{
-    id?: string;
-    kind?: string;
-    storageKey?: string;
-    sha256?: string;
-    mimeType?: string;
-    byteLength?: number;
-  }>;
+  creators: Creator[];
+  tracks: Track[];
+  assets: Asset[];
+  tags: string[];
 };
+
+type SyncChangeRow = {
+  seq: number;
+  entity_type: string;
+  entity_id: string;
+  operation: SyncOperation;
+  changed_at: string;
+  device_id: string | null;
+};
+
+const jsonHeaders = {
+  "content-type": "application/json; charset=utf-8"
+};
+
+const tokenLifetimeSeconds = 60 * 60 * 24 * 90;
+const workKindValues = new Set(["music", "spoken_word", "drama", "asmr", "audiobook", "sound_effect", "other"]);
+const sourceKindValues = new Set(["cd", "local_files", "dlsite", "dmm", "other"]);
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    try {
+      return await route(request, env);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unexpected error.";
+      return errorJson("internal_error", message, 500);
+    }
+  }
+};
+
+async function route(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+
+  if (request.method === "GET" && url.pathname === "/health") {
+    return Response.json({ ok: true }, { headers: jsonHeaders });
+  }
+
+  if (request.method === "POST" && url.pathname === "/v1/devices/register") {
+    return registerDevice(request, env);
+  }
+
+  const device = await requireDevice(request, env);
+  if (!device.ok) {
+    return device.response;
+  }
+
+  if (request.method === "GET" && url.pathname === "/v1/sync/changes") {
+    return getSyncChanges(url, env);
+  }
+
+  const workMatch = url.pathname.match(/^\/v1\/works\/(work_[a-z0-9][a-z0-9_-]*)$/);
+  if (request.method === "GET" && workMatch) {
+    return getWork(workMatch[1], env);
+  }
+  if (request.method === "PUT" && workMatch) {
+    return putWork(workMatch[1], request, env, device.value);
+  }
+  if (request.method === "DELETE" && workMatch) {
+    return deleteWork(workMatch[1], env, device.value);
+  }
+
+  if (request.method === "POST" && url.pathname === "/v1/metadata/search") {
+    return searchMetadata(request);
+  }
+
+  return errorJson("not_found", "Endpoint not found.", 404);
+}
+
+async function registerDevice(request: Request, env: Env): Promise<Response> {
+  const body = await readJson(request);
+  const deviceName = typeof body.deviceName === "string" ? body.deviceName.trim() : "";
+  const platform = body.platform as DevicePlatform;
+  if (!deviceName || (platform !== "desktop" && platform !== "android")) {
+    return errorJson("invalid_request", "deviceName and platform are required.", 400);
+  }
+
+  const deviceId = `device_${platform}_${crypto.randomUUID().replaceAll("-", "")}`;
+  const expiresAt = new Date(Date.now() + tokenLifetimeSeconds * 1000);
+  const deviceToken = await signToken(
+    {
+      purpose: "device",
+      deviceId,
+      exp: Math.floor(expiresAt.getTime() / 1000)
+    },
+    env
+  );
+  const tokenHash = await sha256Hex(new TextEncoder().encode(deviceToken));
+  const now = new Date().toISOString();
+
+  await env.AUDIXA_DB.prepare(
+    `INSERT INTO devices (id, platform, name, token_hash, registered_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).bind(deviceId, platform, deviceName, tokenHash, now, now).run();
+
+  return Response.json({ deviceId, deviceToken, expiresAt: expiresAt.toISOString() }, { headers: jsonHeaders });
+}
+
+async function getSyncChanges(url: URL, env: Env): Promise<Response> {
+  const since = Number(url.searchParams.get("since") ?? "0");
+  if (!Number.isSafeInteger(since) || since < 0) {
+    return errorJson("invalid_request", "since must be a non-negative integer.", 400);
+  }
+
+  const changes = await env.AUDIXA_DB.prepare(
+    `SELECT seq, entity_type, entity_id, operation, changed_at, device_id
+     FROM sync_changes
+     WHERE seq > ?
+     ORDER BY seq ASC
+     LIMIT 1000`
+  ).bind(since).all<SyncChangeRow>();
+
+  const rows = changes.results ?? [];
+  const latestSeq = await getLatestSeq(env);
+  const ids = collectUpsertIds(rows);
+  const entities = {
+    works: await selectByIds(env, "works", "id", ids.works),
+    tracks: await selectByIds(env, "tracks", "id", ids.tracks),
+    creators: await selectByIds(env, "creators", "id", ids.creators),
+    workCreators: await selectWorkCreators(env, ids.workCreators),
+    tags: await selectByIds(env, "tags", "id", ids.tags),
+    workTags: await selectWorkTags(env, ids.workTags),
+    assets: await selectByIds(env, "assets", "id", ids.assets)
+  };
+
+  return Response.json({
+    latestSeq,
+    changes: rows.map(toSyncChange),
+    entities
+  }, { headers: jsonHeaders });
+}
+
+async function getWork(workId: string, env: Env): Promise<Response> {
+  const row = await env.AUDIXA_DB.prepare("SELECT * FROM works WHERE id = ?").bind(workId).first<Record<string, unknown>>();
+  if (!row) {
+    return errorJson("work_not_found", "Work not found.", 404);
+  }
+
+  const creators = await env.AUDIXA_DB.prepare(
+    `SELECT creators.*
+     FROM creators
+     INNER JOIN work_creators ON work_creators.creator_id = creators.id
+     WHERE work_creators.work_id = ?
+     ORDER BY work_creators.display_order, creators.name COLLATE NOCASE`
+  ).bind(workId).all();
+  const tracks = await env.AUDIXA_DB.prepare(
+    "SELECT * FROM tracks WHERE work_id = ? ORDER BY disc_number, track_number, id"
+  ).bind(workId).all();
+  const assets = await env.AUDIXA_DB.prepare(
+    "SELECT * FROM assets WHERE work_id = ? ORDER BY kind, id"
+  ).bind(workId).all();
+  const tags = await env.AUDIXA_DB.prepare(
+    `SELECT tags.*
+     FROM tags
+     INNER JOIN work_tags ON work_tags.tag_id = tags.id
+     WHERE work_tags.work_id = ?
+     ORDER BY tags.name COLLATE NOCASE`
+  ).bind(workId).all();
+
+  return Response.json({
+    work: {
+      ...toCamel(row),
+      creators: (creators.results ?? []).map(toCamel),
+      tracks: (tracks.results ?? []).map(toCamel),
+      assets: (assets.results ?? []).map(toCamel),
+      tags: (tags.results ?? []).map((tag) => String((tag as Record<string, unknown>).name))
+    }
+  }, { headers: jsonHeaders });
+}
+
+async function putWork(workId: string, request: Request, env: Env, device: DeviceContext): Promise<Response> {
+  const body = await readJson(request) as unknown as Work;
+  const validationError = validateWork(workId, body);
+  if (validationError) {
+    return errorJson("invalid_work", validationError, 400);
+  }
+
+  const existing = await readExistingWorkGraph(workId, env);
+  const now = new Date().toISOString();
+  const importedAt = normalizeDateTime(body.importedAt) ?? now;
+  const updatedAt = now;
+  const sourceKind = sourceKindValues.has(body.sourceKind ?? "") ? body.sourceKind! : "other";
+
+  const normalizedTags = Array.from(new Set(body.tags.map((tag) => tag.trim()).filter(Boolean)));
+  const tagRows = normalizedTags.map((name) => ({ id: `tag_${normalizeId(name)}`, name }));
+  const nextTrackIds = new Set(body.tracks.map((track) => track.id));
+  const nextAssetIds = new Set(body.assets.map((asset) => asset.id));
+  const nextCreatorIds = new Set(body.creators.map((creator) => creator.id));
+  const nextWorkCreatorIds = new Set(body.creators.map((creator) => compositeId(workId, creator.id)));
+  const nextTagIds = new Set(tagRows.map((tag) => tag.id));
+  const nextWorkTagIds = new Set(tagRows.map((tag) => compositeId(workId, tag.id)));
+
+  const statements: D1PreparedStatement[] = [
+    env.AUDIXA_DB.prepare(
+      `INSERT INTO works (id, title, original_title, kind, source_kind, release_year, imported_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         title = excluded.title,
+         original_title = excluded.original_title,
+         kind = excluded.kind,
+         source_kind = excluded.source_kind,
+         release_year = excluded.release_year,
+         imported_at = excluded.imported_at,
+         updated_at = excluded.updated_at`
+    ).bind(workId, body.title.trim(), body.originalTitle ?? null, body.kind, sourceKind, body.releaseYear ?? null, importedAt, updatedAt),
+    changeStatement(env, "work", workId, "upsert", device.deviceId, updatedAt)
+  ];
+
+  for (const creator of body.creators) {
+    statements.push(
+      env.AUDIXA_DB.prepare(
+        `INSERT INTO creators (id, name, sort_name, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           sort_name = excluded.sort_name,
+           updated_at = excluded.updated_at`
+      ).bind(creator.id, creator.name.trim(), creator.sortName ?? creator.name.trim(), updatedAt),
+      changeStatement(env, "creator", creator.id, "upsert", device.deviceId, updatedAt)
+    );
+  }
+
+  body.creators.forEach((creator, index) => {
+    const entityId = compositeId(workId, creator.id);
+    statements.push(
+      env.AUDIXA_DB.prepare(
+        `INSERT INTO work_creators (work_id, creator_id, display_order)
+         VALUES (?, ?, ?)
+         ON CONFLICT(work_id, creator_id) DO UPDATE SET display_order = excluded.display_order`
+      ).bind(workId, creator.id, index),
+      changeStatement(env, "work_creator", entityId, "upsert", device.deviceId, updatedAt)
+    );
+  });
+
+  for (const track of body.tracks) {
+    statements.push(
+      env.AUDIXA_DB.prepare(
+        `INSERT INTO tracks (id, work_id, disc_number, track_number, title, duration_ms, audio_asset_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           work_id = excluded.work_id,
+           disc_number = excluded.disc_number,
+           track_number = excluded.track_number,
+           title = excluded.title,
+           duration_ms = excluded.duration_ms,
+           audio_asset_id = excluded.audio_asset_id,
+           updated_at = excluded.updated_at`
+      ).bind(track.id, workId, track.discNumber, track.trackNumber, track.title.trim(), track.durationMs, track.audioAssetId, updatedAt),
+      changeStatement(env, "track", track.id, "upsert", device.deviceId, updatedAt)
+    );
+  }
+
+  for (const asset of body.assets) {
+    statements.push(
+      env.AUDIXA_DB.prepare(
+        `INSERT INTO assets (id, work_id, track_id, kind, drive_file_id, file_name, byte_length, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           work_id = excluded.work_id,
+           track_id = excluded.track_id,
+           kind = excluded.kind,
+           drive_file_id = excluded.drive_file_id,
+           file_name = excluded.file_name,
+           byte_length = excluded.byte_length,
+           updated_at = excluded.updated_at`
+      ).bind(asset.id, workId, asset.trackId ?? null, asset.kind, asset.driveFileId, asset.fileName ?? null, asset.byteLength ?? null, updatedAt),
+      changeStatement(env, "asset", asset.id, "upsert", device.deviceId, updatedAt)
+    );
+  }
+
+  for (const tag of tagRows) {
+    statements.push(
+      env.AUDIXA_DB.prepare(
+        `INSERT INTO tags (id, name)
+         VALUES (?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name`
+      ).bind(tag.id, tag.name),
+      changeStatement(env, "tag", tag.id, "upsert", device.deviceId, updatedAt),
+      env.AUDIXA_DB.prepare(
+        `INSERT INTO work_tags (work_id, tag_id)
+         VALUES (?, ?)
+         ON CONFLICT(work_id, tag_id) DO NOTHING`
+      ).bind(workId, tag.id),
+      changeStatement(env, "work_tag", compositeId(workId, tag.id), "upsert", device.deviceId, updatedAt)
+    );
+  }
+
+  addDeleteStatements(statements, env, "tracks", "track", "id", existing.trackIds, nextTrackIds, device.deviceId, updatedAt);
+  addDeleteStatements(statements, env, "assets", "asset", "id", existing.assetIds, nextAssetIds, device.deviceId, updatedAt);
+  addDeleteStatements(statements, env, "work_creators", "work_creator", "creator_id", existing.workCreatorIds, nextWorkCreatorIds, device.deviceId, updatedAt, workId);
+  addDeleteStatements(statements, env, "work_tags", "work_tag", "tag_id", existing.workTagIds, nextWorkTagIds, device.deviceId, updatedAt, workId);
+
+  await env.AUDIXA_DB.batch(statements);
+  return Response.json({ ok: true, workId, updatedAt }, { headers: jsonHeaders });
+}
+
+async function deleteWork(workId: string, env: Env, device: DeviceContext): Promise<Response> {
+  const existing = await readExistingWorkGraph(workId, env);
+  const now = new Date().toISOString();
+  const statements: D1PreparedStatement[] = [];
+
+  for (const entityId of existing.trackIds) {
+    statements.push(changeStatement(env, "track", entityId, "delete", device.deviceId, now));
+  }
+  for (const entityId of existing.assetIds) {
+    statements.push(changeStatement(env, "asset", entityId, "delete", device.deviceId, now));
+  }
+  for (const entityId of existing.workCreatorIds) {
+    statements.push(changeStatement(env, "work_creator", entityId, "delete", device.deviceId, now));
+  }
+  for (const entityId of existing.workTagIds) {
+    statements.push(changeStatement(env, "work_tag", entityId, "delete", device.deviceId, now));
+  }
+
+  statements.push(
+    env.AUDIXA_DB.prepare("DELETE FROM work_tags WHERE work_id = ?").bind(workId),
+    env.AUDIXA_DB.prepare("DELETE FROM work_creators WHERE work_id = ?").bind(workId),
+    env.AUDIXA_DB.prepare("DELETE FROM assets WHERE work_id = ?").bind(workId),
+    env.AUDIXA_DB.prepare("DELETE FROM tracks WHERE work_id = ?").bind(workId),
+    env.AUDIXA_DB.prepare("DELETE FROM works WHERE id = ?").bind(workId),
+    changeStatement(env, "work", workId, "delete", device.deviceId, now)
+  );
+
+  await env.AUDIXA_DB.batch(statements);
+  return Response.json({ ok: true, workId, deletedAt: now }, { headers: jsonHeaders });
+}
+
+async function readExistingWorkGraph(workId: string, env: Env): Promise<{
+  trackIds: Set<string>;
+  assetIds: Set<string>;
+  workCreatorIds: Set<string>;
+  workTagIds: Set<string>;
+}> {
+  const [tracks, assets, creators, tags] = await Promise.all([
+    env.AUDIXA_DB.prepare("SELECT id FROM tracks WHERE work_id = ?").bind(workId).all<{ id: string }>(),
+    env.AUDIXA_DB.prepare("SELECT id FROM assets WHERE work_id = ?").bind(workId).all<{ id: string }>(),
+    env.AUDIXA_DB.prepare("SELECT creator_id FROM work_creators WHERE work_id = ?").bind(workId).all<{ creator_id: string }>(),
+    env.AUDIXA_DB.prepare("SELECT tag_id FROM work_tags WHERE work_id = ?").bind(workId).all<{ tag_id: string }>()
+  ]);
+  return {
+    trackIds: new Set((tracks.results ?? []).map((row) => row.id)),
+    assetIds: new Set((assets.results ?? []).map((row) => row.id)),
+    workCreatorIds: new Set((creators.results ?? []).map((row) => compositeId(workId, row.creator_id))),
+    workTagIds: new Set((tags.results ?? []).map((row) => compositeId(workId, row.tag_id)))
+  };
+}
+
+function addDeleteStatements(
+  statements: D1PreparedStatement[],
+  env: Env,
+  tableName: "tracks" | "assets" | "work_creators" | "work_tags",
+  entityType: string,
+  columnName: "id" | "creator_id" | "tag_id",
+  existingIds: Set<string>,
+  nextIds: Set<string>,
+  deviceId: string,
+  now: string,
+  workId?: string
+) {
+  for (const entityId of existingIds) {
+    if (nextIds.has(entityId)) continue;
+    const rawId = entityId.includes(":") ? entityId.split(":")[1] : entityId;
+    const where = workId ? `work_id = ? AND ${columnName} = ?` : `${columnName} = ?`;
+    const bindValues = workId ? [workId, rawId] : [rawId];
+    statements.push(
+      env.AUDIXA_DB.prepare(`DELETE FROM ${tableName} WHERE ${where}`).bind(...bindValues),
+      changeStatement(env, entityType, entityId, "delete", deviceId, now)
+    );
+  }
+}
+
+function changeStatement(env: Env, entityType: string, entityId: string, operation: SyncOperation, deviceId: string | null, changedAt: string): D1PreparedStatement {
+  return env.AUDIXA_DB.prepare(
+    `INSERT INTO sync_changes (entity_type, entity_id, operation, changed_at, device_id)
+     VALUES (?, ?, ?, ?, ?)`
+  ).bind(entityType, entityId, operation, changedAt, deviceId);
+}
+
+function collectUpsertIds(changes: SyncChangeRow[]) {
+  const ids = {
+    works: new Set<string>(),
+    tracks: new Set<string>(),
+    creators: new Set<string>(),
+    workCreators: new Set<string>(),
+    tags: new Set<string>(),
+    workTags: new Set<string>(),
+    assets: new Set<string>()
+  };
+  for (const change of changes) {
+    if (change.operation !== "upsert") continue;
+    switch (change.entity_type) {
+      case "work": ids.works.add(change.entity_id); break;
+      case "track": ids.tracks.add(change.entity_id); break;
+      case "creator": ids.creators.add(change.entity_id); break;
+      case "work_creator": ids.workCreators.add(change.entity_id); break;
+      case "tag": ids.tags.add(change.entity_id); break;
+      case "work_tag": ids.workTags.add(change.entity_id); break;
+      case "asset": ids.assets.add(change.entity_id); break;
+    }
+  }
+  return ids;
+}
+
+async function selectByIds(env: Env, tableName: string, columnName: string, ids: Set<string>): Promise<Record<string, unknown>[]> {
+  if (ids.size === 0) return [];
+  const values = Array.from(ids);
+  const placeholders = values.map(() => "?").join(", ");
+  const result = await env.AUDIXA_DB.prepare(`SELECT * FROM ${tableName} WHERE ${columnName} IN (${placeholders})`).bind(...values).all();
+  return (result.results ?? []).map(toCamel);
+}
+
+async function selectWorkCreators(env: Env, ids: Set<string>): Promise<Record<string, unknown>[]> {
+  const rows: Record<string, unknown>[] = [];
+  for (const id of ids) {
+    const [workId, creatorId] = id.split(":");
+    const row = await env.AUDIXA_DB.prepare("SELECT * FROM work_creators WHERE work_id = ? AND creator_id = ?").bind(workId, creatorId).first();
+    if (row) rows.push(toCamel(row));
+  }
+  return rows;
+}
+
+async function selectWorkTags(env: Env, ids: Set<string>): Promise<Record<string, unknown>[]> {
+  const rows: Record<string, unknown>[] = [];
+  for (const id of ids) {
+    const [workId, tagId] = id.split(":");
+    const row = await env.AUDIXA_DB.prepare("SELECT * FROM work_tags WHERE work_id = ? AND tag_id = ?").bind(workId, tagId).first();
+    if (row) rows.push(toCamel(row));
+  }
+  return rows;
+}
+
+async function getLatestSeq(env: Env): Promise<number> {
+  const row = await env.AUDIXA_DB.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_changes").first<{ seq: number }>();
+  return Number(row?.seq ?? 0);
+}
+
+function toSyncChange(row: SyncChangeRow) {
+  return {
+    seq: row.seq,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    operation: row.operation,
+    changedAt: row.changed_at,
+    deviceId: row.device_id
+  };
+}
+
+function validateWork(workId: string, work: Work): string | null {
+  if (!work || typeof work !== "object") return "Work body is required.";
+  if (work.id !== workId) return "Work id must match the path.";
+  if (!work.title?.trim()) return "title is required.";
+  if (!work.kind || !workKindValues.has(work.kind)) return "kind is invalid.";
+  if (work.sourceKind !== undefined && work.sourceKind !== null && !sourceKindValues.has(work.sourceKind)) return "sourceKind is invalid.";
+  if (work.releaseYear !== undefined && work.releaseYear !== null && (!Number.isSafeInteger(work.releaseYear) || work.releaseYear < 1)) return "releaseYear is invalid.";
+  if (!Array.isArray(work.creators) || work.creators.length === 0) return "creators is required.";
+  if (!Array.isArray(work.tracks) || work.tracks.length === 0) return "tracks is required.";
+  if (!Array.isArray(work.assets)) return "assets is required.";
+  if (!Array.isArray(work.tags)) return "tags is required.";
+
+  for (const creator of work.creators) {
+    if (!creator.id?.startsWith("creator_") || !creator.name?.trim()) return "creator entries require id and name.";
+  }
+  const assetIds = new Set(work.assets.map((asset) => asset.id));
+  for (const track of work.tracks) {
+    if (!track.id?.startsWith("track_") || !Number.isSafeInteger(track.discNumber) || track.discNumber < 1 || !Number.isSafeInteger(track.trackNumber) || track.trackNumber < 1 || !track.title?.trim() || !track.audioAssetId?.startsWith("asset_")) {
+      return "track entries require id, discNumber, trackNumber, title, and audioAssetId.";
+    }
+    if (!assetIds.has(track.audioAssetId)) return "track audioAssetId must reference an asset in the same work.";
+  }
+  for (const asset of work.assets) {
+    if (!asset.id?.startsWith("asset_") || (asset.kind !== "audio" && asset.kind !== "cover_image") || !asset.driveFileId?.trim()) {
+      return "asset entries require id, kind, and driveFileId.";
+    }
+    if (asset.trackId && !work.tracks.some((track) => track.id === asset.trackId)) {
+      return "asset trackId must reference a track in the same work.";
+    }
+  }
+  return null;
+}
+
+async function searchMetadata(request: Request): Promise<Response> {
+  const body = await readJson(request);
+  const keyword = typeof body.keyword === "string" ? body.keyword.trim() : "";
+  if (!keyword) {
+    return errorJson("invalid_request", "keyword is required.", 400);
+  }
+
+  const trackCount = Number.isSafeInteger(body.trackCount) && Number(body.trackCount) >= 0 ? Number(body.trackCount) : undefined;
+  const durations = Array.isArray(body.trackDurationsSeconds)
+    ? body.trackDurationsSeconds
+      .map((value) => Number(value))
+      .filter((value) => Number.isSafeInteger(value) && value >= 0)
+    : [];
+
+  const searches = await Promise.allSettled([
+    searchMusicBrainz(keyword, trackCount, durations),
+    searchBangumi(keyword, trackCount),
+    searchVgmdb(keyword, trackCount)
+  ]);
+  const candidates = searches
+    .flatMap((result) => result.status === "fulfilled" ? result.value : [])
+    .map(normalizeMetadataCandidateText)
+    .filter((candidate) => candidate.title.trim().length > 0)
+    .filter((candidate) => matchesRequestedTrackCount(candidate, trackCount))
+    .map((candidate) => ({
+      ...candidate,
+      tags: Array.from(new Set(candidate.tags.map((tag) => normalizeToken(tag)).filter(Boolean)))
+    }))
+    .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+
+  const unique = new Map<string, MetadataCandidate>();
+  for (const candidate of candidates) {
+    const key = `${candidate.source}:${candidate.sourceId}`;
+    if (!unique.has(key)) unique.set(key, candidate);
+  }
+
+  return Response.json({ candidates: Array.from(unique.values()).slice(0, 12) }, { headers: jsonHeaders });
+}
 
 type MetadataTrackCandidate = {
   index: number;
@@ -87,254 +604,20 @@ type MetadataCandidate = {
   reason: string;
 };
 
-const jsonHeaders = {
-  "content-type": "application/json; charset=utf-8"
-};
-
-const manifestKey = "catalog/sync-manifest.json";
-const tokenLifetimeSeconds = 60 * 60 * 24 * 90;
-const signedUrlLifetimeSeconds = 60 * 10;
-const sha256Pattern = /^[a-f0-9]{64}$/;
-const storageKeyPattern = /^(audio|covers|booklets|cue|metadata|catalog)\//;
-const workKindValues = new Set(["music", "spoken_word", "drama", "asmr", "audiobook", "sound_effect", "other"]);
-
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    try {
-      return await route(request, env);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Unexpected error.";
-      return errorJson("internal_error", message, 500);
-    }
-  }
-};
-
-async function route(request: Request, env: Env): Promise<Response> {
-  const url = new URL(request.url);
-
-  if (request.method === "GET" && url.pathname === "/health") {
-    return Response.json({ ok: true }, { headers: jsonHeaders });
-  }
-
-  if (request.method === "POST" && url.pathname === "/v1/devices/register") {
-    return registerDevice(request, env);
-  }
-
-  if (request.method === "PUT" && url.pathname === "/v1/assets/proxy/upload") {
-    return proxyUpload(request, env);
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/assets/proxy/download") {
-    return proxyDownload(request, env);
-  }
-
-  const device = await requireDevice(request, env);
-  if (!device.ok) {
-    return device.response;
-  }
-
-  if (request.method === "GET" && url.pathname === "/v1/library/manifest") {
-    return getManifest(env);
-  }
-
-  const workMatch = url.pathname.match(/^\/v1\/works\/(work_[a-z0-9][a-z0-9_-]*)$/);
-  if (request.method === "GET" && workMatch) {
-    return getWork(workMatch[1], env);
-  }
-  if (request.method === "PUT" && workMatch) {
-    return putWork(workMatch[1], request, env);
-  }
-
-  if (request.method === "POST" && url.pathname === "/v1/metadata/search") {
-    return searchMetadata(request);
-  }
-
-  if (request.method === "POST" && url.pathname === "/v1/assets/upload-url") {
-    return createAssetUploadUrl(request, env, url);
-  }
-
-  const downloadMatch = url.pathname.match(/^\/v1\/assets\/(asset_[a-z0-9][a-z0-9_-]*)\/download-url$/);
-  if (request.method === "GET" && downloadMatch) {
-    return createAssetDownloadUrl(downloadMatch[1], env, url);
-  }
-
-  return errorJson("not_found", "Endpoint not found.", 404);
-}
-
-async function registerDevice(request: Request, env: Env): Promise<Response> {
-  const body = await readJson(request);
-  const deviceName = typeof body.deviceName === "string" ? body.deviceName.trim() : "";
-  const platform = body.platform as DevicePlatform;
-  if (!deviceName || (platform !== "desktop" && platform !== "android")) {
-    return errorJson("invalid_request", "deviceName and platform are required.", 400);
-  }
-
-  const deviceId = `device_${platform}_${crypto.randomUUID().replaceAll("-", "")}`;
-  const expiresAt = new Date(Date.now() + tokenLifetimeSeconds * 1000);
-  const deviceToken = await signToken(
-    {
-      purpose: "device",
-      deviceId,
-      exp: Math.floor(expiresAt.getTime() / 1000)
-    },
-    env
-  );
-
-  await env.AUDIXA_BUCKET.put(`devices/${deviceId}.json`, JSON.stringify({
-    deviceId,
-    deviceName,
-    platform,
-    registeredAt: new Date().toISOString(),
-    expiresAt: expiresAt.toISOString()
-  }), {
-    httpMetadata: { contentType: "application/json; charset=utf-8" }
-  });
-
-  return Response.json({ deviceId, deviceToken, expiresAt: expiresAt.toISOString() }, { headers: jsonHeaders });
-}
-
-async function getManifest(env: Env): Promise<Response> {
-  const object = await env.AUDIXA_BUCKET.get(manifestKey);
-  if (!object) {
-    return Response.json(
-      {
-        schemaVersion: 1,
-        libraryId: "library_personal",
-        generatedAt: new Date(0).toISOString(),
-        works: []
-      },
-      { headers: jsonHeaders }
-    );
-  }
-
-  return new Response(object.body, {
-    headers: {
-      ...jsonHeaders,
-      etag: object.httpEtag
-    }
-  });
-}
-
-async function getWork(workId: string, env: Env): Promise<Response> {
-  const manifest = await readManifest(env);
-  const entry = manifest.works?.find((work) => work.id === workId);
-  const key = entry?.path ?? `catalog/works/${workId}.json`;
-  const object = await env.AUDIXA_BUCKET.get(key);
-  if (!object) {
-    return errorJson("work_not_found", "Work not found.", 404);
-  }
-
-  return new Response(object.body, {
-    headers: {
-      ...jsonHeaders,
-      etag: object.httpEtag
-    }
-  });
-}
-
-async function putWork(workId: string, request: Request, env: Env): Promise<Response> {
-  const body = await readJson(request) as Work;
-  const validationError = validateWork(workId, body);
-  if (validationError) {
-    return errorJson("invalid_work", validationError, 400);
-  }
-
-  const updatedAt = new Date().toISOString();
-  body.updatedAt = updatedAt;
-  const path = `catalog/works/${workId}.json`;
-  const serialized = JSON.stringify(body, null, 2);
-  const data = new TextEncoder().encode(serialized);
-  const sha256 = await sha256Hex(data);
-
-  await env.AUDIXA_BUCKET.put(path, data, {
-    httpMetadata: { contentType: "application/json; charset=utf-8" },
-    customMetadata: { sha256 }
-  });
-
-  const manifest = await readManifest(env);
-  const works = manifest.works ?? [];
-  const existing = works.find((work) => work.id === workId);
-  if (existing) {
-    existing.path = path;
-    existing.sha256 = sha256;
-    existing.updatedAt = updatedAt;
-  } else {
-    works.push({ id: workId, path, sha256, updatedAt });
-  }
-
-  const nextManifest = {
-    schemaVersion: manifest.schemaVersion ?? 1,
-    libraryId: manifest.libraryId ?? "library_personal",
-    generatedAt: updatedAt,
-    works: works.sort((a, b) => a.id.localeCompare(b.id))
-  };
-  await env.AUDIXA_BUCKET.put(manifestKey, JSON.stringify(nextManifest, null, 2), {
-    httpMetadata: { contentType: "application/json; charset=utf-8" }
-  });
-
-  return Response.json({ ok: true, workId, path, sha256, updatedAt }, { headers: jsonHeaders });
-}
-
-async function searchMetadata(request: Request): Promise<Response> {
-  const body = await readJson(request);
-  const keyword = typeof body.keyword === "string" ? body.keyword.trim() : "";
-  if (!keyword) {
-    return errorJson("invalid_request", "keyword is required.", 400);
-  }
-
-  const trackCount = Number.isSafeInteger(body.trackCount) && Number(body.trackCount) >= 0 ? Number(body.trackCount) : undefined;
-  const durations = Array.isArray(body.trackDurationsSeconds)
-    ? body.trackDurationsSeconds
-        .map((value) => Number(value))
-        .filter((value) => Number.isSafeInteger(value) && value >= 0)
-    : [];
-
-  const searches = await Promise.allSettled([
-    searchMusicBrainz(keyword, trackCount, durations),
-    searchBangumi(keyword, trackCount),
-    searchVgmdb(keyword, trackCount)
-  ]);
-  const candidates = searches
-    .flatMap((result) => result.status === "fulfilled" ? result.value : [])
-    .map(normalizeMetadataCandidateText)
-    .filter((candidate) => candidate.title.trim().length > 0)
-    .filter((candidate) => matchesRequestedTrackCount(candidate, trackCount))
-    .map((candidate) => ({
-      ...candidate,
-      tags: Array.from(new Set(candidate.tags.map((tag) => normalizeToken(tag)).filter(Boolean)))
-    }))
-    .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
-
-  const unique = new Map<string, MetadataCandidate>();
-  for (const candidate of candidates) {
-    const key = `${candidate.source}:${candidate.sourceId}`;
-    if (!unique.has(key)) {
-      unique.set(key, candidate);
-    }
-  }
-
-  return Response.json({ candidates: Array.from(unique.values()).slice(0, 12) }, { headers: jsonHeaders });
-}
-
 async function searchMusicBrainz(keyword: string, trackCount: number | undefined, durations: number[]): Promise<MetadataCandidate[]> {
   const searchUrl = new URL("https://musicbrainz.org/ws/2/release/");
   searchUrl.searchParams.set("query", keyword);
   searchUrl.searchParams.set("fmt", "json");
   searchUrl.searchParams.set("limit", "8");
   const search = await fetch(searchUrl, { headers: metadataHeaders() });
-  if (!search.ok) {
-    return [];
-  }
+  if (!search.ok) return [];
 
   const root = asRecord(await search.json());
   const releases = getArray(root, "releases").slice(0, 6);
   const candidates: MetadataCandidate[] = [];
   for (const release of releases) {
     const releaseId = getString(release, "id");
-    if (!releaseId) {
-      continue;
-    }
-
+    if (!releaseId) continue;
     const detailUrl = new URL(`https://musicbrainz.org/ws/2/release/${encodeURIComponent(releaseId)}`);
     detailUrl.searchParams.set("inc", "recordings+artist-credits+media+release-groups+labels+genres+tags");
     detailUrl.searchParams.set("fmt", "json");
@@ -362,42 +645,26 @@ async function searchMusicBrainz(keyword: string, trackCount: number | undefined
       reason: "MusicBrainz search candidate"
     });
   }
-
   return candidates;
 }
 
 async function searchBangumi(keyword: string, trackCount: number | undefined): Promise<MetadataCandidate[]> {
   const search = await fetch("https://api.bgm.tv/v0/search/subjects?limit=8", {
     method: "POST",
-    headers: {
-      ...metadataHeaders(),
-      "content-type": "application/json; charset=utf-8"
-    },
+    headers: { ...metadataHeaders(), "content-type": "application/json; charset=utf-8" },
     body: JSON.stringify({ keyword, filter: { type: [3] } })
   });
-  if (!search.ok) {
-    return [];
-  }
-
+  if (!search.ok) return [];
   const root = asRecord(await search.json());
   const subjects = getArray(root, "data").slice(0, 5);
   const candidates: MetadataCandidate[] = [];
   for (const subject of subjects) {
     const id = getNumber(subject, "id");
-    if (id === undefined) {
-      continue;
-    }
-
+    if (id === undefined) continue;
     const detail = await fetch(`https://api.bgm.tv/v0/subjects/${id}`, { headers: metadataHeaders() });
-    if (!detail.ok) {
-      continue;
-    }
-
+    if (!detail.ok) continue;
     const detailRoot = asRecord(await detail.json());
-    if (getNumber(detailRoot, "type") !== 3) {
-      continue;
-    }
-
+    if (getNumber(detailRoot, "type") !== 3) continue;
     const title = normalizeRequired(getString(detailRoot, "name"), "Untitled work");
     const infobox = readBangumiInfobox(detailRoot);
     const creatorName = normalizeRequired(firstInfoboxValue(infobox, ["艺术家", "アーティスト", "artist"]), "Unknown creator");
@@ -421,18 +688,13 @@ async function searchBangumi(keyword: string, trackCount: number | undefined): P
 
 async function searchVgmdb(keyword: string, trackCount: number | undefined): Promise<MetadataCandidate[]> {
   const response = await fetch(`https://vgmdb.info/search/albums/${encodeURIComponent(keyword)}?format=json`, { headers: metadataHeaders() });
-  if (!response.ok) {
-    return [];
-  }
-
+  if (!response.ok) return [];
   const root = asRecord(await response.json());
   return getArray(root, "albums").slice(0, 8).flatMap((album): MetadataCandidate[] => {
     const sourceId = getString(album, "link")?.split("/").filter(Boolean).pop();
     const titles = getRecord(album, "titles");
     const title = getString(titles, "ja") ?? getString(titles, "en") ?? getString(titles, "ja-latn") ?? getString(album, "name");
-    if (!sourceId || !title) {
-      return [];
-    }
+    if (!sourceId || !title) return [];
     const separator = title.indexOf(" / ");
     const releaseTitle = separator > 0 ? title.slice(0, separator).trim() : title.trim();
     const creatorName = separator > 0 ? title.slice(separator + 3).trim() : "Unknown creator";
@@ -452,178 +714,11 @@ async function searchVgmdb(keyword: string, trackCount: number | undefined): Pro
   });
 }
 
-async function createAssetUploadUrl(request: Request, env: Env, url: URL): Promise<Response> {
-  const body = await readJson(request);
-  const storageKey = typeof body.storageKey === "string" ? body.storageKey.trim() : "";
-  const contentType = typeof body.contentType === "string" ? body.contentType.trim() : "";
-  const byteLength = Number(body.byteLength);
-  const sha256 = typeof body.sha256 === "string" ? body.sha256.trim() : "";
-
-  if (!storageKeyPattern.test(storageKey) || !contentType || !Number.isSafeInteger(byteLength) || byteLength < 0 || !sha256Pattern.test(sha256)) {
-    return errorJson("invalid_request", "storageKey, contentType, byteLength, and sha256 are required.", 400);
-  }
-
-  const expiresAt = new Date(Date.now() + signedUrlLifetimeSeconds * 1000);
-  const token = await signToken(
-    {
-      purpose: "asset_upload",
-      exp: Math.floor(expiresAt.getTime() / 1000),
-      storageKey,
-      contentType,
-      byteLength,
-      sha256
-    },
-    env
-  );
-  const signed = new URL("/v1/assets/proxy/upload", url.origin);
-  signed.searchParams.set("token", token);
-  return Response.json({ url: signed.toString(), expiresAt: expiresAt.toISOString() }, { headers: jsonHeaders });
-}
-
-async function createAssetDownloadUrl(assetId: string, env: Env, url: URL): Promise<Response> {
-  const asset = await findAsset(assetId, env);
-  if (!asset) {
-    return errorJson("asset_not_found", "Asset not found.", 404);
-  }
-
-  const expiresAt = new Date(Date.now() + signedUrlLifetimeSeconds * 1000);
-  const token = await signToken(
-    {
-      purpose: "asset_download",
-      exp: Math.floor(expiresAt.getTime() / 1000),
-      storageKey: asset.storageKey,
-      contentType: asset.mimeType
-    },
-    env
-  );
-  const signed = new URL("/v1/assets/proxy/download", url.origin);
-  signed.searchParams.set("token", token);
-  return Response.json({ url: signed.toString(), expiresAt: expiresAt.toISOString() }, { headers: jsonHeaders });
-}
-
-async function proxyUpload(request: Request, env: Env): Promise<Response> {
-  const url = new URL(request.url);
-  const payload = await verifyToken(url.searchParams.get("token"), env, "asset_upload");
-  if (!payload.ok) {
-    return payload.response;
-  }
-
-  const storageKey = payload.value.storageKey;
-  if (!storageKey || !payload.value.contentType || payload.value.byteLength === undefined || !payload.value.sha256) {
-    return errorJson("invalid_token", "Upload token is incomplete.", 401);
-  }
-
-  const data = await request.arrayBuffer();
-  if (data.byteLength !== payload.value.byteLength) {
-    return errorJson("byte_length_mismatch", "Uploaded asset length does not match the signed request.", 400);
-  }
-
-  const actualSha256 = await sha256Hex(data);
-  if (actualSha256 !== payload.value.sha256) {
-    return errorJson("hash_mismatch", "Uploaded asset hash does not match the signed request.", 400);
-  }
-
-  await env.AUDIXA_BUCKET.put(storageKey, data, {
-    httpMetadata: { contentType: payload.value.contentType },
-    customMetadata: { sha256: actualSha256 }
-  });
-
-  return Response.json({ ok: true, storageKey, sha256: actualSha256 }, { headers: jsonHeaders });
-}
-
-async function proxyDownload(request: Request, env: Env): Promise<Response> {
-  const url = new URL(request.url);
-  const payload = await verifyToken(url.searchParams.get("token"), env, "asset_download");
-  if (!payload.ok) {
-    return payload.response;
-  }
-
-  const storageKey = payload.value.storageKey;
-  if (!storageKey) {
-    return errorJson("invalid_token", "Download token is incomplete.", 401);
-  }
-
-  const object = await env.AUDIXA_BUCKET.get(storageKey);
-  if (!object) {
-    return errorJson("asset_not_found", "Asset object not found.", 404);
-  }
-
-  return new Response(object.body, {
-    headers: {
-      "content-type": object.httpMetadata?.contentType ?? payload.value.contentType ?? "application/octet-stream",
-      etag: object.httpEtag
-    }
-  });
-}
-
-async function findAsset(assetId: string, env: Env): Promise<{ storageKey: string; mimeType: string } | null> {
-  const manifest = await readManifest(env);
-  for (const workEntry of manifest.works ?? []) {
-    const object = await env.AUDIXA_BUCKET.get(workEntry.path);
-    if (!object) {
-      continue;
-    }
-
-    const work = await object.json<Work>();
-    const asset = work.assets?.find((candidate) => candidate.id === assetId);
-    if (asset?.storageKey && asset.mimeType) {
-      return { storageKey: asset.storageKey, mimeType: asset.mimeType };
-    }
-  }
-
-  return null;
-}
-
-async function readManifest(env: Env): Promise<Manifest> {
-  const object = await env.AUDIXA_BUCKET.get(manifestKey);
-  return object ? object.json<Manifest>() : { works: [] };
-}
-
-function validateWork(workId: string, work: Work): string | null {
-  if (work.id !== workId) return "Work id must match the path.";
-  if (!work.title?.trim()) return "title is required.";
-  if (!work.kind || !workKindValues.has(work.kind)) return "kind is invalid.";
-  if (!Array.isArray(work.creators) || work.creators.length === 0) return "creators is required.";
-  if (!Array.isArray(work.tracks) || work.tracks.length === 0) return "tracks is required.";
-  if (!Array.isArray(work.assets)) return "assets is required.";
-  if (!Array.isArray(work.tags)) return "tags is required.";
-  for (const creator of work.creators) {
-    if (!creator.id?.startsWith("creator_") || !creator.name?.trim()) {
-      return "creator entries require id and name.";
-    }
-  }
-  const assetIds = new Set(work.assets.map((asset) => asset.id).filter((id): id is string => typeof id === "string"));
-  for (const track of work.tracks) {
-    if (!track.id?.startsWith("track_") || !Number.isSafeInteger(track.index) || track.index! < 1 || !track.title?.trim() || !track.audioAssetId?.startsWith("asset_") || !Array.isArray(track.contentTags)) {
-      return "track entries require id, index, title, audioAssetId, and contentTags.";
-    }
-    if (!assetIds.has(track.audioAssetId)) {
-      return "track audioAssetId must reference an asset in the same work.";
-    }
-  }
-  for (const asset of work.assets) {
-    if (!asset.id?.startsWith("asset_") || !asset.kind || !asset.storageKey || !asset.mimeType || !Number.isSafeInteger(asset.byteLength) || asset.byteLength! < 0 || !asset.sha256 || !sha256Pattern.test(asset.sha256)) {
-      return "asset entries require id, kind, storageKey, sha256, mimeType, and byteLength.";
-    }
-  }
-  return null;
-}
-
 function metadataHeaders(): HeadersInit {
-  return {
-    "accept": "application/json",
-    "user-agent": "Audixa/0.1 metadata-search"
-  };
+  return { "accept": "application/json", "user-agent": "Audixa/0.1 metadata-search" };
 }
 
-function scoreCandidate(
-  title: string,
-  creatorName: string,
-  tracks: MetadataTrackCandidate[],
-  trackCount: number | undefined,
-  durations: number[],
-  baseScore: number
-): number {
+function scoreCandidate(title: string, creatorName: string, tracks: MetadataTrackCandidate[], trackCount: number | undefined, durations: number[], baseScore: number): number {
   let score = baseScore;
   if (title && title !== "Untitled work") score += 40;
   if (creatorName && creatorName !== "Unknown creator") score += 30;
@@ -679,12 +774,7 @@ function readMusicBrainzTracks(root: Record<string, unknown>): MetadataTrackCand
       const title = getString(track, "title") ?? getString(recording, "title") ?? `Track ${String(index).padStart(2, "0")}`;
       const artist = readMusicBrainzArtistCredit(track) ?? readMusicBrainzArtistCredit(recording);
       const lengthMs = getNumber(track, "length") ?? getNumber(recording, "length");
-      tracks.push({
-        index,
-        title,
-        creatorName: artist,
-        durationSeconds: lengthMs === undefined ? null : Math.max(0, Math.round(lengthMs / 1000))
-      });
+      tracks.push({ index, title, creatorName: artist, durationSeconds: lengthMs === undefined ? null : Math.max(0, Math.round(lengthMs / 1000)) });
     }
   }
   return tracks.sort((a, b) => a.index - b.index);
@@ -692,35 +782,20 @@ function readMusicBrainzTracks(root: Record<string, unknown>): MetadataTrackCand
 
 function musicBrainzCoverImages(releaseId: string): MetadataCoverImage[] {
   const encodedReleaseId = encodeURIComponent(releaseId);
-  return [{
-    imageUri: `https://coverartarchive.org/release/${encodedReleaseId}/front`,
-    thumbnailUri: `https://coverartarchive.org/release/${encodedReleaseId}/front-250`,
-    isFront: true,
-    types: ["Front"]
-  }];
+  return [{ imageUri: `https://coverartarchive.org/release/${encodedReleaseId}/front`, thumbnailUri: `https://coverartarchive.org/release/${encodedReleaseId}/front-250`, isFront: true, types: ["Front"] }];
 }
 
 function readBangumiCoverImages(root: Record<string, unknown>): MetadataCoverImage[] {
   const images = getRecord(root, "images");
   const imageUri = httpsUri(getString(images, "large") ?? getString(images, "common") ?? getString(images, "medium"));
   if (!imageUri) return [];
-  return [{
-    imageUri,
-    thumbnailUri: httpsUri(getString(images, "medium") ?? getString(images, "small") ?? getString(images, "grid")),
-    isFront: true,
-    types: ["Front"]
-  }];
+  return [{ imageUri, thumbnailUri: httpsUri(getString(images, "medium") ?? getString(images, "small") ?? getString(images, "grid")), isFront: true, types: ["Front"] }];
 }
 
 function readVgmdbCoverImages(root: Record<string, unknown>): MetadataCoverImage[] {
   const imageUri = httpsUri(getString(root, "picture_full") ?? getString(root, "picture"));
   if (!imageUri) return [];
-  return [{
-    imageUri,
-    thumbnailUri: httpsUri(getString(root, "picture_small") ?? getString(root, "picture_thumb")),
-    isFront: true,
-    types: ["Front"]
-  }];
+  return [{ imageUri, thumbnailUri: httpsUri(getString(root, "picture_small") ?? getString(root, "picture_thumb")), isFront: true, types: ["Front"] }];
 }
 
 function readBangumiInfobox(root: Record<string, unknown>): Map<string, string[]> {
@@ -758,12 +833,7 @@ async function readBangumiTracks(subjectId: number, trackCount: number | undefin
     const index = getNumber(item, "sort") ?? getNumber(item, "ep");
     if (index === undefined || index < 1) return [];
     const duration = getNumber(item, "duration_seconds");
-    return [{
-      index,
-      title: normalizeRequired(getString(item, "name"), `Track ${String(index).padStart(2, "0")}`),
-      creatorName: null,
-      durationSeconds: duration === undefined || duration <= 0 ? null : duration
-    }];
+    return [{ index, title: normalizeRequired(getString(item, "name"), `Track ${String(index).padStart(2, "0")}`), creatorName: null, durationSeconds: duration === undefined || duration <= 0 ? null : duration }];
   }).sort((a, b) => a.index - b.index);
   return trackCount === undefined || tracks.length === trackCount ? tracks : [];
 }
@@ -824,32 +894,19 @@ function normalizeDisplayText(value: string | undefined | null): string {
   return decodeHtmlEntities(value ?? "").replace(/\s+/g, " ").trim();
 }
 
-const htmlEntityMap: Record<string, string> = {
-  amp: "&",
-  apos: "'",
-  gt: ">",
-  lt: "<",
-  nbsp: " ",
-  quot: "\""
-};
+const htmlEntityMap: Record<string, string> = { amp: "&", apos: "'", gt: ">", lt: "<", nbsp: " ", quot: "\"" };
 
 function decodeHtmlEntities(value: string): string {
   return value.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]+);/g, (match, entity: string) => {
-    if (entity.startsWith("#x")) {
-      return decodeNumericHtmlEntity(entity.slice(2), 16) ?? match;
-    }
-    if (entity.startsWith("#")) {
-      return decodeNumericHtmlEntity(entity.slice(1), 10) ?? match;
-    }
+    if (entity.startsWith("#x")) return decodeNumericHtmlEntity(entity.slice(2), 16) ?? match;
+    if (entity.startsWith("#")) return decodeNumericHtmlEntity(entity.slice(1), 10) ?? match;
     return htmlEntityMap[entity.toLowerCase()] ?? match;
   });
 }
 
 function decodeNumericHtmlEntity(value: string, radix: number): string | null {
   const codePoint = Number.parseInt(value, radix);
-  if (!Number.isSafeInteger(codePoint) || codePoint < 0) {
-    return null;
-  }
+  if (!Number.isSafeInteger(codePoint) || codePoint < 0) return null;
   try {
     return String.fromCodePoint(codePoint);
   } catch {
@@ -874,15 +931,15 @@ function httpsUri(value: string | undefined): string | null {
   }
 }
 
-async function requireDevice(request: Request, env: Env): Promise<{ ok: true } | { ok: false; response: Response }> {
+async function requireDevice(request: Request, env: Env): Promise<{ ok: true; value: DeviceContext } | { ok: false; response: Response }> {
   const header = request.headers.get("authorization") ?? "";
   const match = header.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
-    return { ok: false, response: errorJson("unauthorized", "Bearer token is required.", 401) };
-  }
-
+  if (!match) return { ok: false, response: errorJson("unauthorized", "Bearer token is required.", 401) };
   const token = await verifyToken(match[1], env, "device");
-  return token.ok ? { ok: true } : { ok: false, response: token.response };
+  if (!token.ok) return { ok: false, response: token.response };
+  const now = new Date().toISOString();
+  await env.AUDIXA_DB.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?").bind(now, token.value.deviceId).run();
+  return { ok: true, value: { deviceId: token.value.deviceId } };
 }
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
@@ -900,31 +957,21 @@ async function signToken(payload: SignedTokenPayload, env: Env): Promise<string>
   return `${body}.${signature}`;
 }
 
-async function verifyToken(
-  token: string | null,
-  env: Env,
-  purpose: TokenPurpose
-): Promise<{ ok: true; value: SignedTokenPayload } | { ok: false; response: Response }> {
-  if (!token) {
-    return { ok: false, response: errorJson("unauthorized", "Signed token is required.", 401) };
-  }
-
+async function verifyToken(token: string | null, env: Env, purpose: TokenPurpose): Promise<{ ok: true; value: SignedTokenPayload } | { ok: false; response: Response }> {
+  if (!token) return { ok: false, response: errorJson("unauthorized", "Signed token is required.", 401) };
   const [body, signature] = token.split(".");
   if (!body || !signature || await hmac(body, env) !== signature) {
     return { ok: false, response: errorJson("invalid_token", "Signed token is invalid.", 401) };
   }
-
   let payload: SignedTokenPayload;
   try {
     payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(body))) as SignedTokenPayload;
   } catch {
     return { ok: false, response: errorJson("invalid_token", "Signed token payload is invalid.", 401) };
   }
-
-  if (payload.purpose !== purpose || payload.exp < Math.floor(Date.now() / 1000)) {
+  if (payload.purpose !== purpose || payload.exp < Math.floor(Date.now() / 1000) || !payload.deviceId) {
     return { ok: false, response: errorJson("invalid_token", "Signed token is expired or scoped incorrectly.", 401) };
   }
-
   return { ok: true, value: payload };
 }
 
@@ -937,17 +984,12 @@ async function hmac(value: string, env: Env): Promise<string> {
 
 async function sha256Hex(data: BufferSource): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {
   let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-
+  for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
@@ -955,6 +997,29 @@ function base64UrlDecode(value: string): Uint8Array {
   const padded = value.replaceAll("-", "+").replaceAll("_", "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
   const binary = atob(padded);
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+function toCamel(row: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    result[key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())] = value;
+  }
+  return result;
+}
+
+function normalizeDateTime(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function normalizeId(value: string): string {
+  const normalized = value.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").replace(/_+/g, "_");
+  return normalized || crypto.randomUUID().replaceAll("-", "");
+}
+
+function compositeId(left: string, right: string): string {
+  return `${left}:${right}`;
 }
 
 function errorJson(code: string, message: string, status: number): Response {

@@ -4,68 +4,80 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object CatalogJson {
-    fun parseManifest(json: String): SyncManifest {
+    fun parseSyncChanges(json: String): SyncChangesResponse {
         val root = JSONObject(json)
-        return SyncManifest(
-            schemaVersion = root.getInt("schemaVersion"),
-            libraryId = root.getString("libraryId"),
-            generatedAt = root.getString("generatedAt"),
-            works = root.getJSONArray("works").mapObjects { item ->
-                ManifestWork(
-                    id = item.getString("id"),
-                    path = item.getString("path"),
-                    sha256 = item.getString("sha256"),
-                    updatedAt = item.getString("updatedAt")
-                )
-            }
-        )
-    }
-
-    fun parseWork(json: String): Work {
-        val root = JSONObject(json)
-        return Work(
-            id = root.getString("id"),
-            title = root.getString("title"),
-            originalTitle = root.optNullableString("originalTitle"),
-            kind = root.getString("kind"),
-            creators = root.getJSONArray("creators").mapObjects { creator ->
-                Creator(
-                    id = creator.getString("id"),
-                    name = creator.getString("name")
+        val entities = root.getJSONObject("entities")
+        return SyncChangesResponse(
+            latestSeq = root.getLong("latestSeq"),
+            changes = root.getJSONArray("changes").mapObjects { change ->
+                SyncChange(
+                    seq = change.getLong("seq"),
+                    entityType = change.getString("entityType"),
+                    entityId = change.getString("entityId"),
+                    operation = change.getString("operation"),
+                    changedAt = change.getString("changedAt"),
+                    deviceId = change.optNullableString("deviceId")
                 )
             },
-            tracks = root.getJSONArray("tracks").mapObjects { track ->
-                Track(
-                    id = track.getString("id"),
-                    index = track.getInt("index"),
-                    title = track.getString("title"),
-                    durationMs = track.getLong("durationMs"),
-                    audioAssetId = track.getString("audioAssetId"),
-                    spokenLanguage = track.optNullableString("spokenLanguage"),
-                    contentTags = track.getJSONArray("contentTags").mapStrings()
-                )
-            },
-            assets = root.getJSONArray("assets").mapObjects { asset ->
-                Asset(
-                    id = asset.getString("id"),
-                    kind = asset.getString("kind"),
-                    storageKey = asset.getString("storageKey"),
-                    sha256 = asset.getString("sha256"),
-                    mimeType = asset.getString("mimeType"),
-                    byteLength = asset.getLong("byteLength")
-                )
-            },
-            tags = root.getJSONArray("tags").mapStrings(),
-            createdAt = root.getString("createdAt"),
-            updatedAt = root.getString("updatedAt")
-        )
-    }
-
-    fun parseSignedUrl(json: String): SignedUrl {
-        val root = JSONObject(json)
-        return SignedUrl(
-            url = root.getString("url"),
-            expiresAt = root.getString("expiresAt")
+            entities = SyncEntities(
+                works = entities.getJSONArray("works").mapObjects { work ->
+                    WorkRow(
+                        id = work.getString("id"),
+                        title = work.getString("title"),
+                        originalTitle = work.optNullableString("originalTitle"),
+                        kind = work.getString("kind"),
+                        sourceKind = work.getString("sourceKind"),
+                        releaseYear = if (!work.has("releaseYear") || work.isNull("releaseYear")) null else work.getInt("releaseYear"),
+                        importedAt = work.getString("importedAt"),
+                        updatedAt = work.getString("updatedAt")
+                    )
+                },
+                tracks = entities.getJSONArray("tracks").mapObjects { track ->
+                    TrackRow(
+                        id = track.getString("id"),
+                        workId = track.getString("workId"),
+                        discNumber = track.getInt("discNumber"),
+                        trackNumber = track.getInt("trackNumber"),
+                        title = track.getString("title"),
+                        durationMs = track.getLong("durationMs"),
+                        audioAssetId = track.getString("audioAssetId"),
+                        updatedAt = track.getString("updatedAt")
+                    )
+                },
+                creators = entities.getJSONArray("creators").mapObjects { creator ->
+                    CreatorRow(
+                        id = creator.getString("id"),
+                        name = creator.getString("name"),
+                        sortName = creator.optNullableString("sortName"),
+                        updatedAt = creator.getString("updatedAt")
+                    )
+                },
+                workCreators = entities.getJSONArray("workCreators").mapObjects { row ->
+                    WorkCreatorRow(
+                        workId = row.getString("workId"),
+                        creatorId = row.getString("creatorId"),
+                        displayOrder = row.getInt("displayOrder")
+                    )
+                },
+                tags = entities.getJSONArray("tags").mapObjects { tag ->
+                    TagRow(tag.getString("id"), tag.getString("name"))
+                },
+                workTags = entities.getJSONArray("workTags").mapObjects { tag ->
+                    WorkTagRow(tag.getString("workId"), tag.getString("tagId"))
+                },
+                assets = entities.getJSONArray("assets").mapObjects { asset ->
+                    AssetRow(
+                        id = asset.getString("id"),
+                        workId = asset.getString("workId"),
+                        trackId = asset.optNullableString("trackId"),
+                        kind = asset.getString("kind"),
+                        driveFileId = asset.getString("driveFileId"),
+                        fileName = asset.optNullableString("fileName"),
+                        byteLength = if (!asset.has("byteLength") || asset.isNull("byteLength")) null else asset.getLong("byteLength"),
+                        updatedAt = asset.getString("updatedAt")
+                    )
+                }
+            )
         )
     }
 

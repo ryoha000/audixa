@@ -59,12 +59,11 @@ class ExampleUnitTest {
             TrackEntity(
                 id = id,
                 workId = "work",
+                discNumber = 1,
                 trackIndex = index + 1,
                 title = id,
                 durationMs = 180_000,
-                audioAssetId = "asset-$id",
-                spokenLanguage = null,
-                contentTags = "music"
+                audioAssetId = "asset-$id"
             )
         }
     }

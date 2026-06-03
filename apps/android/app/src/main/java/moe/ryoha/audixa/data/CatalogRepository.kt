@@ -1,14 +1,14 @@
 package moe.ryoha.audixa.data
 
 import android.content.Context
-import android.net.Uri
 import androidx.core.content.edit
 import androidx.room.withTransaction
+import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.auth.api.signin.GoogleSignIn
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -22,7 +22,6 @@ class CatalogRepository(
 ) {
     private val prefs = context.getSharedPreferences("audixa_device", Context.MODE_PRIVATE)
     private val dao = database.catalogDao()
-    private val cacheLimitBytes = 2L * 1024L * 1024L * 1024L
 
     suspend fun sync(): SyncStateEntity {
         val startedAt = System.currentTimeMillis()
@@ -34,22 +33,17 @@ class CatalogRepository(
         )
 
         return try {
-            val manifest: SyncManifest
-            val works: List<Work>
-            if (isDebugMockCatalogAvailable()) {
-                manifest = CatalogJson.parseManifest(readDebugAssetText("mock-catalog/manifest.json"))
-                works = manifest.works.map { entry ->
-                    CatalogJson.parseWork(readDebugAssetText("mock-catalog/works/${entry.id}.json"))
-                }
-            } else {
-                ensureDeviceToken()
-                manifest = CatalogJson.parseManifest(get("/v1/library/manifest"))
-                works = manifest.works.map { entry ->
-                    CatalogJson.parseWork(get("/v1/works/${entry.id}"))
-                }
-            }
-            database.replaceCatalog(manifest, works)
-            dao.getSyncState() ?: SyncStateEntity()
+            ensureDeviceToken()
+            val lastSeq = dao.getSyncState()?.lastSeq ?: 0
+            val response = CatalogJson.parseSyncChanges(get("/v1/sync/changes?since=$lastSeq"))
+            database.applySyncChanges(response, startedAt)
+            downloadAllAssets()
+            val completed = (dao.getSyncState() ?: SyncStateEntity()).copy(
+                lastSyncFinishedAt = System.currentTimeMillis(),
+                lastError = null
+            )
+            dao.upsertSyncState(completed)
+            completed
         } catch (error: Exception) {
             val failed = (dao.getSyncState() ?: SyncStateEntity()).copy(
                 lastSyncStartedAt = startedAt,
@@ -126,7 +120,6 @@ class CatalogRepository(
     ) {
         val current = buildWorkContract(workId)
         val now = java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).toString()
-        val coverAsset = coverImageUri?.takeIf { it.isNotBlank() }?.let { prepareCoverAsset(workId, it) }
         val next = current.copy(
             title = title.trim(),
             kind = kind,
@@ -135,14 +128,10 @@ class CatalogRepository(
             tracks = current.tracks.map { track ->
                 track.copy(title = trackTitles[track.id]?.trim()?.takeIf { it.isNotBlank() } ?: track.title)
             },
-            assets = coverAsset?.let { cover ->
-                current.assets.filterNot { it.kind == "cover_image" } + cover
-            } ?: current.assets,
+            assets = current.assets,
             updatedAt = now
         )
-        if (!isDebugMockCatalogAvailable()) {
-            put("/v1/works/$workId", serializeWork(next))
-        }
+        put("/v1/works/$workId", serializeWork(next))
         database.replaceWork(next)
     }
 
@@ -303,30 +292,28 @@ class CatalogRepository(
     suspend fun downloadAsset(assetId: String): File {
         ensureDeviceToken()
         val asset = dao.getAsset(assetId) ?: error("Asset not found: $assetId")
+        return downloadAsset(asset, getGoogleDriveAccessToken())
+    }
+
+    private suspend fun downloadAsset(asset: AssetEntity, accessToken: String): File {
         asset.localPath?.let { path ->
             val cached = File(path)
             if (cached.exists()) {
-                dao.markAssetCached(assetId, cached.absolutePath, asset.cachedAt ?: System.currentTimeMillis(), System.currentTimeMillis())
+                dao.markAssetCached(asset.id, cached.absolutePath, asset.cachedAt ?: System.currentTimeMillis(), System.currentTimeMillis())
                 return cached
             }
         }
 
-        val target = File(context.filesDir, "assets/${asset.storageKey}").also {
+        val target = targetFileFor(asset).also {
             it.parentFile?.mkdirs()
         }
-        if (BuildConfig.DEBUG && copyDebugAssetToFile(asset.storageKey, target)) {
-            val now = System.currentTimeMillis()
-            dao.markAssetCached(assetId, target.absolutePath, now, now)
-            enforceCacheLimit()
-            return target
-        }
-
-        val signedUrl = CatalogJson.parseSignedUrl(get("/v1/assets/$assetId/download-url"))
         withContext(Dispatchers.IO) {
-            val connection = URL(signedUrl.url).openConnection() as HttpURLConnection
+            val encodedFileId = java.net.URLEncoder.encode(asset.driveFileId, Charsets.UTF_8.name())
+            val connection = URL("https://www.googleapis.com/drive/v3/files/$encodedFileId?alt=media").openConnection() as HttpURLConnection
             connection.requestMethod = "GET"
             connection.connectTimeout = 15_000
             connection.readTimeout = 60_000
+            connection.setRequestProperty("Authorization", "Bearer $accessToken")
             try {
                 if (connection.responseCode !in 200..299) {
                     error("Asset download failed: HTTP ${connection.responseCode}")
@@ -340,10 +327,32 @@ class CatalogRepository(
         }
 
         val now = System.currentTimeMillis()
-        dao.markAssetCached(assetId, target.absolutePath, now, now)
-        enforceCacheLimit()
+        dao.markAssetCached(asset.id, target.absolutePath, now, now)
         return target
     }
+
+    private suspend fun downloadAllAssets() {
+        ensureDeviceToken()
+        val accessToken = getGoogleDriveAccessToken()
+        for (asset in dao.getAllAssets()) {
+            downloadAsset(asset, accessToken)
+        }
+    }
+
+    private fun targetFileFor(asset: AssetEntity): File =
+        if (asset.kind == "cover_image") {
+            File(context.filesDir, "assets/covers/${asset.workId}/front.${coverExtension(asset.fileName)}")
+        } else {
+            File(context.filesDir, "assets/${asset.id}/${asset.fileName ?: asset.id}")
+        }
+
+    private fun coverExtension(fileName: String?): String =
+        when (fileName?.substringAfterLast('.', missingDelimiterValue = "")?.lowercase()) {
+            "jpeg", "jpg" -> "jpg"
+            "png" -> "png"
+            "webp" -> "webp"
+            else -> "jpg"
+        }
 
     suspend fun clearCachedAssets(): Long {
         var clearedBytes = 0L
@@ -388,50 +397,11 @@ class CatalogRepository(
         )
     }
 
-    private suspend fun enforceCacheLimit() {
-        var total = dao.getCachedAssetsOldestFirst()
-            .mapNotNull { it.localPath?.let(::File) }
-            .filter { it.exists() }
-            .sumOf { it.length() }
-        if (total <= cacheLimitBytes) {
-            return
-        }
-
-        for (asset in dao.getCachedAssetsOldestFirst()) {
-            val path = asset.localPath ?: continue
-            val file = File(path)
-            val length = if (file.exists()) file.length() else 0L
-            file.delete()
-            dao.clearAssetCache(asset.id)
-            total -= length
-            if (total <= cacheLimitBytes) {
-                break
-            }
-        }
-    }
-
-    private fun isDebugMockCatalogAvailable(): Boolean {
-        if (!BuildConfig.DEBUG) return false
-        return try {
-            context.assets.open("mock-catalog/manifest.json").close()
-            true
-        } catch (_: IOException) {
-            false
-        }
-    }
-
-    private fun readDebugAssetText(path: String): String =
-        context.assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() }
-
-    private fun copyDebugAssetToFile(storageKey: String, target: File): Boolean {
-        return try {
-            context.assets.open(storageKey).use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            }
-            true
-        } catch (_: IOException) {
-            false
-        }
+    private suspend fun getGoogleDriveAccessToken(): String = withContext(Dispatchers.IO) {
+        val account = GoogleSignIn.getLastSignedInAccount(context)
+            ?: error("Google Drive is not connected.")
+        val androidAccount = account.account ?: error("Google account is not available.")
+        GoogleAuthUtil.getToken(context, androidAccount, "oauth2:https://www.googleapis.com/auth/drive.file")
     }
 
     private suspend fun get(path: String): String {
@@ -470,129 +440,6 @@ class CatalogRepository(
             request("PUT", path, body = body, token = ensureDeviceToken())
         }
     }
-
-    private suspend fun prepareCoverAsset(workId: String, imageUri: String): Asset {
-        val data = readCoverBytes(imageUri)
-        val sha256 = sha256(data)
-        val contentType = detectImageMimeType(data) ?: resolveImageMimeType(imageUri)
-        val extension = when (contentType) {
-            "image/png" -> "png"
-            "image/webp" -> "webp"
-            else -> "jpg"
-        }
-        val storageKey = "covers/$workId/front.$extension"
-        val target = File(context.filesDir, "assets/$storageKey").also { it.parentFile?.mkdirs() }
-        withContext(Dispatchers.IO) {
-            target.writeBytes(data)
-        }
-        if (!isDebugMockCatalogAvailable()) {
-            val upload = createUploadUrl(storageKey, contentType, data.size.toLong(), sha256)
-            uploadBytes(upload.url, data, contentType)
-        }
-        return Asset(
-            id = "asset_${workId.removePrefix("work_")}_cover_front",
-            kind = "cover_image",
-            storageKey = storageKey,
-            sha256 = sha256,
-            mimeType = contentType,
-            byteLength = data.size.toLong()
-        )
-    }
-
-    private suspend fun readCoverBytes(imageUri: String): ByteArray {
-        val uri = Uri.parse(imageUri)
-        return when (uri.scheme?.lowercase()) {
-            "content", "file" -> withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("Cover image cannot be opened: $imageUri")
-            }
-            else -> downloadBytes(imageUri)
-        }
-    }
-
-    private fun resolveImageMimeType(imageUri: String): String {
-        val uri = Uri.parse(imageUri)
-        if (uri.scheme == "content") {
-            context.contentResolver.getType(uri)?.takeIf { it.startsWith("image/") }?.let { return it }
-        }
-        return when {
-            imageUri.endsWith(".png", ignoreCase = true) -> "image/png"
-            imageUri.endsWith(".webp", ignoreCase = true) -> "image/webp"
-            else -> "image/jpeg"
-        }
-    }
-
-    private fun detectImageMimeType(data: ByteArray): String? =
-        when {
-            data.size >= 8 &&
-                data[0] == 0x89.toByte() &&
-                data[1] == 0x50.toByte() &&
-                data[2] == 0x4e.toByte() &&
-                data[3] == 0x47.toByte() -> "image/png"
-            data.size >= 12 &&
-                data[0] == 0x52.toByte() &&
-                data[1] == 0x49.toByte() &&
-                data[2] == 0x46.toByte() &&
-                data[3] == 0x46.toByte() &&
-                data[8] == 0x57.toByte() &&
-                data[9] == 0x45.toByte() &&
-                data[10] == 0x42.toByte() &&
-                data[11] == 0x50.toByte() -> "image/webp"
-            data.size >= 2 &&
-                data[0] == 0xff.toByte() &&
-                data[1] == 0xd8.toByte() -> "image/jpeg"
-            else -> null
-        }
-
-    private data class UploadUrl(val url: String)
-
-    private suspend fun createUploadUrl(storageKey: String, contentType: String, byteLength: Long, sha256: String): UploadUrl {
-        val body = JSONObject()
-            .put("storageKey", storageKey)
-            .put("contentType", contentType)
-            .put("byteLength", byteLength)
-            .put("sha256", sha256)
-            .toString()
-        val root = JSONObject(post("/v1/assets/upload-url", body))
-        return UploadUrl(root.getString("url"))
-    }
-
-    private suspend fun downloadBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        try {
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 60_000
-            if (connection.responseCode !in 200..299) {
-                error("Cover download failed: HTTP ${connection.responseCode} ($url)")
-            }
-            connection.inputStream.use { it.readBytes() }
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private suspend fun uploadBytes(url: String, data: ByteArray, contentType: String) = withContext(Dispatchers.IO) {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        try {
-            connection.requestMethod = "PUT"
-            connection.doOutput = true
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 60_000
-            connection.setRequestProperty("Content-Type", contentType)
-            connection.outputStream.use { it.write(data) }
-            if (connection.responseCode !in 200..299) {
-                error("Cover upload failed: HTTP ${connection.responseCode}")
-            }
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private fun sha256(data: ByteArray): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(data)
-            .joinToString("") { "%02x".format(it) }
 
     private suspend fun request(method: String, path: String, body: String? = null, token: String? = null): String = withContext(Dispatchers.IO) {
         val endpoint = "$method $path"
@@ -637,26 +484,28 @@ class CatalogRepository(
             tracks = tracks.map {
                 Track(
                     id = it.id,
-                    index = it.trackIndex,
+                    discNumber = it.discNumber,
+                    trackNumber = it.trackIndex,
                     title = it.title,
                     durationMs = it.durationMs,
-                    audioAssetId = it.audioAssetId,
-                    spokenLanguage = it.spokenLanguage,
-                    contentTags = it.contentTags.split(",").map(String::trim).filter(String::isNotBlank)
+                    audioAssetId = it.audioAssetId
                 )
             },
             assets = assets.map {
                 Asset(
                     id = it.id,
+                    workId = it.workId,
+                    trackId = it.trackId,
                     kind = it.kind,
-                    storageKey = it.storageKey,
-                    sha256 = it.sha256,
-                    mimeType = it.mimeType,
+                    driveFileId = it.driveFileId,
+                    fileName = it.fileName,
                     byteLength = it.byteLength
                 )
             },
             tags = work.tags.split(",").map(String::trim).filter(String::isNotBlank),
-            createdAt = work.createdAt,
+            sourceKind = work.sourceKind,
+            releaseYear = work.releaseYear,
+            importedAt = work.importedAt,
             updatedAt = work.updatedAt
         )
     }
@@ -667,32 +516,35 @@ class CatalogRepository(
             .put("title", work.title)
             .put("originalTitle", work.originalTitle)
             .put("kind", work.kind)
+            .put("sourceKind", work.sourceKind)
+            .put("releaseYear", work.releaseYear)
             .put("creators", JSONArray(work.creators.map { creator ->
                 JSONObject()
                     .put("id", creator.id)
                     .put("name", creator.name)
+                    .put("sortName", creator.sortName)
             }))
             .put("tracks", JSONArray(work.tracks.map { track ->
                 JSONObject()
                     .put("id", track.id)
-                    .put("index", track.index)
+                    .put("discNumber", track.discNumber)
+                    .put("trackNumber", track.trackNumber)
                     .put("title", track.title)
                     .put("durationMs", track.durationMs)
                     .put("audioAssetId", track.audioAssetId)
-                    .put("spokenLanguage", track.spokenLanguage)
-                    .put("contentTags", JSONArray(track.contentTags))
             }))
             .put("assets", JSONArray(work.assets.map { asset ->
                 JSONObject()
                     .put("id", asset.id)
+                    .put("workId", asset.workId)
+                    .put("trackId", asset.trackId)
                     .put("kind", asset.kind)
-                    .put("storageKey", asset.storageKey)
-                    .put("sha256", asset.sha256)
-                    .put("mimeType", asset.mimeType)
+                    .put("driveFileId", asset.driveFileId)
+                    .put("fileName", asset.fileName)
                     .put("byteLength", asset.byteLength)
             }))
             .put("tags", JSONArray(work.tags))
-            .put("createdAt", work.createdAt)
+            .put("importedAt", work.importedAt)
             .put("updatedAt", work.updatedAt)
             .toString()
 }

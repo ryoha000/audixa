@@ -147,7 +147,7 @@ public sealed class CdRippingService
                 }
             ],
             Tags = new ObservableCollection<string>(NormalizeTags(request.Tags)),
-            SourceKind = "CD",
+            SourceKind = "cd",
             Genre = request.Metadata?.Genre,
             Year = request.Metadata?.ReleaseYear,
             ImportedAt = DateTimeOffset.Now,

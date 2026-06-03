@@ -1,3 +1,3 @@
 interface CloudflareBindings {
-  AUDIXA_BUCKET: R2Bucket;
+  AUDIXA_DB: D1Database;
 }

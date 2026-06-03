@@ -92,7 +92,7 @@ private fun WorkSearchRow.toLibraryItem(): LibraryItemUi =
         meta = "${work.trackCount} tracks  •  ${formatDurationHint(work.trackCount)}",
         coverWorkId = work.id,
         searchText = searchText,
-        createdAt = work.createdAt,
+        createdAt = work.importedAt,
         updatedAt = work.updatedAt,
         playCount = playCount,
         lastPlayedAt = lastPlayedAt,
@@ -115,8 +115,6 @@ private fun TrackLibraryRow.toLibraryItem(): LibraryItemUi =
             listOf(
                 track.title,
                 workTitle,
-                track.contentTags,
-                track.spokenLanguage.orEmpty(),
                 searchText.orEmpty()
             ).joinToString(" ")
         ),
@@ -292,7 +290,7 @@ data class AudixaUiState(
                 .fold(queryFiltered) { rows, filter -> rows.applyLibraryFilter(filter) }
             return when (librarySortMode) {
                 LibrarySortMode.Added -> filtered.sortedWith(
-                    compareByDescending<WorkSearchRow> { it.work.createdAt }
+                    compareByDescending<WorkSearchRow> { it.work.importedAt }
                         .thenBy { it.work.title.lowercase() }
                 )
                 LibrarySortMode.RecentlyPlayed -> filtered.sortedWith(
@@ -323,7 +321,7 @@ private fun List<LibraryItemUi>.applyLibraryItemFilter(filter: LibraryFilter): L
 
 private fun List<WorkSearchRow>.applyLibraryFilter(filter: LibraryFilter): List<WorkSearchRow> =
     when (filter) {
-        LibraryFilter.Recent -> sortedByDescending { it.work.createdAt }.take(25)
+        LibraryFilter.Recent -> sortedByDescending { it.work.importedAt }.take(25)
         LibraryFilter.Unplayed -> filter { it.playCount <= 0 }
         LibraryFilter.InProgress -> filter { it.inProgress }
         LibraryFilter.Frequent -> filter { it.playCount > 0 }.sortedByDescending { it.playCount }
@@ -367,7 +365,6 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         observeSelectedWorkState()
         observeSelectedCreatorState()
         observePlayerFavoriteState()
-        sync()
     }
 
     private fun observeCatalogState() {
