@@ -110,7 +110,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
   -Direction Vertical
 ```
 
-Current Android bookmark/memo flow:
+Current Android bookmark flow:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `

@@ -1733,7 +1733,7 @@ public sealed partial class MainPage : Page
             PlayWorkButton.IsEnabled = false;
             FavoriteWorkButton.IsEnabled = false;
             AddWorkBookmarkButton.IsEnabled = false;
-            ShowWorkNotesButton.IsEnabled = false;
+            ShowWorkBookmarksButton.IsEnabled = false;
             EditWorkMetadataButton.IsEnabled = false;
             WorkShuffleButton.IsEnabled = false;
             ShufflePlaybackButton.IsEnabled = false;
@@ -1748,7 +1748,7 @@ public sealed partial class MainPage : Page
         PlayWorkButton.IsEnabled = work.Tracks.Count > 0;
         FavoriteWorkButton.IsEnabled = true;
         AddWorkBookmarkButton.IsEnabled = work.Tracks.Count > 0;
-        ShowWorkNotesButton.IsEnabled = true;
+        ShowWorkBookmarksButton.IsEnabled = true;
         EditWorkMetadataButton.IsEnabled = true;
         WorkShuffleButton.IsEnabled = work.Tracks.Count > 0;
         ShufflePlaybackButton.IsEnabled = work.Tracks.Count > 0;
@@ -1848,15 +1848,7 @@ public sealed partial class MainPage : Page
     {
         if (sender is MenuFlyoutItem { Tag: LibraryTrack track })
         {
-            await AddBookmarkOrMemoAsync(track, isMemo: false);
-        }
-    }
-
-    private async void AddMemoMenuItem_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is MenuFlyoutItem { Tag: LibraryTrack track })
-        {
-            await AddBookmarkOrMemoAsync(track, isMemo: true);
+            await AddBookmarkAsync(track);
         }
     }
 
@@ -1867,123 +1859,75 @@ public sealed partial class MainPage : Page
             : _SelectedWork?.Tracks.FirstOrDefault();
         if (track is not null)
         {
-            await AddBookmarkOrMemoAsync(track, isMemo: false);
+            await AddBookmarkAsync(track);
         }
     }
 
-    private async void ShowTrackNotesMenuItem_Click(object sender, RoutedEventArgs e)
+    private async void ShowTrackBookmarksMenuItem_Click(object sender, RoutedEventArgs e)
     {
         if (sender is MenuFlyoutItem { Tag: LibraryTrack track })
         {
-            await ShowNotesAsync(FindWorkForTrack(track), track);
+            await ShowBookmarksAsync(FindWorkForTrack(track), track);
         }
     }
 
-    private async void ShowWorkNotesButton_Click(object sender, RoutedEventArgs e)
+    private async void ShowWorkBookmarksButton_Click(object sender, RoutedEventArgs e)
     {
-        await ShowNotesAsync(_SelectedWork, null);
+        await ShowBookmarksAsync(_SelectedWork, null);
     }
 
-    private async Task AddBookmarkOrMemoAsync(LibraryTrack track, bool isMemo)
+    private async Task AddBookmarkAsync(LibraryTrack track)
     {
         var work = FindWorkForTrack(track);
         var position = ReferenceEquals(track, _nowPlayingTrack)
             ? CurrentPlaybackPositionSeconds()
             : Math.Max(0, track.PlaybackPositionSeconds);
-        var input = new TextBox
-        {
-            Header = isMemo ? "Memo" : "Bookmark note",
-            PlaceholderText = isMemo ? "メモ内容" : "場面名や補足",
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 96
-        };
 
-        var dialog = new ContentDialog
+        var bookmark = new LibraryBookmark
         {
-            XamlRoot = XamlRoot,
-            Title = isMemo ? "メモを追加" : "ブックマークを追加",
-            Content = input,
-            PrimaryButtonText = "保存",
-            CloseButtonText = "キャンセル",
-            DefaultButton = ContentDialogButton.Primary
+            TrackId = track.Id,
+            PositionSeconds = position,
+            Title = $"{track.Title} {FormatDurationText(position)}"
         };
-        var result = await dialog.ShowAsync();
-        if (result != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
-        if (isMemo)
-        {
-            var memo = new LibraryMemo
-            {
-                TrackId = track.Id,
-                PositionSeconds = position,
-                Text = string.IsNullOrWhiteSpace(input.Text) ? $"{track.Title} {FormatDurationText(position)}" : input.Text.Trim()
-            };
-            track.Memos.Add(memo);
-            work?.Memos.Add(memo);
-        }
-        else
-        {
-            var bookmark = new LibraryBookmark
-            {
-                TrackId = track.Id,
-                PositionSeconds = position,
-                Title = string.IsNullOrWhiteSpace(input.Text) ? $"{track.Title} {FormatDurationText(position)}" : input.Text.Trim(),
-                Note = input.Text.Trim()
-            };
-            track.Bookmarks.Add(bookmark);
-            work?.Bookmarks.Add(bookmark);
-        }
+        track.Bookmarks.Add(bookmark);
+        work?.Bookmarks.Add(bookmark);
 
         await SaveLibraryStateAsync();
-        SetStatus(isMemo ? "メモを保存しました" : "ブックマークを保存しました");
+        SetStatus("ブックマークを保存しました");
     }
 
-    private async Task ShowNotesAsync(LibraryWork? work, LibraryTrack? track)
+    private async Task ShowBookmarksAsync(LibraryWork? work, LibraryTrack? track)
     {
         if (work is null)
         {
             return;
         }
 
-        var notes = new StackPanel { Spacing = 10 };
+        var bookmarkList = new StackPanel { Spacing = 10 };
         IEnumerable<LibraryBookmark> bookmarks = track is null ? work.Bookmarks : track.Bookmarks;
-        IEnumerable<LibraryMemo> memos = track is null ? work.Memos : track.Memos;
 
         foreach (var bookmark in bookmarks.OrderBy(item => item.PositionSeconds))
         {
-            notes.Children.Add(new TextBlock
+            bookmarkList.Children.Add(new TextBlock
             {
                 Text = $"🔖 {FormatDurationText(bookmark.PositionSeconds)} · {bookmark.Title}",
                 TextWrapping = TextWrapping.Wrap
             });
         }
 
-        foreach (var memo in memos.OrderBy(item => item.PositionSeconds))
+        if (bookmarkList.Children.Count == 0)
         {
-            notes.Children.Add(new TextBlock
-            {
-                Text = $"Memo {FormatDurationText(memo.PositionSeconds)} · {memo.Text}",
-                TextWrapping = TextWrapping.Wrap
-            });
-        }
-
-        if (notes.Children.Count == 0)
-        {
-            notes.Children.Add(new TextBlock { Text = "ブックマークとメモはまだありません。" });
+            bookmarkList.Children.Add(new TextBlock { Text = "ブックマークはまだありません。" });
         }
 
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = track is null ? "Work のブックマークとメモ" : "Track のブックマークとメモ",
+            Title = track is null ? "Work のブックマーク" : "Track のブックマーク",
             Content = new ScrollViewer
             {
                 MaxHeight = 420,
-                Content = notes
+                Content = bookmarkList
             },
             CloseButtonText = "閉じる"
         };

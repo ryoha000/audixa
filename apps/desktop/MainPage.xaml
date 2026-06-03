@@ -143,17 +143,9 @@
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
                         <MenuFlyoutItem
-                            Click="AddMemoMenuItem_Click"
+                            Click="ShowTrackBookmarksMenuItem_Click"
                             Tag="{Binding}"
-                            Text="メモを追加">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE70B;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem
-                            Click="ShowTrackNotesMenuItem_Click"
-                            Tag="{Binding}"
-                            Text="ブックマークとメモ">
+                            Text="ブックマーク">
                             <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE8A5;" />
                             </MenuFlyoutItem.Icon>
@@ -667,7 +659,7 @@
                                     <FontIcon FontSize="14" Glyph="&#xE8A4;" />
                                 </Button>
                                 <Button
-                                    x:Name="ShowWorkNotesButton"
+                                    x:Name="ShowWorkBookmarksButton"
                                     Grid.Column="3"
                                     Width="36"
                                     Height="32"
@@ -675,8 +667,8 @@
                                     Margin="0,0,6,0"
                                     Background="Transparent"
                                     BorderThickness="0"
-                                    Click="ShowWorkNotesButton_Click"
-                                    ToolTipService.ToolTip="ブックマークとメモ">
+                                    Click="ShowWorkBookmarksButton_Click"
+                                    ToolTipService.ToolTip="ブックマーク">
                                     <FontIcon FontSize="14" Glyph="&#xE8A5;" />
                                 </Button>
                                 <Button

@@ -213,7 +213,6 @@ data class BookmarkEntity(
     val trackId: String,
     val workId: String,
     val positionMs: Long,
-    val memo: String,
     val createdAt: Long
 )
 

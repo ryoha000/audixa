@@ -29,7 +29,6 @@ public sealed class LibraryWork
     public DateTimeOffset? LastSkippedAt { get; set; }
     public ObservableCollection<LibraryPlaybackEvent> PlaybackHistory { get; set; } = [];
     public ObservableCollection<LibraryBookmark> Bookmarks { get; set; } = [];
-    public ObservableCollection<LibraryMemo> Memos { get; set; } = [];
 
     [JsonIgnore]
     public string? CoverAssetUri => string.IsNullOrWhiteSpace(CoverAssetPath)
@@ -169,7 +168,6 @@ public sealed class LibraryTrack
     public DateTimeOffset? LastSkippedAt { get; set; }
     public ObservableCollection<LibraryPlaybackEvent> PlaybackHistory { get; set; } = [];
     public ObservableCollection<LibraryBookmark> Bookmarks { get; set; } = [];
-    public ObservableCollection<LibraryMemo> Memos { get; set; } = [];
 
     public string DurationText
     {
@@ -201,15 +199,5 @@ public sealed class LibraryBookmark
     public string TrackId { get; set; } = "";
     public int PositionSeconds { get; set; }
     public string Title { get; set; } = "";
-    public string Note { get; set; } = "";
-    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
-}
-
-public sealed class LibraryMemo
-{
-    public string Id { get; set; } = "memo_" + Guid.NewGuid().ToString("n");
-    public string TrackId { get; set; } = "";
-    public int PositionSeconds { get; set; }
-    public string Text { get; set; } = "";
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
 }

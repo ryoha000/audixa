@@ -260,7 +260,6 @@ function New-MockCatalog {
                 playbackPositionSeconds = 0
                 playbackHistory = @()
                 bookmarks = @()
-                memos = @()
             }
 
             $workTracks += [ordered]@{
@@ -313,7 +312,6 @@ function New-MockCatalog {
             playbackPositionSeconds = 0
             playbackHistory = @()
             bookmarks = @()
-            memos = @()
         }
 
         $workJson = [ordered]@{

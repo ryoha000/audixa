@@ -341,7 +341,7 @@ interface CatalogDao {
         BookmarkEntity::class,
         SmartCollectionEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AudixaDatabase : RoomDatabase() {

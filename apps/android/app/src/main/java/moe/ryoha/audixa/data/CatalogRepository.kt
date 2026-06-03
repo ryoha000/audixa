@@ -257,13 +257,12 @@ class CatalogRepository(
         }
     }
 
-    suspend fun addBookmark(track: TrackEntity, positionMs: Long, memo: String) {
+    suspend fun addBookmark(track: TrackEntity, positionMs: Long) {
         dao.insertBookmark(
             BookmarkEntity(
                 trackId = track.id,
                 workId = track.workId,
                 positionMs = positionMs.coerceAtLeast(0),
-                memo = memo.ifBlank { "Bookmark" },
                 createdAt = System.currentTimeMillis()
             )
         )
