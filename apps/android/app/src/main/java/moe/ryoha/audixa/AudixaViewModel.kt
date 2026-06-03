@@ -6,6 +6,11 @@ import androidx.lifecycle.viewModelScope
 import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -325,24 +330,220 @@ private fun List<WorkSearchRow>.applyLibraryFilter(filter: LibraryFilter): List<
         LibraryFilter.Favorite -> filter { it.favorite }
     }
 
+private data class CatalogSnapshot(
+    val workRows: List<WorkSearchRow>,
+    val trackRows: List<TrackLibraryRow>,
+    val creatorRows: List<CreatorLibraryRow>,
+    val smartCollections: List<SmartCollectionEntity>,
+    val syncState: SyncStateEntity?
+)
+
+private data class SelectedWorkSnapshot(
+    val workId: String?,
+    val tracks: List<TrackEntity>,
+    val playbackStates: List<PlaybackStateEntity>,
+    val bookmarks: List<BookmarkRow>,
+    val creators: List<CreatorEntity>
+)
+
+private data class SelectedCreatorSnapshot(
+    val creatorId: String?,
+    val works: List<WorkSearchRow>,
+    val tracks: List<TrackLibraryRow>
+)
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AudixaViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = CatalogRepository(application)
     private val _uiState = MutableStateFlow(AudixaUiState())
     val uiState: StateFlow<AudixaUiState> = _uiState
+    private val _playerUiState = MutableStateFlow(AudixaUiState())
+    val playerUiState: StateFlow<AudixaUiState> = _playerUiState
     private var sleepTimerJob: Job? = null
     private val previousTrackRestartThresholdMs = 3_000L
 
     init {
-        refreshLocal()
+        observeCatalogState()
+        observeSelectedWorkState()
+        observeSelectedCreatorState()
+        observePlayerFavoriteState()
         sync()
+    }
+
+    private fun observeCatalogState() {
+        viewModelScope.launch {
+            repository.ensureDefaultSmartCollections()
+            combine(
+                repository.observeWorkSearchRows(),
+                repository.observeTrackLibraryRows(),
+                repository.observeCreatorLibraryRows(),
+                repository.observeSmartCollections(),
+                repository.observeSyncState()
+            ) { rows, tracks, creators, smartCollections, syncState ->
+                CatalogSnapshot(rows, tracks, creators, smartCollections, syncState)
+            }.collect { snapshot ->
+                val selected = _uiState.value.selectedWorkId ?: snapshot.workRows.firstOrNull()?.work?.id
+                val creatorLabels = creatorLabelsFor(snapshot.workRows.map { it.work.id })
+                _uiState.update {
+                    it.copy(
+                        workRows = snapshot.workRows,
+                        trackRows = snapshot.trackRows,
+                        creatorRows = snapshot.creatorRows,
+                        smartCollections = snapshot.smartCollections,
+                        selectedWorkId = selected,
+                        syncState = snapshot.syncState,
+                        creatorLabelsByWorkId = creatorLabels
+                    )
+                }
+                _playerUiState.update {
+                    if (it.nowPlayingTrackId == null || it.workRows.isEmpty()) {
+                        it.copy(
+                            workRows = snapshot.workRows,
+                            trackRows = snapshot.trackRows,
+                            creatorRows = snapshot.creatorRows,
+                            smartCollections = snapshot.smartCollections,
+                            selectedWorkId = selected,
+                            syncState = snapshot.syncState,
+                            creatorLabelsByWorkId = it.creatorLabelsByWorkId + creatorLabels
+                        )
+                    } else if (it.syncState != snapshot.syncState) {
+                        it.copy(syncState = snapshot.syncState)
+                    } else {
+                        it
+                    }
+                }
+            }
+        }
+    }
+
+    private fun observeSelectedWorkState() {
+        viewModelScope.launch {
+            _uiState
+                .map { it.selectedWorkId }
+                .distinctUntilChanged()
+                .flatMapLatest { workId ->
+                    if (workId == null) {
+                        flowOf(SelectedWorkSnapshot(null, emptyList(), emptyList(), emptyList(), emptyList()))
+                    } else {
+                        combine(
+                            repository.observeTracks(workId),
+                            repository.observePlaybackStates(workId),
+                            repository.observeBookmarks(workId),
+                            repository.observeWorkCreators(workId)
+                        ) { tracks, playbackStates, bookmarks, creators ->
+                            SelectedWorkSnapshot(workId, tracks, playbackStates, bookmarks, creators)
+                        }
+                    }
+                }
+                .collect { snapshot ->
+                    val playbackByTrackId = snapshot.playbackStates.associateBy { it.trackId }
+                    val trackPlayback = snapshot.tracks.map { track -> TrackPlaybackUi(track, playbackByTrackId[track.id]) }
+                    _uiState.update {
+                        it.copy(
+                            selectedWorkId = snapshot.workId ?: it.selectedWorkId,
+                            selectedWorkCreators = snapshot.creators,
+                            creatorLabelsByWorkId = if (snapshot.workId == null) {
+                                it.creatorLabelsByWorkId
+                            } else {
+                                it.creatorLabelsByWorkId + (snapshot.workId to snapshot.creators.creatorLabel())
+                            },
+                            tracks = trackPlayback,
+                            bookmarks = snapshot.bookmarks
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun observeSelectedCreatorState() {
+        viewModelScope.launch {
+            _uiState
+                .map { it.selectedCreatorId }
+                .distinctUntilChanged()
+                .flatMapLatest { creatorId ->
+                    if (creatorId == null) {
+                        flowOf(SelectedCreatorSnapshot(null, emptyList(), emptyList()))
+                    } else {
+                        combine(
+                            repository.observeCreatorWorkRows(creatorId),
+                            repository.observeCreatorTrackRows(creatorId)
+                        ) { works, tracks ->
+                            SelectedCreatorSnapshot(creatorId, works, tracks)
+                        }
+                    }
+                }
+                .collect { snapshot ->
+                    _uiState.update {
+                        it.copy(
+                            selectedCreatorId = snapshot.creatorId ?: it.selectedCreatorId,
+                            selectedCreatorWorks = snapshot.works,
+                            selectedCreatorTracks = snapshot.tracks
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun observePlayerFavoriteState() {
+        viewModelScope.launch {
+            _playerUiState
+                .map { it.nowPlayingTrackId }
+                .distinctUntilChanged()
+                .flatMapLatest { trackId ->
+                    if (trackId == null) flowOf(null) else repository.observeTrackUserMark(trackId)
+                }
+                .collect { mark ->
+                    _playerUiState.update { state ->
+                        state.withObservedFavorite(mark?.favorite == true)
+                    }
+                    _uiState.update { state ->
+                        state.withObservedFavorite(mark?.favorite == true)
+                    }
+                }
+        }
+    }
+
+    private fun AudixaUiState.withObservedFavorite(favorite: Boolean): AudixaUiState {
+        val trackId = nowPlayingTrackId ?: return clearNowPlayingPlaybackState()
+        val current = nowPlayingPlaybackState
+        val nextCurrent = if (current?.trackId == trackId) current.copy(favorite = favorite) else current
+        return copy(
+            nowPlayingPlaybackState = nextCurrent,
+            tracks = tracks.map { row ->
+                if (row.track.id == trackId && row.state != null) {
+                    row.copy(state = row.state.copy(favorite = favorite))
+                } else {
+                    row
+                }
+            }
+        )
+    }
+
+    private fun AudixaUiState.clearNowPlayingPlaybackState(): AudixaUiState =
+        if (nowPlayingPlaybackState == null) {
+            this
+        } else {
+            copy(nowPlayingPlaybackState = null)
+        }
+
+    private fun updateAppAndPlayer(transform: (AudixaUiState) -> AudixaUiState) {
+        _uiState.update(transform)
+        _playerUiState.update(transform)
     }
 
     fun sync() {
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncing = true, status = "同期中") }
+            _playerUiState.update { it.copy(isSyncing = true, status = "同期中") }
             val state = repository.sync()
-            refreshLocal()
             _uiState.update {
+                it.copy(
+                    isSyncing = false,
+                    syncState = state,
+                    status = state.lastError ?: "同期完了"
+                )
+            }
+            _playerUiState.update {
                 it.copy(
                     isSyncing = false,
                     syncState = state,
@@ -396,9 +597,9 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun resumeCurrent(resume: () -> Boolean, playFile: (File, TrackEntity, Long) -> Unit) {
-        val current = _uiState.value.nowPlayingTrack ?: return
+        val current = _playerUiState.value.nowPlayingTrack ?: return
         if (resume()) {
-            _uiState.update { it.copy(isPlaying = true, status = "再生中") }
+            updateAppAndPlayer { it.copy(isPlaying = true, status = "再生中") }
         } else {
             playTrack(current, playFile)
         }
@@ -408,10 +609,12 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val work = _uiState.value.workRows.firstOrNull { it.work.id == workId }?.work ?: return@launch
             val tracks = repository.getTracks(workId)
-            _uiState.update { state ->
+            val labels = creatorLabelsFor(tracks.map { it.workId }.distinct())
+            updateAppAndPlayer { state ->
                 state.copy(
                     queueMode = QueueMode.Work,
                     trackQueue = (state.trackQueue + tracks).distinctBy { it.id },
+                    creatorLabelsByWorkId = state.creatorLabelsByWorkId + labels,
                     status = "Work を Track queue に展開"
                 )
             }
@@ -419,12 +622,16 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun queueTrack(track: TrackEntity) {
-        _uiState.update { state ->
-            state.copy(
-                queueMode = QueueMode.Track,
-                trackQueue = (state.trackQueue + track).distinctBy { it.id },
-                status = "Track queue に追加"
-            )
+        viewModelScope.launch {
+            val labels = creatorLabelsFor(listOf(track.workId))
+            updateAppAndPlayer { state ->
+                state.copy(
+                    queueMode = QueueMode.Track,
+                    trackQueue = (state.trackQueue + track).distinctBy { it.id },
+                    creatorLabelsByWorkId = state.creatorLabelsByWorkId + labels,
+                    status = "Track queue に追加"
+                )
+            }
         }
     }
 
@@ -458,14 +665,16 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val bookmarks = repository.getBookmarks(workId)
             val creators = repository.getWorkCreators(workId)
             val queue = tracks.drop(startIndex)
-            _uiState.update {
+            val labels = creatorLabelsFor(queue.map { it.workId }.distinct())
+            updateAppAndPlayer {
                 it.copy(
                     selectedWorkId = workId,
                     selectedWorkCreators = creators,
                     tracks = tracks.map { track -> TrackPlaybackUi(track, states[track.id]) },
                     bookmarks = bookmarks,
                     queueMode = QueueMode.Work,
-                    trackQueue = queue
+                    trackQueue = queue,
+                    creatorLabelsByWorkId = it.creatorLabelsByWorkId + labels
                 )
             }
             startPlayback(queue.first(), playFile)
@@ -485,10 +694,12 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val first = queue.first()
             loadCreator(creatorId)
             loadWork(first.workId)
-            _uiState.update {
+            val labels = creatorLabelsFor(queue.map { track -> track.workId }.distinct())
+            updateAppAndPlayer {
                 it.copy(
                     queueMode = QueueMode.Track,
                     trackQueue = queue,
+                    creatorLabelsByWorkId = it.creatorLabelsByWorkId + labels,
                     status = "Creator の Track queue を更新"
                 )
             }
@@ -501,7 +712,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         val states = repository.getPlaybackStates(workId).associateBy { it.trackId }
         val bookmarks = repository.getBookmarks(workId)
         val creators = repository.getWorkCreators(workId)
-        _uiState.update {
+        updateAppAndPlayer {
             it.copy(
                 selectedWorkId = workId,
                 selectedWorkCreators = creators,
@@ -511,13 +722,15 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
         val first = tracks.firstOrNull()
         if (first == null) {
-            _uiState.update { it.copy(status = "再生できる Track がありません") }
+            updateAppAndPlayer { it.copy(status = "再生できる Track がありません") }
             return
         }
-        _uiState.update {
+        val labels = creatorLabelsFor(tracks.map { track -> track.workId }.distinct())
+        updateAppAndPlayer {
             it.copy(
                 queueMode = QueueMode.Work,
-                trackQueue = tracks
+                trackQueue = tracks,
+                creatorLabelsByWorkId = it.creatorLabelsByWorkId + labels
             )
         }
         startPlayback(first, playFile)
@@ -528,10 +741,13 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val state = _uiState.value
             val works = state.filteredWorks
             val tracks = works.flatMap { repository.getTracks(it.id) }
-            _uiState.update {
+            val queue = tracks.distinctBy { track -> track.id }
+            val labels = creatorLabelsFor(queue.map { it.workId }.distinct())
+            updateAppAndPlayer {
                 it.copy(
                     queueMode = QueueMode.Work,
-                    trackQueue = tracks.distinctBy { track -> track.id },
+                    trackQueue = queue,
+                    creatorLabelsByWorkId = it.creatorLabelsByWorkId + labels,
                     status = "表示中の Work を Track queue に展開"
                 )
             }
@@ -539,11 +755,11 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearQueue() {
-        _uiState.update { it.copy(trackQueue = emptyList(), status = "Queue cleared") }
+        updateAppAndPlayer { it.copy(trackQueue = emptyList(), status = "Queue cleared") }
     }
 
     fun shuffleCurrentQueue() {
-        _uiState.update { state ->
+        updateAppAndPlayer { state ->
             val source = state.trackQueue
             if (source.isEmpty()) {
                 state.copy(status = "Shuffle する Track がありません")
@@ -561,7 +777,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         if (direction == 0) {
             return
         }
-        _uiState.update { state ->
+        updateAppAndPlayer { state ->
             val next = reorderedQueueForTrackMove(
                 source = state.trackQueue,
                 nowPlayingTrackId = state.nowPlayingTrackId,
@@ -569,13 +785,14 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 direction = direction
             )
             if (next == state.trackQueue) {
-                return@update state
+                state
+            } else {
+                state.copy(
+                    queueMode = QueueMode.Track,
+                    trackQueue = next,
+                    status = "Queue order updated"
+                )
             }
-            state.copy(
-                queueMode = QueueMode.Track,
-                trackQueue = next,
-                status = "Queue order updated"
-            )
         }
     }
 
@@ -590,11 +807,13 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val visibleTracks = _uiState.value.filteredLibraryItems.mapNotNull { it.track }
             val startIndex = visibleTracks.indexOfFirst { it.id == track.id }
             val queue = if (startIndex >= 0) visibleTracks.drop(startIndex) else listOf(track)
-            _uiState.update {
+            val labels = creatorLabelsFor(queue.map { it.workId }.distinct())
+            updateAppAndPlayer {
                 it.copy(
                     selectedWorkId = track.workId,
                     queueMode = QueueMode.Track,
                     trackQueue = queue,
+                    creatorLabelsByWorkId = it.creatorLabelsByWorkId + labels,
                     status = "Library の表示順で Track queue を更新"
                 )
             }
@@ -605,12 +824,11 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun playNext(positionMs: Long, playFile: (File, TrackEntity, Long) -> Unit) {
         viewModelScope.launch {
-            val state = _uiState.value
+            val state = _playerUiState.value
             val nextTrack = state.nextPlaybackTrack()
             if (nextTrack == null) {
                 state.nowPlayingTrack?.let { repository.savePlaybackPosition(it, positionMs, event = "end") }
-                _uiState.update { it.copy(isPlaying = false, status = "次の Track がありません") }
-                refreshPlaybackOnly()
+                updateAppAndPlayer { it.copy(isPlaying = false, status = "次の Track がありません") }
                 return@launch
             }
 
@@ -625,10 +843,10 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         playFile: (File, TrackEntity, Long) -> Unit
     ) {
         viewModelScope.launch {
-            val state = _uiState.value
+            val state = _playerUiState.value
             val current = state.nowPlayingTrack
             if (current == null) {
-                _uiState.update { it.copy(status = "再生中の Track がありません") }
+                updateAppAndPlayer { it.copy(status = "再生中の Track がありません") }
                 return@launch
             }
 
@@ -646,80 +864,83 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun restartCurrent(restart: () -> Unit) {
-        val track = _uiState.value.nowPlayingTrack ?: return
+        val track = _playerUiState.value.nowPlayingTrack ?: return
         viewModelScope.launch {
             restartCurrent(track, restart)
         }
     }
 
     fun reportPlaybackError(message: String) {
-        _uiState.update { it.copy(isPreparingPlayback = false, isPlaying = false, status = message) }
+        updateAppAndPlayer { it.copy(isPreparingPlayback = false, isPlaying = false, status = message) }
     }
 
     fun setPlayerIsPlaying(isPlaying: Boolean) {
-        _uiState.update { it.copy(isPlaying = isPlaying) }
+        updateAppAndPlayer { it.copy(isPlaying = isPlaying) }
     }
 
     fun updateCurrentPlaybackPosition(positionMs: Long) {
-        _uiState.update { state ->
-            val track = state.nowPlayingTrack ?: return@update state
-            val clampedPosition = if (track.durationMs > 0) {
-                positionMs.coerceIn(0L, track.durationMs)
+        val updatePosition: (AudixaUiState) -> AudixaUiState = { state ->
+            val track = state.nowPlayingTrack
+            if (track == null) {
+                state
             } else {
-                positionMs.coerceAtLeast(0L)
-            }
-            val currentState = state.nowPlayingPlaybackState
-                ?: state.tracks.firstOrNull { it.track.id == track.id }?.state
-                ?: PlaybackStateEntity(
-                    trackId = track.id,
-                    workId = track.workId,
-                    positionMs = 0L,
-                    durationMs = track.durationMs,
-                    playCount = 0,
-                    lastPlayedAt = null,
-                    completedAt = null,
-                    favorite = false,
-                    skippedCount = 0,
-                    lastSkippedAt = null
-                )
-            val updatedPlaybackState = currentState.copy(
-                positionMs = clampedPosition,
-                durationMs = track.durationMs
-            )
-            state.copy(
-                nowPlayingPlaybackState = updatedPlaybackState,
-                tracks = state.tracks.map { row ->
-                    if (row.track.id == track.id) row.copy(state = updatedPlaybackState) else row
+                val clampedPosition = if (track.durationMs > 0) {
+                    positionMs.coerceIn(0L, track.durationMs)
+                } else {
+                    positionMs.coerceAtLeast(0L)
                 }
-            )
+                val currentState = state.nowPlayingPlaybackState
+                    ?: state.tracks.firstOrNull { it.track.id == track.id }?.state
+                    ?: PlaybackStateEntity(
+                        trackId = track.id,
+                        workId = track.workId,
+                        positionMs = 0L,
+                        durationMs = track.durationMs,
+                        playCount = 0,
+                        lastPlayedAt = null,
+                        completedAt = null,
+                        favorite = false,
+                        skippedCount = 0,
+                        lastSkippedAt = null
+                    )
+                val updatedPlaybackState = currentState.copy(
+                    positionMs = clampedPosition,
+                    durationMs = track.durationMs
+                )
+                state.copy(
+                    nowPlayingPlaybackState = updatedPlaybackState,
+                    tracks = state.tracks.map { row ->
+                        if (row.track.id == track.id) row.copy(state = updatedPlaybackState) else row
+                    }
+                )
+            }
         }
+        _uiState.update(updatePosition)
+        _playerUiState.update(updatePosition)
     }
 
     fun saveCurrentPosition(positionMs: Long) {
-        val track = _uiState.value.nowPlayingTrack ?: return
+        val track = _playerUiState.value.nowPlayingTrack ?: return
         viewModelScope.launch {
             repository.savePlaybackPosition(track, positionMs)
-            refreshPlaybackOnly()
         }
     }
 
     fun pauseCurrent(positionMs: Long, pause: () -> Unit) {
-        val track = _uiState.value.nowPlayingTrack ?: return
+        val track = _playerUiState.value.nowPlayingTrack ?: return
         viewModelScope.launch {
             repository.savePlaybackPosition(track, positionMs, event = "pause")
             pause()
-            _uiState.update { it.copy(isPlaying = false, status = "停止") }
-            refreshPlaybackOnly()
+            updateAppAndPlayer { it.copy(isPlaying = false, status = "停止") }
         }
     }
 
     fun skipCurrent(positionMs: Long, pause: () -> Unit) {
-        val track = _uiState.value.nowPlayingTrack ?: return
+        val track = _playerUiState.value.nowPlayingTrack ?: return
         viewModelScope.launch {
             repository.recordSkip(track, positionMs)
             pause()
-            _uiState.update { it.copy(isPlaying = false, status = "スキップを記録") }
-            refreshPlaybackOnly()
+            updateAppAndPlayer { it.copy(isPlaying = false, status = "スキップを記録") }
         }
     }
 
@@ -727,16 +948,14 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val favorite = repository.toggleFavorite(track)
             _uiState.update { it.copy(status = if (favorite) "Favorite に追加" else "Favorite を解除") }
-            refreshPlaybackOnly()
         }
     }
 
     fun addBookmarkAtCurrentPosition(positionMs: Long) {
-        val track = _uiState.value.nowPlayingTrack ?: return
+        val track = _playerUiState.value.nowPlayingTrack ?: return
         viewModelScope.launch {
             repository.addBookmark(track, positionMs)
-            _uiState.update { it.copy(status = "Bookmark を保存") }
-            refreshPlaybackOnly()
+            updateAppAndPlayer { it.copy(status = "Bookmark を保存") }
         }
     }
 
@@ -916,7 +1135,6 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     coverImageUri = draft.coverImageUri,
                     trackTitles = draft.tracks.associate { it.id to it.title }
                 )
-                refreshLocal()
                 _uiState.update { it.copy(isSavingEdit = false, status = "Work を保存しました") }
             } catch (error: Exception) {
                 _uiState.update { it.copy(isSavingEdit = false, status = error.message ?: "Work を保存できませんでした") }
@@ -934,7 +1152,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         sleepTimerJob = viewModelScope.launch {
             delay(minutes * 60_000L)
             pause()
-            _uiState.update { it.copy(status = "スリープタイマーで停止", sleepTimerMinutes = null) }
+            updateAppAndPlayer { it.copy(status = "スリープタイマーで停止", sleepTimerMinutes = null) }
         }
     }
 
@@ -981,33 +1199,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     fun clearCachedAssets() {
         viewModelScope.launch {
             val clearedBytes = repository.clearCachedAssets()
-            _uiState.update { it.copy(status = "Cached assets cleared: ${clearedBytes / (1024 * 1024)} MB") }
-            refreshPlaybackOnly()
-        }
-    }
-
-    private fun refreshLocal() {
-        viewModelScope.launch {
-            val rows = repository.getWorkSearchRows()
-            val tracks = repository.getTrackLibraryRows()
-            val creators = repository.getCreatorLibraryRows()
-            val smartCollections = repository.getSmartCollections()
-            val selected = _uiState.value.selectedWorkId ?: rows.firstOrNull()?.work?.id
-            val selectedCreator = _uiState.value.selectedCreatorId
-            val creatorLabels = creatorLabelsFor(rows.map { it.work.id })
-            _uiState.update {
-                it.copy(
-                    workRows = rows,
-                    trackRows = tracks,
-                    creatorRows = creators,
-                    smartCollections = smartCollections,
-                    selectedWorkId = selected,
-                    creatorLabelsByWorkId = creatorLabels
-                )
-            }
-            selected?.let { loadWork(it) }
-            selectedCreator?.let { loadCreator(it) }
-            refreshPlaybackOnly()
+            updateAppAndPlayer { it.copy(status = "Cached assets cleared: ${clearedBytes / (1024 * 1024)} MB") }
         }
     }
 
@@ -1039,55 +1231,20 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun refreshPlaybackOnly() {
-        viewModelScope.launch {
-            val state = _uiState.value
-            val rows = repository.getWorkSearchRows()
-            val trackRows = repository.getTrackLibraryRows()
-            val creators = repository.getCreatorLibraryRows()
-            val selectedWorkId = state.selectedWorkId
-            val selectedCreatorId = state.selectedCreatorId
-            val tracks = selectedWorkId?.let { repository.getTracks(it) }.orEmpty()
-            val states = selectedWorkId?.let { repository.getPlaybackStates(it) }.orEmpty().associateBy { it.trackId }
-            val bookmarks = repository.getBookmarks(selectedWorkId)
-            val selectedWorkCreators = selectedWorkId?.let { repository.getWorkCreators(it) }.orEmpty()
-            val selectedCreatorWorks = selectedCreatorId?.let { repository.getCreatorWorkRows(it) }.orEmpty()
-            val selectedCreatorTracks = selectedCreatorId?.let { repository.getCreatorTrackRows(it) }.orEmpty()
-            val nowPlayingState = state.nowPlayingTrackId?.let { repository.getPlaybackState(it) }
-            val creatorLabels = creatorLabelsFor(
-                (rows.map { it.work.id } + state.trackQueue.map { it.workId } + listOfNotNull(selectedWorkId)).distinct()
-            )
-            _uiState.update {
-                it.copy(
-                    workRows = rows,
-                    trackRows = trackRows,
-                    creatorRows = creators,
-                    selectedCreatorWorks = selectedCreatorWorks,
-                    selectedCreatorTracks = selectedCreatorTracks,
-                    selectedWorkCreators = selectedWorkCreators,
-                    creatorLabelsByWorkId = creatorLabels,
-                    tracks = tracks.map { track -> TrackPlaybackUi(track, states[track.id]) },
-                    bookmarks = bookmarks,
-                    nowPlayingPlaybackState = nowPlayingState
-                )
-            }
-        }
-    }
-
     private suspend fun creatorLabelsFor(workIds: List<String>): Map<String, String> =
         workIds.associateWith { workId ->
             repository.getWorkCreators(workId).creatorLabel()
         }.filterValues { it.isNotBlank() }
 
     private suspend fun startPlayback(track: TrackEntity, playFile: (File, TrackEntity, Long) -> Unit) {
-        _uiState.update { it.copy(isPreparingPlayback = true, status = "再生準備中") }
+        updateAppAndPlayer { it.copy(isPreparingPlayback = true, status = "再生準備中") }
         try {
             val resumeAt = repository.getPlaybackState(track.id)?.positionMs ?: 0
             val file = repository.downloadAsset(track.audioAssetId)
             repository.markPlaybackStarted(track, resumeAt)
             val playbackState = repository.getPlaybackState(track.id)
             playFile(file, track, resumeAt)
-            _uiState.update {
+            updateAppAndPlayer {
                 it.copy(
                     isPreparingPlayback = false,
                     nowPlayingTrackId = track.id,
@@ -1096,9 +1253,8 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     status = "再生中"
                 )
             }
-            refreshPlaybackOnly()
         } catch (error: Exception) {
-            _uiState.update {
+            updateAppAndPlayer {
                 it.copy(
                     isPreparingPlayback = false,
                     isPlaying = false,
@@ -1112,14 +1268,13 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         repository.savePlaybackPosition(track, 0L, event = "restart")
         restart()
         val playbackState = repository.getPlaybackState(track.id)
-        _uiState.update {
+        updateAppAndPlayer {
             it.copy(
                 nowPlayingTrackId = track.id,
                 nowPlayingPlaybackState = playbackState,
                 status = "Track の先頭に戻りました"
             )
         }
-        refreshPlaybackOnly()
     }
 }
 

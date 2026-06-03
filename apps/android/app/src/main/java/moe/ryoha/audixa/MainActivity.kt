@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
@@ -92,10 +93,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -260,9 +261,10 @@ fun AudixaHome(
     onSeekToStart: () -> Unit = {},
     onSetPlaybackSpeed: (Float) -> Unit = {}
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    LaunchedEffect(uiState.isPlaying, uiState.nowPlayingTrackId) {
-        while (uiState.isPlaying && uiState.nowPlayingTrackId != null) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val playerUiState by viewModel.playerUiState.collectAsStateWithLifecycle()
+    LaunchedEffect(playerUiState.isPlaying, playerUiState.nowPlayingTrackId) {
+        while (playerUiState.isPlaying && playerUiState.nowPlayingTrackId != null) {
             viewModel.updateCurrentPlaybackPosition(onCurrentPosition())
             delay(500)
         }
@@ -270,6 +272,7 @@ fun AudixaHome(
     AudixaHomeContent(
         modifier = modifier,
         state = uiState,
+        playerState = playerUiState,
         onSync = viewModel::sync,
         onSetQuery = viewModel::setQuery,
         onToggleFilter = viewModel::toggleFilter,
@@ -339,6 +342,7 @@ fun AudixaHome(
 private fun AudixaHomeContent(
     modifier: Modifier = Modifier,
     state: AudixaUiState,
+    playerState: AudixaUiState,
     onSync: () -> Unit,
     onSetQuery: (String) -> Unit,
     onToggleFilter: (LibraryFilter) -> Unit,
@@ -443,7 +447,7 @@ private fun AudixaHomeContent(
     if (showPlayer) {
         NowPlayingScreen(
             modifier = modifier,
-            state = state,
+            state = playerState,
             onBack = { showPlayer = false },
             onPlay = onPlay,
             onFavorite = onFavorite,
@@ -464,14 +468,14 @@ private fun AudixaHomeContent(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                if (state.nowPlayingTrack != null) {
+                if (playerState.nowPlayingTrack != null) {
                     Column(
                         modifier = Modifier
                             .background(MaterialTheme.colorScheme.background)
                             .navigationBarsPadding()
                     ) {
                         MiniPlayerBar(
-                            state = state,
+                            state = playerState,
                             onOpenPlayer = { showPlayer = true },
                             onPauseSave = onPauseSave,
                             onResumePlayback = onResumePlayback,
@@ -523,14 +527,14 @@ private fun AudixaHomeContent(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                if (state.nowPlayingTrack != null) {
+                if (playerState.nowPlayingTrack != null) {
                     Column(
                         modifier = Modifier
                             .background(MaterialTheme.colorScheme.background)
                             .navigationBarsPadding()
                     ) {
                         MiniPlayerBar(
-                            state = state,
+                            state = playerState,
                             onOpenPlayer = { showPlayer = true },
                             onPauseSave = onPauseSave,
                             onResumePlayback = onResumePlayback,
@@ -567,14 +571,14 @@ private fun AudixaHomeContent(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                if (state.nowPlayingTrack != null) {
+                if (playerState.nowPlayingTrack != null) {
                     Column(
                         modifier = Modifier
                             .background(MaterialTheme.colorScheme.background)
                             .navigationBarsPadding()
                     ) {
                         MiniPlayerBar(
-                            state = state,
+                            state = playerState,
                             onOpenPlayer = { showPlayer = true },
                             onPauseSave = onPauseSave,
                             onResumePlayback = onResumePlayback,
@@ -610,9 +614,9 @@ private fun AudixaHomeContent(
                     .background(MaterialTheme.colorScheme.background)
                     .navigationBarsPadding()
             ) {
-                if (state.nowPlayingTrack != null) {
+                if (playerState.nowPlayingTrack != null) {
                     MiniPlayerBar(
-                        state = state,
+                        state = playerState,
                         onOpenPlayer = { showPlayer = true },
                         onPauseSave = onPauseSave,
                         onResumePlayback = onResumePlayback,
@@ -3267,6 +3271,7 @@ private fun NowPlayingScreen(
     val track = state.nowPlayingTrack
     val work = track?.let { state.workForTrack(it) }
     val playbackState = state.currentPlaybackState()
+    val isFavorite = playbackState?.favorite == true
     var showUpNextSheet by rememberSaveable { mutableStateOf(false) }
     Box(
         modifier = modifier
@@ -3293,7 +3298,11 @@ private fun NowPlayingScreen(
                         onClick = { track?.let(onFavorite) },
                         enabled = track != null
                     ) {
-                        Icon(Icons.Filled.FavoriteBorder, contentDescription = "Favorite", tint = AudixaInk)
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            contentDescription = if (isFavorite) "Remove favorite" else "Favorite",
+                            tint = AudixaInk
+                        )
                     }
                 }
             }
@@ -4408,6 +4417,7 @@ fun AudixaHomePreview() {
     AudixaTheme {
         AudixaHomeContent(
             state = state,
+            playerState = state,
             onSync = {},
             onSetQuery = {},
             onToggleFilter = {},

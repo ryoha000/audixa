@@ -1,9 +1,25 @@
 package moe.ryoha.audixa.data
 
 import androidx.room.Entity
+import androidx.room.DatabaseView
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+
+const val PLAYBACK_STATES_VIEW_SQL =
+    "SELECT tracks.id AS trackId, tracks.workId AS workId, " +
+        "COALESCE(track_playback_resume.positionMs, 0) AS positionMs, " +
+        "COALESCE(track_playback_resume.durationMs, tracks.durationMs) AS durationMs, " +
+        "COALESCE(track_playback_stats.playCount, 0) AS playCount, " +
+        "track_playback_stats.lastPlayedAt AS lastPlayedAt, " +
+        "track_playback_stats.completedAt AS completedAt, " +
+        "COALESCE(track_user_marks.favorite, 0) AS favorite, " +
+        "COALESCE(track_playback_stats.skippedCount, 0) AS skippedCount, " +
+        "track_playback_stats.lastSkippedAt AS lastSkippedAt " +
+        "FROM tracks " +
+        "LEFT JOIN track_playback_resume ON track_playback_resume.trackId = tracks.id " +
+        "LEFT JOIN track_playback_stats ON track_playback_stats.trackId = tracks.id " +
+        "LEFT JOIN track_user_marks ON track_user_marks.trackId = tracks.id"
 
 @Entity(tableName = "manifest_works")
 data class ManifestWorkEntity(
@@ -131,8 +147,25 @@ data class WorkSearchIndexEntity(
     val searchText: String
 )
 
+@DatabaseView(
+    viewName = "playback_states",
+    value = PLAYBACK_STATES_VIEW_SQL
+)
+data class PlaybackStateEntity(
+    val trackId: String,
+    val workId: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val playCount: Int,
+    val lastPlayedAt: Long?,
+    val completedAt: Long?,
+    val favorite: Boolean,
+    val skippedCount: Int,
+    val lastSkippedAt: Long?
+)
+
 @Entity(
-    tableName = "playback_states",
+    tableName = "track_playback_resume",
     foreignKeys = [
         ForeignKey(
             entity = TrackEntity::class,
@@ -149,15 +182,63 @@ data class WorkSearchIndexEntity(
     ],
     indices = [Index("workId")]
 )
-data class PlaybackStateEntity(
+data class TrackPlaybackResumeEntity(
     @PrimaryKey val trackId: String,
     val workId: String,
     val positionMs: Long,
     val durationMs: Long,
+    val updatedAt: Long
+)
+
+@Entity(
+    tableName = "track_user_marks",
+    foreignKeys = [
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["trackId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = WorkEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["workId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("workId")]
+)
+data class TrackUserMarkEntity(
+    @PrimaryKey val trackId: String,
+    val workId: String,
+    val favorite: Boolean,
+    val updatedAt: Long
+)
+
+@Entity(
+    tableName = "track_playback_stats",
+    foreignKeys = [
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["trackId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = WorkEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["workId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("workId")]
+)
+data class TrackPlaybackStatsEntity(
+    @PrimaryKey val trackId: String,
+    val workId: String,
     val playCount: Int,
     val lastPlayedAt: Long?,
     val completedAt: Long?,
-    val favorite: Boolean,
     val skippedCount: Int,
     val lastSkippedAt: Long?
 )

@@ -10,7 +10,10 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
 import androidx.room.withTransaction
+import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.flow.Flow
 
 data class WorkSearchRow(
     @Embedded val work: WorkEntity,
@@ -59,6 +62,9 @@ interface CatalogDao {
     @Query("SELECT * FROM sync_state WHERE id = 'default'")
     suspend fun getSyncState(): SyncStateEntity?
 
+    @Query("SELECT * FROM sync_state WHERE id = 'default'")
+    fun observeSyncState(): Flow<SyncStateEntity?>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSyncState(state: SyncStateEntity)
 
@@ -95,6 +101,30 @@ interface CatalogDao {
     @Query(
         """
         SELECT
+            works.*,
+            work_search_index.searchText AS searchText,
+            COALESCE(SUM(playback_states.playCount), 0) AS playCount,
+            MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
+            COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
+            COALESCE(MAX(
+                CASE
+                    WHEN playback_states.positionMs > 0
+                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
+                    THEN 1 ELSE 0
+                END
+            ), 0) AS inProgress
+        FROM works
+        LEFT JOIN work_search_index ON work_search_index.workId = works.id
+        LEFT JOIN playback_states ON playback_states.workId = works.id
+        GROUP BY works.id
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE
+        """
+    )
+    fun observeWorkSearchRows(): Flow<List<WorkSearchRow>>
+
+    @Query(
+        """
+        SELECT
             tracks.*,
             works.title AS workTitle,
             work_search_index.searchText AS searchText,
@@ -119,6 +149,34 @@ interface CatalogDao {
         """
     )
     suspend fun getTrackLibraryRows(): List<TrackLibraryRow>
+
+    @Query(
+        """
+        SELECT
+            tracks.*,
+            works.title AS workTitle,
+            work_search_index.searchText AS searchText,
+            works.createdAt AS createdAt,
+            works.updatedAt AS updatedAt,
+            COALESCE(playback_states.playCount, 0) AS playCount,
+            playback_states.lastPlayedAt AS lastPlayedAt,
+            COALESCE(playback_states.favorite, 0) AS favorite,
+            COALESCE(
+                CASE
+                    WHEN playback_states.positionMs > 0
+                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
+                    THEN 1 ELSE 0
+                END,
+                0
+            ) AS inProgress
+        FROM tracks
+        INNER JOIN works ON works.id = tracks.workId
+        LEFT JOIN work_search_index ON work_search_index.workId = works.id
+        LEFT JOIN playback_states ON playback_states.trackId = tracks.id
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex
+        """
+    )
+    fun observeTrackLibraryRows(): Flow<List<TrackLibraryRow>>
 
     @Query(
         """
@@ -172,6 +230,55 @@ interface CatalogDao {
     @Query(
         """
         SELECT
+            creators.id AS id,
+            creators.name AS name,
+            MIN(works.id) AS coverWorkId,
+            creator_search.searchText AS searchText,
+            COUNT(DISTINCT works.id) AS workCount,
+            COALESCE(SUM(works.trackCount), 0) AS trackCount,
+            MIN(works.createdAt) AS createdAt,
+            MAX(works.updatedAt) AS updatedAt,
+            COALESCE(creator_playback.playCount, 0) AS playCount,
+            creator_playback.lastPlayedAt AS lastPlayedAt,
+            COALESCE(creator_playback.favorite, 0) AS favorite,
+            COALESCE(creator_playback.inProgress, 0) AS inProgress
+        FROM creators
+        INNER JOIN work_creators ON work_creators.creatorId = creators.id
+        INNER JOIN works ON works.id = work_creators.workId
+        LEFT JOIN (
+            SELECT
+                work_creators.creatorId AS creatorId,
+                GROUP_CONCAT(work_search_index.searchText, ' ') AS searchText
+            FROM work_creators
+            LEFT JOIN work_search_index ON work_search_index.workId = work_creators.workId
+            GROUP BY work_creators.creatorId
+        ) AS creator_search ON creator_search.creatorId = creators.id
+        LEFT JOIN (
+            SELECT
+                work_creators.creatorId AS creatorId,
+                COALESCE(SUM(playback_states.playCount), 0) AS playCount,
+                MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
+                COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
+                COALESCE(MAX(
+                    CASE
+                        WHEN playback_states.positionMs > 0
+                         AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
+                        THEN 1 ELSE 0
+                    END
+                ), 0) AS inProgress
+            FROM work_creators
+            LEFT JOIN playback_states ON playback_states.workId = work_creators.workId
+            GROUP BY work_creators.creatorId
+        ) AS creator_playback ON creator_playback.creatorId = creators.id
+        GROUP BY creators.id
+        ORDER BY creators.name COLLATE NOCASE
+        """
+    )
+    fun observeCreatorLibraryRows(): Flow<List<CreatorLibraryRow>>
+
+    @Query(
+        """
+        SELECT
             works.*,
             work_search_index.searchText AS searchText,
             COALESCE(SUM(playback_states.playCount), 0) AS playCount,
@@ -194,6 +301,32 @@ interface CatalogDao {
         """
     )
     suspend fun getCreatorWorkRows(creatorId: String): List<WorkSearchRow>
+
+    @Query(
+        """
+        SELECT
+            works.*,
+            work_search_index.searchText AS searchText,
+            COALESCE(SUM(playback_states.playCount), 0) AS playCount,
+            MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
+            COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
+            COALESCE(MAX(
+                CASE
+                    WHEN playback_states.positionMs > 0
+                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
+                    THEN 1 ELSE 0
+                END
+            ), 0) AS inProgress
+        FROM works
+        INNER JOIN work_creators ON work_creators.workId = works.id
+        LEFT JOIN work_search_index ON work_search_index.workId = works.id
+        LEFT JOIN playback_states ON playback_states.workId = works.id
+        WHERE work_creators.creatorId = :creatorId
+        GROUP BY works.id
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE
+        """
+    )
+    fun observeCreatorWorkRows(creatorId: String): Flow<List<WorkSearchRow>>
 
     @Query(
         """
@@ -227,6 +360,36 @@ interface CatalogDao {
 
     @Query(
         """
+        SELECT
+            tracks.*,
+            works.title AS workTitle,
+            work_search_index.searchText AS searchText,
+            works.createdAt AS createdAt,
+            works.updatedAt AS updatedAt,
+            COALESCE(playback_states.playCount, 0) AS playCount,
+            playback_states.lastPlayedAt AS lastPlayedAt,
+            COALESCE(playback_states.favorite, 0) AS favorite,
+            COALESCE(
+                CASE
+                    WHEN playback_states.positionMs > 0
+                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
+                    THEN 1 ELSE 0
+                END,
+                0
+            ) AS inProgress
+        FROM tracks
+        INNER JOIN works ON works.id = tracks.workId
+        INNER JOIN work_creators ON work_creators.workId = works.id
+        LEFT JOIN work_search_index ON work_search_index.workId = works.id
+        LEFT JOIN playback_states ON playback_states.trackId = tracks.id
+        WHERE work_creators.creatorId = :creatorId
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex
+        """
+    )
+    fun observeCreatorTrackRows(creatorId: String): Flow<List<TrackLibraryRow>>
+
+    @Query(
+        """
         SELECT creators.*
         FROM creators
         INNER JOIN work_creators ON work_creators.creatorId = creators.id
@@ -236,8 +399,22 @@ interface CatalogDao {
     )
     suspend fun getWorkCreators(workId: String): List<CreatorEntity>
 
+    @Query(
+        """
+        SELECT creators.*
+        FROM creators
+        INNER JOIN work_creators ON work_creators.creatorId = creators.id
+        WHERE work_creators.workId = :workId
+        ORDER BY creators.name COLLATE NOCASE
+        """
+    )
+    fun observeWorkCreators(workId: String): Flow<List<CreatorEntity>>
+
     @Query("SELECT * FROM tracks WHERE workId = :workId ORDER BY trackIndex")
     suspend fun getTracks(workId: String): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE workId = :workId ORDER BY trackIndex")
+    fun observeTracks(workId: String): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM assets WHERE workId = :workId ORDER BY id")
     suspend fun getAssets(workId: String): List<AssetEntity>
@@ -251,8 +428,29 @@ interface CatalogDao {
     @Query("SELECT * FROM playback_states WHERE workId = :workId")
     suspend fun getPlaybackStates(workId: String): List<PlaybackStateEntity>
 
+    @Query("SELECT * FROM playback_states WHERE workId = :workId")
+    fun observePlaybackStates(workId: String): Flow<List<PlaybackStateEntity>>
+
+    @Query("SELECT * FROM track_playback_resume WHERE trackId = :trackId")
+    suspend fun getPlaybackResume(trackId: String): TrackPlaybackResumeEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertPlaybackState(state: PlaybackStateEntity)
+    suspend fun upsertPlaybackResume(resume: TrackPlaybackResumeEntity)
+
+    @Query("SELECT * FROM track_user_marks WHERE trackId = :trackId")
+    suspend fun getTrackUserMark(trackId: String): TrackUserMarkEntity?
+
+    @Query("SELECT * FROM track_user_marks WHERE trackId = :trackId")
+    fun observeTrackUserMark(trackId: String): Flow<TrackUserMarkEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrackUserMark(mark: TrackUserMarkEntity)
+
+    @Query("SELECT * FROM track_playback_stats WHERE trackId = :trackId")
+    suspend fun getPlaybackStats(trackId: String): TrackPlaybackStatsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlaybackStats(stats: TrackPlaybackStatsEntity)
 
     @Insert
     suspend fun insertPlaybackHistory(history: PlaybackHistoryEntity)
@@ -277,14 +475,40 @@ interface CatalogDao {
         FROM bookmarks
         INNER JOIN tracks ON tracks.id = bookmarks.trackId
         INNER JOIN works ON works.id = bookmarks.workId
+        ORDER BY bookmarks.createdAt DESC
+        """
+    )
+    fun observeBookmarks(): Flow<List<BookmarkRow>>
+
+    @Query(
+        """
+        SELECT bookmarks.*, tracks.title AS trackTitle, works.title AS workTitle
+        FROM bookmarks
+        INNER JOIN tracks ON tracks.id = bookmarks.trackId
+        INNER JOIN works ON works.id = bookmarks.workId
         WHERE bookmarks.workId = :workId
         ORDER BY bookmarks.createdAt DESC
         """
     )
     suspend fun getBookmarks(workId: String): List<BookmarkRow>
 
+    @Query(
+        """
+        SELECT bookmarks.*, tracks.title AS trackTitle, works.title AS workTitle
+        FROM bookmarks
+        INNER JOIN tracks ON tracks.id = bookmarks.trackId
+        INNER JOIN works ON works.id = bookmarks.workId
+        WHERE bookmarks.workId = :workId
+        ORDER BY bookmarks.createdAt DESC
+        """
+    )
+    fun observeBookmarks(workId: String): Flow<List<BookmarkRow>>
+
     @Query("SELECT * FROM smart_collections ORDER BY createdAt, name COLLATE NOCASE")
     suspend fun getSmartCollections(): List<SmartCollectionEntity>
+
+    @Query("SELECT * FROM smart_collections ORDER BY createdAt, name COLLATE NOCASE")
+    fun observeSmartCollections(): Flow<List<SmartCollectionEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSmartCollections(items: List<SmartCollectionEntity>)
@@ -336,12 +560,15 @@ interface CatalogDao {
         WorkCreatorCrossRef::class,
         AssetEntity::class,
         WorkSearchIndexEntity::class,
-        PlaybackStateEntity::class,
+        TrackPlaybackResumeEntity::class,
+        TrackUserMarkEntity::class,
+        TrackPlaybackStatsEntity::class,
         PlaybackHistoryEntity::class,
         BookmarkEntity::class,
         SmartCollectionEntity::class
     ],
-    version = 6,
+    views = [PlaybackStateEntity::class],
+    version = 7,
     exportSchema = false
 )
 abstract class AudixaDatabase : RoomDatabase() {
@@ -351,13 +578,91 @@ abstract class AudixaDatabase : RoomDatabase() {
         @Volatile
         private var instance: AudixaDatabase? = null
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `track_playback_resume` (
+                        `trackId` TEXT NOT NULL,
+                        `workId` TEXT NOT NULL,
+                        `positionMs` INTEGER NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`trackId`),
+                        FOREIGN KEY(`trackId`) REFERENCES `tracks`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`workId`) REFERENCES `works`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_playback_resume_workId` ON `track_playback_resume` (`workId`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `track_user_marks` (
+                        `trackId` TEXT NOT NULL,
+                        `workId` TEXT NOT NULL,
+                        `favorite` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`trackId`),
+                        FOREIGN KEY(`trackId`) REFERENCES `tracks`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`workId`) REFERENCES `works`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_user_marks_workId` ON `track_user_marks` (`workId`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `track_playback_stats` (
+                        `trackId` TEXT NOT NULL,
+                        `workId` TEXT NOT NULL,
+                        `playCount` INTEGER NOT NULL,
+                        `lastPlayedAt` INTEGER,
+                        `completedAt` INTEGER,
+                        `skippedCount` INTEGER NOT NULL,
+                        `lastSkippedAt` INTEGER,
+                        PRIMARY KEY(`trackId`),
+                        FOREIGN KEY(`trackId`) REFERENCES `tracks`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`workId`) REFERENCES `works`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_playback_stats_workId` ON `track_playback_stats` (`workId`)")
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO `track_playback_resume` (`trackId`, `workId`, `positionMs`, `durationMs`, `updatedAt`)
+                    SELECT `trackId`, `workId`, `positionMs`, `durationMs`, COALESCE(`lastPlayedAt`, 0)
+                    FROM `playback_states`
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO `track_user_marks` (`trackId`, `workId`, `favorite`, `updatedAt`)
+                    SELECT `trackId`, `workId`, `favorite`, COALESCE(`lastPlayedAt`, 0)
+                    FROM `playback_states`
+                    WHERE `favorite` != 0
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO `track_playback_stats` (
+                        `trackId`, `workId`, `playCount`, `lastPlayedAt`, `completedAt`, `skippedCount`, `lastSkippedAt`
+                    )
+                    SELECT `trackId`, `workId`, `playCount`, `lastPlayedAt`, `completedAt`, `skippedCount`, `lastSkippedAt`
+                    FROM `playback_states`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE IF EXISTS `playback_states`")
+                db.execSQL("CREATE VIEW `playback_states` AS $PLAYBACK_STATES_VIEW_SQL")
+            }
+        }
+
         fun get(context: Context): AudixaDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     AudixaDatabase::class.java,
                     "audixa.db"
-                ).fallbackToDestructiveMigration()
+                ).addMigrations(MIGRATION_6_7)
+                    .fallbackToDestructiveMigration(true)
                     .build()
                     .also { instance = it }
             }
