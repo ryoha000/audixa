@@ -638,6 +638,41 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isPlaying = isPlaying) }
     }
 
+    fun updateCurrentPlaybackPosition(positionMs: Long) {
+        _uiState.update { state ->
+            val track = state.nowPlayingTrack ?: return@update state
+            val clampedPosition = if (track.durationMs > 0) {
+                positionMs.coerceIn(0L, track.durationMs)
+            } else {
+                positionMs.coerceAtLeast(0L)
+            }
+            val currentState = state.nowPlayingPlaybackState
+                ?: state.tracks.firstOrNull { it.track.id == track.id }?.state
+                ?: PlaybackStateEntity(
+                    trackId = track.id,
+                    workId = track.workId,
+                    positionMs = 0L,
+                    durationMs = track.durationMs,
+                    playCount = 0,
+                    lastPlayedAt = null,
+                    completedAt = null,
+                    favorite = false,
+                    skippedCount = 0,
+                    lastSkippedAt = null
+                )
+            val updatedPlaybackState = currentState.copy(
+                positionMs = clampedPosition,
+                durationMs = track.durationMs
+            )
+            state.copy(
+                nowPlayingPlaybackState = updatedPlaybackState,
+                tracks = state.tracks.map { row ->
+                    if (row.track.id == track.id) row.copy(state = updatedPlaybackState) else row
+                }
+            )
+        }
+    }
+
     fun saveCurrentPosition(positionMs: Long) {
         val track = _uiState.value.nowPlayingTrack ?: return
         viewModelScope.launch {

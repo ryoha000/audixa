@@ -119,6 +119,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import java.io.File
+import kotlinx.coroutines.delay
 import moe.ryoha.audixa.data.BookmarkEntity
 import moe.ryoha.audixa.data.BookmarkRow
 import moe.ryoha.audixa.data.CatalogSyncWorker
@@ -251,6 +252,12 @@ fun AudixaHome(
     onSetPlaybackSpeed: (Float) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    LaunchedEffect(uiState.isPlaying, uiState.nowPlayingTrackId) {
+        while (uiState.isPlaying && uiState.nowPlayingTrackId != null) {
+            viewModel.updateCurrentPlaybackPosition(onCurrentPosition())
+            delay(500)
+        }
+    }
     AudixaHomeContent(
         modifier = modifier,
         state = uiState,
@@ -3230,15 +3237,18 @@ private fun MiniPlayerBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-            .border(1.dp, AudixaLine, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
             .background(MaterialTheme.colorScheme.background)
             .clickable(onClick = onOpenPlayer)
     ) {
-        ProgressLine(progress = playbackProgress(state.currentPlaybackState()?.positionMs ?: 0, state.nowPlayingTrack?.durationMs ?: 0))
+        ProgressLine(
+            progress = playbackProgress(state.currentPlaybackState()?.positionMs ?: 0, state.nowPlayingTrack?.durationMs ?: 0),
+            modifier = Modifier.fillMaxWidth()
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .border(1.dp, AudixaLine)
+                .background(MaterialTheme.colorScheme.background)
                 .padding(horizontal = 18.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
