@@ -1219,17 +1219,6 @@ private fun LibraryListRow(
                 )
             }
         }
-        if (item.favorite) {
-            Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(AudixaTeal),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("✓", color = Color.White, style = MaterialTheme.typography.labelSmall)
-            }
-        }
     }
 }
 
