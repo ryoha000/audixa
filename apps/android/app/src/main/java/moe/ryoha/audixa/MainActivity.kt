@@ -10,11 +10,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColor
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -499,6 +494,7 @@ private fun AudixaHomeContent(
                 onSelectWork = onSelectWork,
                 onEditWork = onOpenWorkEditor,
                 onPlayWork = onPlayWork,
+                onPauseSave = onPauseSave,
                 onPlayTrack = { track -> onPlayWorkFromTrack(track.workId, track.id) }
             )
         }
@@ -1106,7 +1102,6 @@ private fun LibraryListRow(
     artworkSizeDp: Int,
     onClick: () -> Unit
 ) {
-    val progress = item.estimatedProgress()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1164,8 +1159,6 @@ private fun LibraryListRow(
             ) {
                 Text("✓", color = Color.White, style = MaterialTheme.typography.labelSmall)
             }
-        } else if (progress > 0f) {
-            ProgressLine(progress = progress, modifier = Modifier.width(54.dp))
         }
     }
 }
@@ -2104,43 +2097,17 @@ private fun WorkEditCoverPreview(
 
 @Composable
 private fun WorkEditCoverSkeleton() {
-    val transition = rememberInfiniteTransition(label = "cover-skeleton")
-    val skeletonColor by transition.animateColor(
-        initialValue = AudixaLine.copy(alpha = 0.42f),
-        targetValue = AudixaLine.copy(alpha = 0.82f),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 820),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "cover-skeleton-color"
-    )
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(AudixaSurface)
-            .padding(10.dp)
+            .background(AudixaLine.copy(alpha = 0.24f)),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(34.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(skeletonColor)
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth(0.68f)
-                .height(8.dp)
-                .clip(CircleShape)
-                .background(skeletonColor.copy(alpha = 0.82f))
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(skeletonColor.copy(alpha = 0.7f))
+        Icon(
+            Icons.Filled.Folder,
+            contentDescription = null,
+            tint = AudixaMuted.copy(alpha = 0.46f),
+            modifier = Modifier.size(24.dp)
         )
     }
 }
@@ -2154,6 +2121,7 @@ private fun WorkDetailScreen(
     onSelectWork: (String) -> Unit,
     onEditWork: (String) -> Unit,
     onPlayWork: (String) -> Unit,
+    onPauseSave: () -> Unit,
     onPlayTrack: (TrackEntity) -> Unit
 ) {
     val id = workId ?: return
@@ -2292,10 +2260,13 @@ private fun WorkDetailScreen(
             }
         } else {
             items(tracks, key = { it.id }) { track ->
+                val isCurrentTrack = track.id == state.nowPlayingTrackId
                 WorkDetailTrackRow(
                     track = track,
-                    isPlaying = track.id == state.nowPlayingTrackId,
+                    isCurrentTrack = isCurrentTrack,
+                    isPlaying = isCurrentTrack && state.isPlaying,
                     creatorLabel = creatorLabel,
+                    onPause = onPauseSave,
                     onPlay = { onPlayTrack(track) }
                 )
             }
@@ -2340,20 +2311,31 @@ private fun WorkDetailMoreMenu(onEdit: () -> Unit) {
 @Composable
 private fun WorkDetailTrackRow(
     track: TrackEntity,
+    isCurrentTrack: Boolean,
     isPlaying: Boolean,
     creatorLabel: String,
+    onPause: () -> Unit,
     onPlay: () -> Unit
 ) {
+    val trackAction = if (isPlaying) onPause else onPlay
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(if (isPlaying) Color(0x1416B8B2) else Color.Transparent)
-            .clickable(onClick = onPlay)
+            .background(if (isCurrentTrack) Color(0x1416B8B2) else Color.Transparent)
+            .clickable(onClick = trackAction)
             .padding(horizontal = 24.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Text(
+            "${track.trackIndex}.",
+            modifier = Modifier.width(30.dp),
+            color = AudixaMuted,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.End
+        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 track.title,
@@ -2373,8 +2355,12 @@ private fun WorkDetailTrackRow(
                 )
             }
         }
-        IconButton(onClick = onPlay) {
-            Icon(Icons.Filled.PlayArrow, contentDescription = "Play track", tint = AudixaInk)
+        IconButton(onClick = trackAction) {
+            Icon(
+                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = if (isPlaying) "Pause track" else "Play track",
+                tint = AudixaInk
+            )
         }
     }
 }
@@ -3454,22 +3440,6 @@ private fun String.kindLabel(): String =
 private fun WorkEntity.durationHint(): Long = trackCount.coerceAtLeast(1) * 240_000L
 
 private fun WorkSearchRow.totalDurationHint(): Long = work.durationHint()
-
-private fun WorkSearchRow.estimatedProgress(): Float =
-    when {
-        favorite -> 1f
-        inProgress -> 0.75f
-        playCount > 0 -> 0.26f
-        else -> 0f
-    }
-
-private fun LibraryItemUi.estimatedProgress(): Float =
-    when {
-        favorite -> 1f
-        inProgress -> 0.75f
-        playCount > 0 -> 0.26f
-        else -> 0f
-    }
 
 private fun AudixaUiState.nextPlayableTrack(): TrackEntity? {
     val source = trackQueue

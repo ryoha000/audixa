@@ -322,14 +322,6 @@ private fun List<WorkSearchRow>.applyLibraryFilter(filter: LibraryFilter): List<
         LibraryFilter.Favorite -> filter { it.favorite }
     }
 
-private fun WorkSearchRow.progressScore(): Float =
-    when {
-        favorite -> 1f
-        inProgress -> 0.75f
-        playCount > 0 -> 0.26f
-        else -> 0f
-    }
-
 class AudixaViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = CatalogRepository(application)
     private val _uiState = MutableStateFlow(AudixaUiState())
