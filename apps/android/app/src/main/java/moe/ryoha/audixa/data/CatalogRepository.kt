@@ -71,6 +71,10 @@ class CatalogRepository(
 
     suspend fun getCreatorLibraryRows(): List<CreatorLibraryRow> = dao.getCreatorLibraryRows()
 
+    suspend fun getCreatorWorkRows(creatorId: String): List<WorkSearchRow> = dao.getCreatorWorkRows(creatorId)
+
+    suspend fun getCreatorTrackRows(creatorId: String): List<TrackLibraryRow> = dao.getCreatorTrackRows(creatorId)
+
     suspend fun getWorkCreators(workId: String): List<CreatorEntity> = dao.getWorkCreators(workId)
 
     suspend fun getTracks(workId: String): List<TrackEntity> = dao.getTracks(workId)

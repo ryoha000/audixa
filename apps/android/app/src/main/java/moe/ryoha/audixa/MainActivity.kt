@@ -15,6 +15,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +37,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -103,6 +107,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.AudioAttributes
@@ -122,6 +127,7 @@ import moe.ryoha.audixa.data.MetadataCandidate
 import moe.ryoha.audixa.data.PlaybackStateEntity
 import moe.ryoha.audixa.data.SmartCollectionEntity
 import moe.ryoha.audixa.data.TrackEntity
+import moe.ryoha.audixa.data.TrackLibraryRow
 import moe.ryoha.audixa.data.WorkEntity
 import moe.ryoha.audixa.data.WorkSearchRow
 import moe.ryoha.audixa.ui.theme.AudixaInk
@@ -253,6 +259,7 @@ fun AudixaHome(
         onToggleFilter = viewModel::toggleFilter,
         onSelectSmartCollection = viewModel::selectSmartCollection,
         onSelectWork = viewModel::selectWork,
+        onSelectCreator = viewModel::selectCreator,
         onSetQueueMode = viewModel::setQueueMode,
         onQueueFilteredWorks = viewModel::queueFilteredWorks,
         onQueueSelectedWork = viewModel::queueSelectedWork,
@@ -276,6 +283,7 @@ fun AudixaHome(
         onPreviousOrRestart = { viewModel.playPreviousOrRestart(onCurrentPosition(), onSeekToStart, onPlayTrack) },
         onPlayWork = { workId -> viewModel.playWork(workId, onPlayTrack) },
         onPlayWorkFromTrack = { workId, trackId -> viewModel.playWorkFromTrack(workId, trackId, onPlayTrack) },
+        onPlayCreatorFromTrack = { creatorId, trackId -> viewModel.playCreatorFromTrack(creatorId, trackId, onPlayTrack) },
         onSetLibraryDisplayUnit = viewModel::setLibraryDisplayUnit,
         onSetLibrarySortMode = viewModel::setLibrarySortMode,
         onSetLibraryLayoutPreset = viewModel::setLibraryLayoutPreset,
@@ -321,6 +329,7 @@ private fun AudixaHomeContent(
     onToggleFilter: (LibraryFilter) -> Unit,
     onSelectSmartCollection: (String?) -> Unit,
     onSelectWork: (String) -> Unit,
+    onSelectCreator: (String) -> Unit,
     onSetQueueMode: (QueueMode) -> Unit,
     onQueueFilteredWorks: () -> Unit,
     onQueueSelectedWork: () -> Unit,
@@ -341,6 +350,7 @@ private fun AudixaHomeContent(
     onPreviousOrRestart: () -> Unit,
     onPlayWork: (String) -> Unit,
     onPlayWorkFromTrack: (String, String) -> Unit,
+    onPlayCreatorFromTrack: (String, String) -> Unit,
     onSetLibraryDisplayUnit: (LibraryDisplayUnit) -> Unit,
     onSetLibrarySortMode: (LibrarySortMode) -> Unit,
     onSetLibraryLayoutPreset: (LibraryLayoutPreset) -> Unit,
@@ -375,6 +385,7 @@ private fun AudixaHomeContent(
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.Library.name) }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var detailWorkId by rememberSaveable { mutableStateOf<String?>(null) }
+    var detailCreatorId by rememberSaveable { mutableStateOf<String?>(null) }
     var activeDialogName by rememberSaveable { mutableStateOf(ActiveDialog.None.name) }
     var actionWorkId by rememberSaveable { mutableStateOf<String?>(null) }
     var actionTrackId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -495,7 +506,52 @@ private fun AudixaHomeContent(
                 onEditWork = onOpenWorkEditor,
                 onPlayWork = onPlayWork,
                 onPauseSave = onPauseSave,
-                onPlayTrack = { track -> onPlayWorkFromTrack(track.workId, track.id) }
+                onPlayTrack = { track -> onPlayWorkFromTrack(track.workId, track.id) },
+                onOpenCreatorDetail = { creatorId ->
+                    detailWorkId = null
+                    detailCreatorId = creatorId
+                    onSelectCreator(creatorId)
+                }
+            )
+        }
+        return
+    }
+
+    if (detailCreatorId != null) {
+        Scaffold(
+            modifier = modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
+                if (state.nowPlayingTrack != null) {
+                    Column(
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.background)
+                            .navigationBarsPadding()
+                    ) {
+                        MiniPlayerBar(
+                            state = state,
+                            onOpenPlayer = { showPlayer = true },
+                            onPauseSave = onPauseSave,
+                            onResumePlayback = onResumePlayback,
+                            onPlayNext = onPlayNext,
+                            onPreviousOrRestart = onPreviousOrRestart
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            CreatorDetailScreen(
+                modifier = modifier.padding(innerPadding),
+                state = state,
+                creatorId = detailCreatorId,
+                onBack = { detailCreatorId = null },
+                onSelectCreator = onSelectCreator,
+                onPlayTrack = { track -> onPlayCreatorFromTrack(detailCreatorId.orEmpty(), track.id) },
+                onOpenWorkDetail = { workId ->
+                    onSelectWork(workId)
+                    detailWorkId = workId
+                }
             )
         }
         return
@@ -541,6 +597,10 @@ private fun AudixaHomeContent(
                 onOpenWorkDetail = { workId ->
                     onSelectWork(workId)
                     detailWorkId = workId
+                },
+                onOpenCreatorDetail = { creatorId ->
+                    onSelectCreator(creatorId)
+                    detailCreatorId = creatorId
                 },
             )
 
@@ -897,7 +957,8 @@ private fun LibraryScreen(
     onSetLibrarySortMode: (LibrarySortMode) -> Unit,
     onSetLibraryLayoutPreset: (LibraryLayoutPreset) -> Unit,
     onPlayLibraryTrack: (TrackEntity) -> Unit,
-    onOpenWorkDetail: (String) -> Unit
+    onOpenWorkDetail: (String) -> Unit,
+    onOpenCreatorDetail: (String) -> Unit
 ) {
     val libraryItems = state.filteredLibraryItems
     LazyColumn(
@@ -977,6 +1038,7 @@ private fun LibraryScreen(
                                         item.workId?.let(onSelectWork)
                                         onPlayLibraryTrack(item.track)
                                     }
+                                    state.libraryDisplayUnit == LibraryDisplayUnit.Creators -> onOpenCreatorDetail(item.id)
                                     state.libraryDisplayUnit == LibraryDisplayUnit.Works && item.workId != null -> onOpenWorkDetail(item.workId)
                                     item.workId != null -> onSelectWork(item.workId)
                                 }
@@ -1000,6 +1062,7 @@ private fun LibraryScreen(
                                 item.workId?.let(onSelectWork)
                                 onPlayLibraryTrack(item.track)
                             }
+                            state.libraryDisplayUnit == LibraryDisplayUnit.Creators -> onOpenCreatorDetail(item.id)
                             state.libraryDisplayUnit == LibraryDisplayUnit.Works && item.workId != null -> onOpenWorkDetail(item.workId)
                             item.workId != null -> onSelectWork(item.workId)
                         }
@@ -2113,6 +2176,287 @@ private fun WorkEditCoverSkeleton() {
 }
 
 @Composable
+private fun CreatorDetailScreen(
+    modifier: Modifier,
+    state: AudixaUiState,
+    creatorId: String?,
+    onBack: () -> Unit,
+    onSelectCreator: (String) -> Unit,
+    onPlayTrack: (TrackEntity) -> Unit,
+    onOpenWorkDetail: (String) -> Unit
+) {
+    val id = creatorId ?: return
+    val creator = state.creatorRows.firstOrNull { it.id == id }
+    val works = if (state.selectedCreatorId == id) state.selectedCreatorWorks else emptyList()
+    val tracks = if (state.selectedCreatorId == id) state.selectedCreatorTracks else emptyList()
+    val title = creator?.name ?: "Creator"
+    val coverWorkId = creator?.coverWorkId ?: works.firstOrNull()?.work?.id
+    val trackRowState = rememberLazyListState()
+    val trackRowFlingBehavior = rememberSnapFlingBehavior(
+        lazyListState = trackRowState,
+        snapPosition = SnapPosition.Start
+    )
+
+    BackHandler(onBack = onBack)
+    DisposableEffect(id) {
+        onSelectCreator(id)
+        onDispose {}
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp)
+    ) {
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(354.dp)
+            ) {
+                CoverArt(
+                    title = title,
+                    workId = coverWorkId,
+                    modifier = Modifier.fillMaxSize(),
+                    large = true,
+                    cornerRadius = 0.dp,
+                    showInitials = false
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.08f),
+                                0.24f to Color.Transparent,
+                                1f to Color.Transparent
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(160.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.32f to MaterialTheme.colorScheme.background.copy(alpha = 0.62f),
+                                0.74f to MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
+                                1f to MaterialTheme.colorScheme.background
+                            )
+                        )
+                )
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(start = 14.dp, top = 8.dp)
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.74f))
+                ) {
+                    Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = AudixaInk)
+                }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(start = 24.dp, end = 24.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        title,
+                        color = AudixaInk,
+                        style = MaterialTheme.typography.displayMedium,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        listOfNotNull(
+                            creator?.workCount?.let { "$it works" },
+                            creator?.trackCount?.let { "$it tracks" }
+                        ).joinToString("  •  ").ifBlank { "Loading creator" },
+                        color = AudixaMuted,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        item {
+            CreatorSectionHeader(title = "Tracks", count = tracks.size)
+        }
+        if (tracks.isEmpty()) {
+            item {
+                Box(modifier = Modifier.padding(horizontal = 24.dp)) {
+                    EmptyState(
+                        title = if (creator == null) "Loading Creator" else "No tracks",
+                        body = if (creator == null) "Creator 情報を読み込んでいます。" else "この Creator に紐づく Track がありません。"
+                    )
+                }
+            }
+        } else {
+            item {
+                LazyRow(
+                    state = trackRowState,
+                    flingBehavior = trackRowFlingBehavior,
+                    contentPadding = PaddingValues(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(tracks.chunked(4), key = { column -> column.joinToString("|") { it.track.id } }) { column ->
+                        Column(
+                            modifier = Modifier.width(340.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            column.forEach { row ->
+                                CreatorTrackListRow(
+                                    row = row,
+                                    isCurrentTrack = row.track.id == state.nowPlayingTrackId,
+                                    onClick = { onPlayTrack(row.track) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            CreatorSectionHeader(title = "Works", count = works.size)
+        }
+        if (works.isEmpty()) {
+            item {
+                Box(modifier = Modifier.padding(horizontal = 24.dp)) {
+                    EmptyState(
+                        title = if (creator == null) "Loading Works" else "No works",
+                        body = if (creator == null) "Work 情報を読み込んでいます。" else "この Creator に紐づく Work がありません。"
+                    )
+                }
+            }
+        } else {
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(works, key = { it.work.id }) { row ->
+                        CreatorWorkTile(
+                            row = row,
+                            onClick = { onOpenWorkDetail(row.work.id) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreatorSectionHeader(
+    title: String,
+    count: Int
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        Text(
+            title,
+            color = AudixaInk,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            count.toString(),
+            color = AudixaMuted,
+            style = MaterialTheme.typography.labelLarge
+        )
+    }
+}
+
+@Composable
+private fun CreatorTrackListRow(
+    row: TrackLibraryRow,
+    isCurrentTrack: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isCurrentTrack) Color(0x1416B8B2) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CoverArt(title = row.track.title, workId = row.track.workId, modifier = Modifier.size(56.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                row.track.title,
+                color = AudixaInk,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                listOf(row.workTitle, formatDuration(row.track.durationMs)).joinToString("  •  "),
+                color = AudixaMuted,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun CreatorWorkTile(
+    row: WorkSearchRow,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(172.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        CoverArt(
+            title = row.work.title,
+            workId = row.work.id,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f),
+            large = true
+        )
+        Text(
+            row.work.title,
+            color = AudixaInk,
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            "${row.work.kindLabel()}  •  ${row.work.trackCount} tracks",
+            color = AudixaMuted,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun WorkDetailScreen(
     modifier: Modifier,
     state: AudixaUiState,
@@ -2122,13 +2466,15 @@ private fun WorkDetailScreen(
     onEditWork: (String) -> Unit,
     onPlayWork: (String) -> Unit,
     onPauseSave: () -> Unit,
-    onPlayTrack: (TrackEntity) -> Unit
+    onPlayTrack: (TrackEntity) -> Unit,
+    onOpenCreatorDetail: (String) -> Unit
 ) {
     val id = workId ?: return
     val workRow = state.workRows.firstOrNull { it.work.id == id }
     val work = workRow?.work
     val tracks = if (state.selectedWorkId == id) state.tracks.map { it.track } else emptyList()
     val headerCreatorLabel = state.selectedWorkCreators.creatorLabel().ifBlank { work?.title ?: "Work" }
+    val headerCreator = state.selectedWorkCreators.firstOrNull()
     val creatorLabel = if (state.preferences.showCreatorLabels) state.selectedWorkCreators.creatorLabel() else ""
     val totalDurationMs = tracks.sumOf { it.durationMs }.takeIf { it > 0 } ?: workRow?.totalDurationHint() ?: 0L
     val canPlay = (work?.trackCount ?: tracks.size) > 0
@@ -2159,7 +2505,17 @@ private fun WorkDetailScreen(
                 }
                 Text(
                     headerCreatorLabel,
-                    modifier = Modifier.weight(1f),
+                    modifier = if (headerCreator != null) {
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenCreatorDetail(headerCreator.id) }
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                    } else {
+                        Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                    },
                     color = AudixaInk,
                     style = MaterialTheme.typography.titleMedium,
                     textAlign = TextAlign.Center,
@@ -2954,7 +3310,9 @@ private fun CoverArt(
     title: String,
     workId: String? = null,
     modifier: Modifier = Modifier,
-    large: Boolean = false
+    large: Boolean = false,
+    cornerRadius: Dp? = null,
+    showInitials: Boolean = true
 ) {
     val context = LocalContext.current
     val coverBitmap = remember(workId) {
@@ -2984,7 +3342,7 @@ private fun CoverArt(
     val palette = remember(title) { coverPalette(title) }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(if (large) 16.dp else 8.dp))
+            .clip(RoundedCornerShape(cornerRadius ?: if (large) 16.dp else 8.dp))
             .background(Brush.linearGradient(palette)),
         contentAlignment = Alignment.Center
     ) {
@@ -2998,13 +3356,15 @@ private fun CoverArt(
             return@Box
         }
 
-        Text(
-            title.initials(),
-            color = Color.White.copy(alpha = 0.92f),
-            style = if (large) MaterialTheme.typography.displayMedium else MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Black,
-            textAlign = TextAlign.Center
-        )
+        if (showInitials) {
+            Text(
+                title.initials(),
+                color = Color.White.copy(alpha = 0.92f),
+                style = if (large) MaterialTheme.typography.displayMedium else MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Black,
+                textAlign = TextAlign.Center
+            )
+        }
     }
 }
 
@@ -3558,6 +3918,7 @@ fun AudixaHomePreview() {
             onToggleFilter = {},
             onSelectSmartCollection = {},
             onSelectWork = {},
+            onSelectCreator = {},
             onSetQueueMode = {},
             onQueueFilteredWorks = {},
             onQueueSelectedWork = {},
@@ -3578,6 +3939,7 @@ fun AudixaHomePreview() {
             onPreviousOrRestart = {},
             onPlayWork = {},
             onPlayWorkFromTrack = { _, _ -> },
+            onPlayCreatorFromTrack = { _, _ -> },
             onSetLibraryDisplayUnit = {},
             onSetLibrarySortMode = {},
             onSetLibraryLayoutPreset = {},

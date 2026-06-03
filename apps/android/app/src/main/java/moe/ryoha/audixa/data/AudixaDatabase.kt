@@ -171,6 +171,62 @@ interface CatalogDao {
 
     @Query(
         """
+        SELECT
+            works.*,
+            work_search_index.searchText AS searchText,
+            COALESCE(SUM(playback_states.playCount), 0) AS playCount,
+            MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
+            COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
+            COALESCE(MAX(
+                CASE
+                    WHEN playback_states.positionMs > 0
+                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
+                    THEN 1 ELSE 0
+                END
+            ), 0) AS inProgress
+        FROM works
+        INNER JOIN work_creators ON work_creators.workId = works.id
+        LEFT JOIN work_search_index ON work_search_index.workId = works.id
+        LEFT JOIN playback_states ON playback_states.workId = works.id
+        WHERE work_creators.creatorId = :creatorId
+        GROUP BY works.id
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE
+        """
+    )
+    suspend fun getCreatorWorkRows(creatorId: String): List<WorkSearchRow>
+
+    @Query(
+        """
+        SELECT
+            tracks.*,
+            works.title AS workTitle,
+            work_search_index.searchText AS searchText,
+            works.createdAt AS createdAt,
+            works.updatedAt AS updatedAt,
+            COALESCE(playback_states.playCount, 0) AS playCount,
+            playback_states.lastPlayedAt AS lastPlayedAt,
+            COALESCE(playback_states.favorite, 0) AS favorite,
+            COALESCE(
+                CASE
+                    WHEN playback_states.positionMs > 0
+                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
+                    THEN 1 ELSE 0
+                END,
+                0
+            ) AS inProgress
+        FROM tracks
+        INNER JOIN works ON works.id = tracks.workId
+        INNER JOIN work_creators ON work_creators.workId = works.id
+        LEFT JOIN work_search_index ON work_search_index.workId = works.id
+        LEFT JOIN playback_states ON playback_states.trackId = tracks.id
+        WHERE work_creators.creatorId = :creatorId
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex
+        """
+    )
+    suspend fun getCreatorTrackRows(creatorId: String): List<TrackLibraryRow>
+
+    @Query(
+        """
         SELECT creators.*
         FROM creators
         INNER JOIN work_creators ON work_creators.creatorId = creators.id

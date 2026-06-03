@@ -204,6 +204,9 @@ data class AudixaUiState(
     val workRows: List<WorkSearchRow> = emptyList(),
     val trackRows: List<TrackLibraryRow> = emptyList(),
     val creatorRows: List<CreatorLibraryRow> = emptyList(),
+    val selectedCreatorId: String? = null,
+    val selectedCreatorWorks: List<WorkSearchRow> = emptyList(),
+    val selectedCreatorTracks: List<TrackLibraryRow> = emptyList(),
     val selectedWorkCreators: List<CreatorEntity> = emptyList(),
     val tracks: List<TrackPlaybackUi> = emptyList(),
     val bookmarks: List<BookmarkRow> = emptyList(),
@@ -370,6 +373,12 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun selectCreator(creatorId: String) {
+        viewModelScope.launch {
+            loadCreator(creatorId)
+        }
+    }
+
     fun setQueueMode(mode: QueueMode) {
         _uiState.update { it.copy(queueMode = mode) }
     }
@@ -460,6 +469,30 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             startPlayback(queue.first(), playFile)
+        }
+    }
+
+    fun playCreatorFromTrack(creatorId: String, trackId: String, playFile: (File, TrackEntity, Long) -> Unit) {
+        viewModelScope.launch {
+            val rows = repository.getCreatorTrackRows(creatorId)
+            val tracks = rows.map { it.track }
+            val startIndex = tracks.indexOfFirst { it.id == trackId }
+            if (startIndex < 0) {
+                _uiState.update { it.copy(status = "Track が見つかりません") }
+                return@launch
+            }
+            val queue = tracks.drop(startIndex)
+            val first = queue.first()
+            loadCreator(creatorId)
+            loadWork(first.workId)
+            _uiState.update {
+                it.copy(
+                    queueMode = QueueMode.Track,
+                    trackQueue = queue,
+                    status = "Creator の Track queue を更新"
+                )
+            }
+            startPlayback(first, playFile)
         }
     }
 
@@ -908,6 +941,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val creators = repository.getCreatorLibraryRows()
             val smartCollections = repository.getSmartCollections()
             val selected = _uiState.value.selectedWorkId ?: rows.firstOrNull()?.work?.id
+            val selectedCreator = _uiState.value.selectedCreatorId
             _uiState.update {
                 it.copy(
                     workRows = rows,
@@ -918,6 +952,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             selected?.let { loadWork(it) }
+            selectedCreator?.let { loadCreator(it) }
             refreshPlaybackOnly()
         }
     }
@@ -937,6 +972,18 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private suspend fun loadCreator(creatorId: String) {
+        val works = repository.getCreatorWorkRows(creatorId)
+        val tracks = repository.getCreatorTrackRows(creatorId)
+        _uiState.update {
+            it.copy(
+                selectedCreatorId = creatorId,
+                selectedCreatorWorks = works,
+                selectedCreatorTracks = tracks
+            )
+        }
+    }
+
     private fun refreshPlaybackOnly() {
         viewModelScope.launch {
             val state = _uiState.value
@@ -944,16 +991,21 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val trackRows = repository.getTrackLibraryRows()
             val creators = repository.getCreatorLibraryRows()
             val selectedWorkId = state.selectedWorkId
+            val selectedCreatorId = state.selectedCreatorId
             val tracks = selectedWorkId?.let { repository.getTracks(it) }.orEmpty()
             val states = selectedWorkId?.let { repository.getPlaybackStates(it) }.orEmpty().associateBy { it.trackId }
             val bookmarks = repository.getBookmarks(selectedWorkId)
             val selectedWorkCreators = selectedWorkId?.let { repository.getWorkCreators(it) }.orEmpty()
+            val selectedCreatorWorks = selectedCreatorId?.let { repository.getCreatorWorkRows(it) }.orEmpty()
+            val selectedCreatorTracks = selectedCreatorId?.let { repository.getCreatorTrackRows(it) }.orEmpty()
             val nowPlayingState = state.nowPlayingTrackId?.let { repository.getPlaybackState(it) }
             _uiState.update {
                 it.copy(
                     workRows = rows,
                     trackRows = trackRows,
                     creatorRows = creators,
+                    selectedCreatorWorks = selectedCreatorWorks,
+                    selectedCreatorTracks = selectedCreatorTracks,
                     selectedWorkCreators = selectedWorkCreators,
                     tracks = tracks.map { track -> TrackPlaybackUi(track, states[track.id]) },
                     bookmarks = bookmarks,
