@@ -296,7 +296,9 @@ async function searchMetadata(request: Request): Promise<Response> {
   ]);
   const candidates = searches
     .flatMap((result) => result.status === "fulfilled" ? result.value : [])
+    .map(normalizeMetadataCandidateText)
     .filter((candidate) => candidate.title.trim().length > 0)
+    .filter((candidate) => matchesRequestedTrackCount(candidate, trackCount))
     .map((candidate) => ({
       ...candidate,
       tags: Array.from(new Set(candidate.tags.map((tag) => normalizeToken(tag)).filter(Boolean)))
@@ -640,6 +642,10 @@ function scoreCandidate(
   return score;
 }
 
+function matchesRequestedTrackCount(candidate: MetadataCandidate, trackCount: number | undefined): boolean {
+  return trackCount === undefined || trackCount <= 0 || candidate.tracks.length === trackCount;
+}
+
 function readMusicBrainzArtistCredit(root: Record<string, unknown>): string | null {
   const credits = getArray(root, "artist-credit");
   const value = credits.map((credit) => `${getString(credit, "name") ?? ""}${getString(credit, "joinphrase") ?? ""}`).join("").trim();
@@ -685,9 +691,10 @@ function readMusicBrainzTracks(root: Record<string, unknown>): MetadataTrackCand
 }
 
 function musicBrainzCoverImages(releaseId: string): MetadataCoverImage[] {
+  const encodedReleaseId = encodeURIComponent(releaseId);
   return [{
-    imageUri: `https://coverartarchive.org/release/${encodeURIComponent(releaseId)}/front`,
-    thumbnailUri: null,
+    imageUri: `https://coverartarchive.org/release/${encodedReleaseId}/front`,
+    thumbnailUri: `https://coverartarchive.org/release/${encodedReleaseId}/front-250`,
     isFront: true,
     types: ["Front"]
   }];
@@ -792,11 +799,62 @@ function getNumber(root: Record<string, unknown>, propertyName: string): number 
 }
 
 function normalizeRequired(value: string | undefined | null, fallback: string): string {
-  return value?.trim() || fallback;
+  return normalizeDisplayText(value) || fallback;
 }
 
 function normalizeToken(value: string): string {
-  return value.trim().toLowerCase().replaceAll("_", "-");
+  return normalizeDisplayText(value).toLowerCase().replaceAll("_", "-");
+}
+
+function normalizeMetadataCandidateText(candidate: MetadataCandidate): MetadataCandidate {
+  return {
+    ...candidate,
+    title: normalizeRequired(candidate.title, "Untitled work"),
+    creatorName: normalizeRequired(candidate.creatorName, "Unknown creator"),
+    tags: candidate.tags.map(normalizeDisplayText).filter(Boolean),
+    tracks: candidate.tracks.map((track) => ({
+      ...track,
+      title: normalizeRequired(track.title, `Track ${String(track.index).padStart(2, "0")}`),
+      creatorName: track.creatorName === null ? null : normalizeDisplayText(track.creatorName) || null
+    }))
+  };
+}
+
+function normalizeDisplayText(value: string | undefined | null): string {
+  return decodeHtmlEntities(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+const htmlEntityMap: Record<string, string> = {
+  amp: "&",
+  apos: "'",
+  gt: ">",
+  lt: "<",
+  nbsp: " ",
+  quot: "\""
+};
+
+function decodeHtmlEntities(value: string): string {
+  return value.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]+);/g, (match, entity: string) => {
+    if (entity.startsWith("#x")) {
+      return decodeNumericHtmlEntity(entity.slice(2), 16) ?? match;
+    }
+    if (entity.startsWith("#")) {
+      return decodeNumericHtmlEntity(entity.slice(1), 10) ?? match;
+    }
+    return htmlEntityMap[entity.toLowerCase()] ?? match;
+  });
+}
+
+function decodeNumericHtmlEntity(value: string, radix: number): string | null {
+  const codePoint = Number.parseInt(value, radix);
+  if (!Number.isSafeInteger(codePoint) || codePoint < 0) {
+    return null;
+  }
+  try {
+    return String.fromCodePoint(codePoint);
+  } catch {
+    return null;
+  }
 }
 
 function readYear(value: string | undefined): number | null {

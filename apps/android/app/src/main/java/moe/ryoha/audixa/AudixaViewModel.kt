@@ -101,7 +101,10 @@ private fun TrackLibraryRow.toLibraryItem(): LibraryItemUi =
         workId = track.workId,
         title = track.title,
         subtitle = workTitle,
-        meta = track.contentTags.ifBlank { track.spokenLanguage ?: "Track" },
+        meta = listOf(
+            "Track ${track.trackIndex}",
+            track.durationMs.takeIf { it > 0 }?.let(::formatDuration)
+        ).filterNotNull().joinToString("  •  "),
         coverWorkId = track.workId,
         searchText = SearchNormalizer.expand(
             listOf(
@@ -837,7 +840,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     trackTitles = draft.tracks.associate { it.id to it.title }
                 )
                 refreshLocal()
-                _uiState.update { it.copy(isSavingEdit = false, editDraft = null, metadataCandidates = emptyList(), metadataSearchMessage = null, status = "Work を保存しました") }
+                _uiState.update { it.copy(isSavingEdit = false, status = "Work を保存しました") }
             } catch (error: Exception) {
                 _uiState.update { it.copy(isSavingEdit = false, status = error.message ?: "Work を保存できませんでした") }
             }

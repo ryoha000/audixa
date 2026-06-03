@@ -1,7 +1,6 @@
 package moe.ryoha.audixa
 
 import android.graphics.BitmapFactory
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -11,6 +10,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColor
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,6 +33,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,10 +44,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FilterList
@@ -80,10 +87,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -109,10 +116,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import java.io.File
-import java.net.URL
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import moe.ryoha.audixa.data.BookmarkEntity
 import moe.ryoha.audixa.data.BookmarkRow
 import moe.ryoha.audixa.data.CatalogSyncWorker
@@ -128,6 +134,7 @@ import moe.ryoha.audixa.ui.theme.AudixaLine
 import moe.ryoha.audixa.ui.theme.AudixaMuted
 import moe.ryoha.audixa.ui.theme.AudixaSurface
 import moe.ryoha.audixa.ui.theme.AudixaTeal
+import moe.ryoha.audixa.ui.theme.AudixaTealSoft
 import moe.ryoha.audixa.ui.theme.AudixaTheme
 
 class MainActivity : ComponentActivity() {
@@ -991,7 +998,6 @@ private fun LibraryScreen(
                 LibraryListRow(
                     item = item,
                     artworkSizeDp = state.libraryLayoutPreset.artworkSizeDp,
-                    selected = item.workId == state.selectedWorkId,
                     onClick = {
                         when {
                             item.track != null -> {
@@ -1098,7 +1104,6 @@ private fun LibraryControls(
 private fun LibraryListRow(
     item: LibraryItemUi,
     artworkSizeDp: Int,
-    selected: Boolean,
     onClick: () -> Unit
 ) {
     val progress = item.estimatedProgress()
@@ -1107,7 +1112,6 @@ private fun LibraryListRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .background(if (selected) Color(0x1416B8B2) else Color.Transparent)
             .padding(horizontal = 24.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1161,7 +1165,7 @@ private fun LibraryListRow(
                 Text("✓", color = Color.White, style = MaterialTheme.typography.labelSmall)
             }
         } else if (progress > 0f) {
-            ProgressWithPercent(progress = progress)
+            ProgressLine(progress = progress, modifier = Modifier.width(54.dp))
         }
     }
 }
@@ -1207,6 +1211,27 @@ private fun WorkEditScreen(
 ) {
     val draft = state.editDraft ?: return
     val context = LocalContext.current
+    var showCoverSheet by rememberSaveable { mutableStateOf(false) }
+    var showDetailsSheet by rememberSaveable { mutableStateOf(false) }
+    var showTrackTitlesSheet by rememberSaveable { mutableStateOf(false) }
+    var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
+    var metadataApplied by rememberSaveable(draft.workId) { mutableStateOf(false) }
+    var saveRequested by rememberSaveable(draft.workId) { mutableStateOf(false) }
+    var savedBaseline by remember(draft.workId) { mutableStateOf(draft) }
+    val isBusy = state.isSavingEdit || state.isMetadataSearching
+    val hasUnsavedChanges = draft != savedBaseline
+    val canSave = !isBusy && draft.title.isNotBlank()
+    val requestClose = {
+        if (hasUnsavedChanges) {
+            showDiscardDialog = true
+        } else {
+            onBack()
+        }
+    }
+    val requestSave = {
+        saveRequested = true
+        onSave()
+    }
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching {
@@ -1215,154 +1240,750 @@ private fun WorkEditScreen(
             onSetCoverImageUri(uri.toString())
         }
     }
-    BackHandler(onBack = onBack)
-    LazyColumn(
+
+    LaunchedEffect(state.status, state.isSavingEdit, saveRequested, draft) {
+        if (saveRequested && !state.isSavingEdit && state.status == "Work を保存しました") {
+            savedBaseline = draft
+            saveRequested = false
+            onBack()
+        }
+    }
+
+    BackHandler(onBack = requestClose)
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(start = 24.dp, top = 10.dp, end = 24.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = AudixaInk)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            item {
+                WorkEditInset {
+                    WorkEditTopBar(
+                        title = "Edit Work",
+                        saveText = if (state.isSavingEdit) "Saving" else "Save",
+                        canSave = canSave,
+                        onBack = requestClose,
+                        onSave = requestSave
+                    )
                 }
-                Text(
-                    "Edit Work",
-                    modifier = Modifier.weight(1f),
-                    color = AudixaInk,
-                    style = MaterialTheme.typography.titleMedium,
-                    textAlign = TextAlign.Center
-                )
-                TextButton(onClick = onSave, enabled = !state.isSavingEdit && !state.isMetadataSearching) {
-                    Text(if (state.isSavingEdit) "Saving" else "Save", color = AudixaTeal)
+            }
+            if (metadataApplied) {
+                item {
+                    WorkEditAppliedBanner()
+                }
+            }
+            item {
+                WorkEditInset {
+                    WorkEditMetadataSearchSection(
+                        draft = draft,
+                        state = state,
+                        onSetSearchKeyword = {
+                            metadataApplied = false
+                            onSetSearchKeyword(it)
+                        },
+                        onSearchMetadata = onSearchMetadata,
+                        onApplyCandidate = { candidate ->
+                            metadataApplied = true
+                            onApplyCandidate(candidate)
+                        }
+                    )
+                }
+            }
+            item {
+                WorkEditDivider()
+            }
+            item {
+                WorkEditInset {
+                    WorkEditSummarySection(
+                        draft = draft,
+                        onShowCoverSheet = { showCoverSheet = true },
+                        onShowDetailsSheet = { showDetailsSheet = true }
+                    )
+                }
+            }
+            item {
+                WorkEditDivider()
+            }
+            item {
+                WorkEditInset {
+                    WorkEditTrackListSection(
+                        tracks = draft.tracks,
+                        onEditTrackTitles = { showTrackTitlesSheet = true }
+                    )
                 }
             }
         }
-        item {
-            SettingsCard {
-                Text("Metadata search", color = AudixaInk, style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    EditTextField(
-                        value = draft.searchKeyword,
-                        onValueChange = onSetSearchKeyword,
-                        label = "Keyword",
-                        modifier = Modifier.weight(1f),
-                        enabled = !state.isMetadataSearching && !state.isSavingEdit
-                    )
-                    TonalButton(
-                        text = if (state.isMetadataSearching) "Searching" else "Search",
-                        enabled = !state.isMetadataSearching && !state.isSavingEdit && draft.searchKeyword.ifBlank { draft.title }.isNotBlank(),
-                        tone = ButtonTone.Secondary,
-                        onClick = onSearchMetadata
-                    )
+
+        if (showCoverSheet) {
+            WorkEditCoverSheet(
+                title = draft.title,
+                workId = draft.workId,
+                coverImageUri = draft.coverImageUri,
+                enabled = !isBusy,
+                onChooseLocal = {
+                    showCoverSheet = false
+                    coverPicker.launch(arrayOf("image/*"))
+                },
+                onDismiss = { showCoverSheet = false }
+            )
+        }
+
+        if (showDetailsSheet) {
+            WorkEditDetailsSheet(
+                draft = draft,
+                enabled = !isBusy,
+                onSetTitle = onSetTitle,
+                onSetKind = onSetKind,
+                onSetTags = onSetTags,
+                onSetCreatorName = onSetCreatorName,
+                onAddCreator = onAddCreator,
+                onRemoveCreator = onRemoveCreator,
+                onDismiss = { showDetailsSheet = false }
+            )
+        }
+
+        if (showTrackTitlesSheet) {
+            WorkEditTrackTitlesSheet(
+                draft = draft,
+                enabled = !isBusy,
+                onSetTrackTitle = onSetTrackTitle,
+                onDismiss = { showTrackTitlesSheet = false }
+            )
+        }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            containerColor = AudixaSurface,
+            title = {
+                Text("Discard changes?", color = AudixaInk, style = MaterialTheme.typography.titleMedium)
+            },
+            text = {
+                Text("Your changes have not been saved.", color = AudixaMuted, style = MaterialTheme.typography.bodyMedium)
+            },
+            confirmButton = {
+                TextButton(onClick = onBack) {
+                    Text("Discard", color = AudixaTeal)
                 }
-                if (state.isMetadataSearching) {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = AudixaTeal,
-                        trackColor = AudixaLine
-                    )
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text("Keep editing", color = AudixaTeal)
                 }
-                state.metadataSearchMessage?.let { message ->
-                    Text(
-                        message,
-                        color = if (state.isMetadataSearching) AudixaTeal else AudixaMuted,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                state.metadataCandidates.take(5).forEach { candidate ->
+            }
+        )
+    }
+}
+
+@Composable
+private fun WorkEditInset(content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun WorkEditTopBar(
+    title: String,
+    saveText: String,
+    canSave: Boolean,
+    onBack: () -> Unit,
+    onSave: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = AudixaInk)
+        }
+        Text(
+            title,
+            modifier = Modifier.weight(1f),
+            color = AudixaInk,
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        TextButton(onClick = onSave, enabled = canSave) {
+            Text(saveText, color = if (canSave) AudixaTeal else AudixaMuted)
+        }
+    }
+}
+
+@Composable
+private fun WorkEditMetadataSearchSection(
+    draft: WorkEditDraft,
+    state: AudixaUiState,
+    onSetSearchKeyword: (String) -> Unit,
+    onSearchMetadata: () -> Unit,
+    onApplyCandidate: (MetadataCandidate) -> Unit
+) {
+    var showAllCandidates by rememberSaveable { mutableStateOf(false) }
+    val isBusy = state.isSavingEdit || state.isMetadataSearching
+    val candidates = if (showAllCandidates) state.metadataCandidates else state.metadataCandidates.take(2)
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        WorkEditSectionLabel("Metadata search")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            WorkEditSearchField(
+                value = draft.searchKeyword,
+                onValueChange = onSetSearchKeyword,
+                enabled = !isBusy,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = onSearchMetadata,
+                enabled = !isBusy && draft.searchKeyword.ifBlank { draft.title }.isNotBlank()
+            ) {
+                Text(
+                    "Search",
+                    color = if (!isBusy) AudixaTeal else AudixaMuted,
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+        when {
+            state.isMetadataSearching -> WorkEditSearchingBlock(state.metadataSearchMessage)
+            candidates.isNotEmpty() -> {
+                WorkEditCandidateLead()
+                candidates.forEach { candidate ->
                     MetadataCandidateRow(
                         candidate = candidate,
-                        enabled = !state.isMetadataSearching && !state.isSavingEdit,
+                        enabled = !isBusy,
                         onApply = { onApplyCandidate(candidate) }
                     )
                 }
-            }
-        }
-        item {
-            SettingsCard {
-                Text("Work", color = AudixaInk, style = MaterialTheme.typography.titleMedium)
-                EditTextField(value = draft.title, onValueChange = onSetTitle, label = "Title")
-                DropdownChipButton(
-                    label = draft.kind.kindLabel(),
-                    icon = Icons.Filled.ArrowDropDown,
-                    selected = true,
-                    modifier = Modifier.fillMaxWidth()
-                ) { dismiss ->
-                    WorkKindEditOptions.forEach { kind ->
-                        DropdownAction(kind.kindLabel(), selected = kind == draft.kind) {
-                            onSetKind(kind)
-                            dismiss()
-                        }
+                if (state.metadataCandidates.size > 2) {
+                    TextButton(
+                        onClick = { showAllCandidates = !showAllCandidates },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(
+                            if (showAllCandidates) "Show fewer candidates" else "Show all candidates",
+                            color = AudixaTeal,
+                            style = MaterialTheme.typography.labelLarge
+                        )
                     }
                 }
             }
+            state.metadataSearchMessage != null -> WorkEditNoResultsBlock(draft.searchKeyword.ifBlank { draft.title })
         }
-        item {
-            SettingsCard {
-                Text("Cover", color = AudixaInk, style = MaterialTheme.typography.titleMedium)
-                WorkEditCoverBlock(
-                    title = draft.title,
-                    workId = draft.workId,
-                    coverImageUri = draft.coverImageUri,
-                    enabled = !state.isMetadataSearching && !state.isSavingEdit,
-                    onChooseLocal = { coverPicker.launch(arrayOf("image/*")) },
-                    onKeepCurrent = { onSetCoverImageUri(null) }
+    }
+}
+
+@Composable
+private fun WorkEditSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.height(54.dp),
+        enabled = enabled,
+        singleLine = true,
+        leadingIcon = {
+            Icon(Icons.Filled.Search, contentDescription = null, tint = AudixaMuted, modifier = Modifier.size(20.dp))
+        },
+        trailingIcon = {
+            if (value.isNotBlank()) {
+                IconButton(onClick = { onValueChange("") }, enabled = enabled) {
+                    Icon(Icons.Filled.Close, contentDescription = "Clear keyword", tint = AudixaMuted, modifier = Modifier.size(18.dp))
+                }
+            }
+        },
+        shape = RoundedCornerShape(8.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = AudixaTeal,
+            unfocusedBorderColor = AudixaLine,
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+            cursorColor = AudixaTeal,
+            focusedTextColor = AudixaInk,
+            unfocusedTextColor = AudixaInk
+        )
+    )
+}
+
+@Composable
+private fun WorkEditSearchingBlock(message: String?) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(AudixaTeal)
+            )
+            Text(message ?: "候補を検索中...", color = AudixaMuted, style = MaterialTheme.typography.bodySmall)
+        }
+        repeat(3) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(AudixaLine.copy(alpha = 0.62f))
                 )
-            }
-        }
-        item {
-            SettingsCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Creators", color = AudixaInk, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onAddCreator) {
-                        Text("Add", color = AudixaTeal)
-                    }
-                }
-                draft.creators.forEachIndexed { index, creator ->
-                    CreatorEditBlock(
-                        index = index,
-                        creator = creator,
-                        canRemove = draft.creators.size > 1,
-                        onNameChange = onSetCreatorName,
-                        onRemove = onRemoveCreator
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.72f)
+                            .height(10.dp)
+                            .clip(CircleShape)
+                            .background(AudixaLine.copy(alpha = 0.72f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.44f)
+                            .height(8.dp)
+                            .clip(CircleShape)
+                            .background(AudixaLine.copy(alpha = 0.58f))
                     )
                 }
             }
         }
-        item {
-            SettingsCard {
-                Text("Tags", color = AudixaInk, style = MaterialTheme.typography.titleMedium)
-                EditTextField(
-                    value = draft.tagsText,
-                    onValueChange = onSetTags,
-                    label = "Tags",
-                    placeholder = "comma / newline separated"
-                )
-            }
+        LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth(),
+            color = AudixaTeal,
+            trackColor = AudixaLine
+        )
+    }
+}
+
+@Composable
+private fun WorkEditNoResultsBlock(keyword: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(AudixaTealSoft),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Filled.Search, contentDescription = null, tint = AudixaTeal, modifier = Modifier.size(30.dp))
         }
-        item {
-            SettingsCard {
-                Text("Track titles", color = AudixaInk, style = MaterialTheme.typography.titleMedium)
-                draft.tracks.sortedBy { it.index }.forEach { track ->
-                    EditTextField(
-                        value = track.title,
-                        onValueChange = { onSetTrackTitle(track.id, it) },
-                        label = "${track.index}",
-                        modifier = Modifier.fillMaxWidth()
-                    )
+        Text("No candidates found", color = AudixaInk, style = MaterialTheme.typography.titleMedium)
+        Text(
+            "「$keyword」に一致する候補が見つかりませんでした。\nキーワードを変えてお試しください。",
+            color = AudixaMuted,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun WorkEditCandidateLead() {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(AudixaTeal)
+        )
+        Text("Best match", color = AudixaInk, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun WorkEditAppliedBanner() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFFEAF7EF))
+            .border(1.dp, Color(0xFFCFEAD9))
+            .padding(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(Icons.Filled.Check, contentDescription = null, tint = Color(0xFF0F7A3A), modifier = Modifier.size(22.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("メタデータをドラフトに適用しました", color = Color(0xFF0F6B35), style = MaterialTheme.typography.labelLarge)
+            Text("Title、Kind、Creator、Tag、Cover、Track title を更新しました。", color = AudixaMuted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun WorkEditSummarySection(
+    draft: WorkEditDraft,
+    onShowCoverSheet: () -> Unit,
+    onShowDetailsSheet: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        WorkEditSectionLabel("Work")
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
+            WorkEditCoverPreview(
+                title = draft.title,
+                workId = draft.workId,
+                coverImageUri = draft.coverImageUri,
+                modifier = Modifier.size(94.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(draft.title.ifBlank { "Untitled Work" }, color = AudixaInk, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(draft.kind.kindLabel(), color = AudixaInk, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(draft.creators.map { it.name }.filter { it.isNotBlank() }.joinToString(", ").ifBlank { "Creator not set" }, color = AudixaMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                WorkEditTagLine(draft.tagsText)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onShowCoverSheet, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+                        Text("Change cover", color = AudixaTeal, style = MaterialTheme.typography.labelLarge)
+                    }
+                    Text("|", color = AudixaLine, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = onShowDetailsSheet, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+                        Text("Edit details", color = AudixaTeal, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun WorkEditTagLine(tagsText: String) {
+    val tags = parseVisibleTags(tagsText).take(4)
+    if (tags.isEmpty()) {
+        Text("Tags not set", color = AudixaMuted, style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        tags.forEach { tag -> Capsule(tag, filled = true) }
+    }
+}
+
+@Composable
+private fun WorkEditTrackListSection(
+    tracks: List<TrackEditUi>,
+    onEditTrackTitles: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            WorkEditSectionLabel("Tracks", modifier = Modifier.weight(1f))
+            TextButton(onClick = onEditTrackTitles, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+                Text("Edit track titles", color = AudixaTeal, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        tracks.sortedBy { it.index }.forEach { track ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(track.index.toString().padStart(2, '0'), color = AudixaInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(34.dp))
+                Text(track.title, color = AudixaInk, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(formatDuration(track.durationMs), color = AudixaMuted, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkEditTrackTitlesSheet(
+    draft: WorkEditDraft,
+    enabled: Boolean,
+    onSetTrackTitle: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    BackHandler(onBack = onDismiss)
+    WorkEditBottomSheet(onDismiss = onDismiss) {
+        Text("Edit track titles", color = AudixaInk, style = MaterialTheme.typography.titleMedium)
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(draft.tracks.sortedBy { it.index }, key = { it.id }) { track ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(60.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(track.index.toString(), color = AudixaInk, style = MaterialTheme.typography.titleMedium, modifier = Modifier.width(24.dp))
+                    EditTextField(
+                        value = track.title,
+                        onValueChange = { onSetTrackTitle(track.id, it) },
+                        label = "",
+                        modifier = Modifier.weight(1f),
+                        enabled = enabled
+                    )
+                }
+            }
+        }
+        TextButton(
+            onClick = onDismiss,
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        ) {
+            Text("Done", color = AudixaTeal, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun WorkEditCoverSheet(
+    title: String,
+    workId: String,
+    coverImageUri: String?,
+    enabled: Boolean,
+    onChooseLocal: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    BackHandler(onBack = onDismiss)
+    WorkEditBottomSheet(onDismiss = onDismiss) {
+        Text("Change Cover", color = AudixaInk, style = MaterialTheme.typography.titleMedium)
+        WorkEditCoverPreview(
+            title = title,
+            workId = workId,
+            coverImageUri = coverImageUri,
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .size(136.dp)
+        )
+        WorkEditSheetAction(icon = Icons.Filled.Folder, text = "Choose local image", enabled = enabled, onClick = onChooseLocal)
+        WorkEditSheetAction(icon = Icons.Filled.Close, text = "Cancel", enabled = true, onClick = onDismiss)
+    }
+}
+
+@Composable
+private fun WorkEditDetailsSheet(
+    draft: WorkEditDraft,
+    enabled: Boolean,
+    onSetTitle: (String) -> Unit,
+    onSetKind: (String) -> Unit,
+    onSetTags: (String) -> Unit,
+    onSetCreatorName: (Int, String) -> Unit,
+    onAddCreator: () -> Unit,
+    onRemoveCreator: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var addingTag by rememberSaveable { mutableStateOf(false) }
+    var newTag by rememberSaveable { mutableStateOf("") }
+    val tags = parseVisibleTags(draft.tagsText)
+    val commitNewTag = {
+        val tag = newTag.trim()
+        if (tag.isNotBlank()) {
+            onSetTags((tags + tag).distinct().joinToString(", "))
+            newTag = ""
+        }
+        addingTag = false
+    }
+    BackHandler(onBack = onDismiss)
+    WorkEditBottomSheet(onDismiss = onDismiss) {
+        Text("Edit details", color = AudixaInk, style = MaterialTheme.typography.titleMedium)
+        EditTextField(value = draft.title, onValueChange = onSetTitle, label = "Work title", enabled = enabled)
+        DropdownChipButton(
+            label = draft.kind.kindLabel(),
+            icon = Icons.Filled.ArrowDropDown,
+            selected = true,
+            modifier = Modifier.fillMaxWidth()
+        ) { dismiss ->
+            WorkKindEditOptions.forEach { kind ->
+                DropdownAction(kind.kindLabel(), selected = kind == draft.kind) {
+                    onSetKind(kind)
+                    dismiss()
+                }
+            }
+        }
+        Text("Creators", color = AudixaInk, style = MaterialTheme.typography.labelLarge)
+        draft.creators.forEachIndexed { index, creator ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                EditTextField(
+                    value = creator.name,
+                    onValueChange = { onSetCreatorName(index, it) },
+                    label = "Creator",
+                    modifier = Modifier.weight(1f),
+                    enabled = enabled
+                )
+                IconButton(onClick = { onRemoveCreator(index) }, enabled = enabled && draft.creators.size > 1) {
+                    Icon(Icons.Filled.Close, contentDescription = "Remove creator", tint = if (enabled && draft.creators.size > 1) AudixaMuted else AudixaLine)
+                }
+            }
+        }
+        TextButton(onClick = onAddCreator, enabled = enabled, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+            Icon(Icons.Filled.Add, contentDescription = null, tint = if (enabled) AudixaTeal else AudixaMuted, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Add creator", color = if (enabled) AudixaTeal else AudixaMuted)
+        }
+        Text("Tags", color = AudixaInk, style = MaterialTheme.typography.labelLarge)
+        if (tags.isEmpty()) {
+            Text("No tags", color = AudixaMuted, style = MaterialTheme.typography.bodySmall)
+        } else {
+            tags.chunked(3).forEach { rowTags ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    rowTags.forEach { tag ->
+                        WorkEditRemovableTag(
+                            tag = tag,
+                            enabled = enabled,
+                            onRemove = { onSetTags(tags.filterNot { it == tag }.joinToString(", ")) }
+                        )
+                    }
+                }
+            }
+        }
+        if (addingTag) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                EditTextField(
+                    value = newTag,
+                    onValueChange = { newTag = it },
+                    label = "New tag",
+                    modifier = Modifier.weight(1f),
+                    enabled = enabled
+                )
+                TextButton(onClick = commitNewTag, enabled = enabled) {
+                    Text("Add", color = if (enabled) AudixaTeal else AudixaMuted)
+                }
+            }
+        } else {
+            TextButton(onClick = { addingTag = true }, enabled = enabled, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+                Icon(Icons.Filled.Add, contentDescription = null, tint = if (enabled) AudixaTeal else AudixaMuted, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add tag", color = if (enabled) AudixaTeal else AudixaMuted)
+            }
+        }
+        TextButton(
+            onClick = {
+                if (addingTag) commitNewTag()
+                onDismiss()
+            },
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        ) {
+            Text("Done", color = AudixaTeal, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun WorkEditBottomSheet(
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.56f))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                .background(MaterialTheme.colorScheme.background)
+                .clickable(onClick = {})
+                .navigationBarsPadding()
+                .padding(start = 24.dp, top = 10.dp, end = 24.dp, bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(AudixaMuted.copy(alpha = 0.55f))
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun WorkEditSheetAction(
+    icon: ImageVector,
+    text: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clickable(enabled = enabled, onClick = onClick),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = if (enabled) AudixaInk else AudixaLine, modifier = Modifier.size(24.dp))
+        Text(text, color = if (enabled) AudixaInk else AudixaMuted, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun WorkEditRemovableTag(
+    tag: String,
+    enabled: Boolean,
+    onRemove: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(AudixaTealSoft)
+            .clickable(enabled = enabled, onClick = onRemove)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(tag, color = AudixaTeal, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        Icon(Icons.Filled.Close, contentDescription = "Remove $tag", tint = AudixaTeal, modifier = Modifier.size(14.dp))
+    }
+}
+
+@Composable
+private fun WorkEditSectionLabel(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    Text(
+        text,
+        modifier = modifier,
+        color = AudixaTeal,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Black
+    )
+}
+
+@Composable
+private fun WorkEditDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(AudixaLine)
+    )
+}
+
+private fun parseVisibleTags(value: String): List<String> =
+    value.split(',', '\n')
+        .map { it.trim().trimStart('#') }
+        .filter { it.isNotBlank() }
+        .distinct()
 
 @Composable
 private fun EditTextField(
@@ -1379,9 +2000,9 @@ private fun EditTextField(
         modifier = modifier.fillMaxWidth(),
         enabled = enabled,
         singleLine = placeholder == null,
-        label = { Text(label) },
+        label = if (label.isBlank()) null else ({ Text(label) }),
         placeholder = placeholder?.let { text -> { Text(text, color = AudixaMuted) } },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(8.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = AudixaTeal,
             unfocusedBorderColor = AudixaLine,
@@ -1400,72 +2021,41 @@ private fun MetadataCandidateRow(
     enabled: Boolean = true,
     onApply: () -> Unit
 ) {
+    val coverUri = candidate.coverImages.firstOrNull { it.isFront }?.thumbnailUri
+        ?: candidate.coverImages.firstOrNull { it.isFront }?.imageUri
+        ?: candidate.coverImages.firstOrNull()?.thumbnailUri
+        ?: candidate.coverImages.firstOrNull()?.imageUri
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, AudixaLine, RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onApply)
-            .padding(12.dp),
+            .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(candidate.title, color = AudixaInk, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(candidate.creatorName, color = AudixaMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                listOfNotNull(candidate.source, candidate.releaseYear?.toString(), "${candidate.tracks.size} tracks")
-                    .joinToString(" · "),
-                color = AudixaMuted,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1
-            )
-        }
-        TonalButton(text = "Apply", tone = ButtonTone.Ghost, enabled = enabled, onClick = onApply)
-    }
-}
-
-@Composable
-private fun WorkEditCoverBlock(
-    title: String,
-    workId: String,
-    coverImageUri: String?,
-    enabled: Boolean,
-    onChooseLocal: () -> Unit,
-    onKeepCurrent: () -> Unit
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
         WorkEditCoverPreview(
-            title = title,
-            workId = workId,
-            coverImageUri = coverImageUri,
-            modifier = Modifier.size(112.dp)
+            title = candidate.title,
+            workId = null,
+            coverImageUri = coverUri,
+            modifier = Modifier.size(72.dp)
         )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(candidate.title, color = AudixaInk, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                when {
-                    coverImageUri == null -> "Current cover will be kept"
-                    coverImageUri.startsWith("content:", ignoreCase = true) || coverImageUri.startsWith("file:", ignoreCase = true) -> "Local cover selected"
-                    coverImageUri.startsWith("http:", ignoreCase = true) || coverImageUri.startsWith("https:", ignoreCase = true) -> "Metadata cover selected"
-                    else -> "Cover selected"
-                },
-                color = AudixaMuted,
-                style = MaterialTheme.typography.bodySmall
+                listOf(candidate.creatorName, candidate.kind.kindLabel(), candidate.releaseYear?.toString())
+                    .filter { !it.isNullOrBlank() }
+                    .joinToString(" · "),
+                color = AudixaInk,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
-            TonalButton(
-                text = "Choose local image",
-                tone = ButtonTone.Secondary,
-                enabled = enabled,
-                onClick = onChooseLocal
-            )
-            if (coverImageUri != null) {
-                TonalButton(
-                    text = "Keep current cover",
-                    tone = ButtonTone.Ghost,
-                    enabled = enabled,
-                    onClick = onKeepCurrent
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                candidate.tags.take(3).forEach { tag -> Capsule(tag, filled = true) }
             }
+        }
+        TextButton(onClick = onApply, enabled = enabled) {
+            Text("Apply", color = if (enabled) AudixaTeal else AudixaMuted, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -1473,7 +2063,7 @@ private fun WorkEditCoverBlock(
 @Composable
 private fun WorkEditCoverPreview(
     title: String,
-    workId: String,
+    workId: String?,
     coverImageUri: String?,
     modifier: Modifier = Modifier
 ) {
@@ -1483,56 +2073,75 @@ private fun WorkEditCoverPreview(
     }
 
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, coverImageUri) {
-        value = withContext(Dispatchers.IO) {
-            decodeCoverPreviewBitmap(context, coverImageUri)
-        }
+    var imageLoaded by remember(coverImageUri) { mutableStateOf(false) }
+    val imageRequest = remember(coverImageUri) {
+        ImageRequest.Builder(context)
+            .data(coverImageUri)
+            .crossfade(true)
+            .build()
     }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(AudixaSurface)
-            .border(1.dp, AudixaLine, RoundedCornerShape(12.dp)),
+            .border(1.dp, AudixaLine, RoundedCornerShape(8.dp)),
         contentAlignment = Alignment.Center
     ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap!!,
-                contentDescription = "Selected cover",
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-        } else {
-            Text(
-                "Cover",
-                color = AudixaMuted,
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.Center
-            )
+        if (!imageLoaded) {
+            WorkEditCoverSkeleton()
         }
+        AsyncImage(
+            model = imageRequest,
+            contentDescription = "Selected cover",
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            onLoading = { imageLoaded = false },
+            onSuccess = { imageLoaded = true },
+            onError = { imageLoaded = false }
+        )
     }
 }
 
 @Composable
-private fun CreatorEditBlock(
-    index: Int,
-    creator: CreatorEditUi,
-    canRemove: Boolean,
-    onNameChange: (Int, String) -> Unit,
-    onRemove: (Int) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            EditTextField(
-                value = creator.name,
-                onValueChange = { onNameChange(index, it) },
-                label = "Creator",
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = { onRemove(index) }, enabled = canRemove) {
-                Icon(Icons.Filled.Delete, contentDescription = "Remove creator", tint = if (canRemove) AudixaMuted else AudixaLine)
-            }
-        }
+private fun WorkEditCoverSkeleton() {
+    val transition = rememberInfiniteTransition(label = "cover-skeleton")
+    val skeletonColor by transition.animateColor(
+        initialValue = AudixaLine.copy(alpha = 0.42f),
+        targetValue = AudixaLine.copy(alpha = 0.82f),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 820),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "cover-skeleton-color"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AudixaSurface)
+            .padding(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(skeletonColor)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth(0.68f)
+                .height(8.dp)
+                .clip(CircleShape)
+                .background(skeletonColor.copy(alpha = 0.82f))
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(skeletonColor.copy(alpha = 0.7f))
+        )
     }
 }
 
@@ -2413,19 +3022,6 @@ private fun CoverArt(
     }
 }
 
-private fun decodeCoverPreviewBitmap(context: Context, imageUri: String): ImageBitmap? = runCatching {
-    val uri = Uri.parse(imageUri)
-    val input = when (uri.scheme?.lowercase()) {
-        "content", "file" -> context.contentResolver.openInputStream(uri)
-        "http", "https" -> URL(imageUri).openConnection().also {
-            it.connectTimeout = 15_000
-            it.readTimeout = 30_000
-        }.getInputStream()
-        else -> null
-    }
-    input?.use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
-}.getOrNull()
-
 @Composable
 private fun TonalButton(
     text: String,
@@ -2624,17 +3220,6 @@ private fun ProgressLine(
                     .background(AudixaTeal)
             )
         }
-    }
-}
-
-@Composable
-private fun ProgressWithPercent(progress: Float) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ProgressLine(progress = progress, modifier = Modifier.width(54.dp))
-        Text("${(progress * 100).toInt()}%", color = AudixaMuted, style = MaterialTheme.typography.bodySmall)
     }
 }
 
