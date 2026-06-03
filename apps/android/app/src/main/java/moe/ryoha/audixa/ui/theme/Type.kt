@@ -1,15 +1,52 @@
 package moe.ryoha.audixa.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import moe.ryoha.audixa.R
 
-private val DisplayFamily = FontFamily.Serif
-private val BodyFamily = FontFamily.SansSerif
+@OptIn(ExperimentalTextApi::class)
+private val JapaneseSansFamily = FontFamily(
+    Font(
+        resId = R.font.noto_sans_jp,
+        weight = FontWeight.Normal,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400))
+    ),
+    Font(
+        resId = R.font.noto_sans_jp,
+        weight = FontWeight.Medium,
+        variationSettings = FontVariation.Settings(FontVariation.weight(500))
+    ),
+    Font(
+        resId = R.font.noto_sans_jp,
+        weight = FontWeight.SemiBold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600))
+    ),
+    Font(
+        resId = R.font.noto_sans_jp,
+        weight = FontWeight.Bold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(700))
+    ),
+    Font(
+        resId = R.font.noto_sans_jp,
+        weight = FontWeight.Black,
+        variationSettings = FontVariation.Settings(FontVariation.weight(900))
+    )
+)
+
+private val BaseTypography = Typography()
+private val DisplayFamily = JapaneseSansFamily
+private val BodyFamily = JapaneseSansFamily
+
+private fun TextStyle.withJapaneseSans() = copy(fontFamily = BodyFamily)
 
 val Typography = Typography(
+    displayLarge = BaseTypography.displayLarge.copy(fontFamily = DisplayFamily),
     displayMedium = TextStyle(
         fontFamily = DisplayFamily,
         fontWeight = FontWeight.Black,
@@ -17,6 +54,8 @@ val Typography = Typography(
         lineHeight = 42.sp,
         letterSpacing = 0.sp
     ),
+    displaySmall = BaseTypography.displaySmall.copy(fontFamily = DisplayFamily),
+    headlineLarge = BaseTypography.headlineLarge.withJapaneseSans(),
     headlineMedium = TextStyle(
         fontFamily = BodyFamily,
         fontWeight = FontWeight.Black,
@@ -24,6 +63,7 @@ val Typography = Typography(
         lineHeight = 31.sp,
         letterSpacing = 0.sp
     ),
+    headlineSmall = BaseTypography.headlineSmall.withJapaneseSans(),
     titleLarge = TextStyle(
         fontFamily = BodyFamily,
         fontWeight = FontWeight.Bold,
@@ -38,6 +78,7 @@ val Typography = Typography(
         lineHeight = 23.sp,
         letterSpacing = 0.sp
     ),
+    titleSmall = BaseTypography.titleSmall.withJapaneseSans(),
     bodyLarge = TextStyle(
         fontFamily = BodyFamily,
         fontWeight = FontWeight.Normal,
