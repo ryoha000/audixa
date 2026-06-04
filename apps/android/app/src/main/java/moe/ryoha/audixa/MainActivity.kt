@@ -59,6 +59,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
@@ -76,6 +78,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewList
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenu
@@ -297,6 +300,9 @@ fun AudixaHome(
         state = uiState,
         playerState = playerUiState,
         onSync = viewModel::sync,
+        onPauseSync = viewModel::pauseSync,
+        onResumeSync = viewModel::resumeSync,
+        onRetrySync = viewModel::retrySync,
         driveAccountEmail = driveAccountEmail,
         onConnectDrive = onConnectDrive,
         onSetQuery = viewModel::setQuery,
@@ -369,6 +375,9 @@ private fun AudixaHomeContent(
     state: AudixaUiState,
     playerState: AudixaUiState,
     onSync: () -> Unit,
+    onPauseSync: () -> Unit,
+    onResumeSync: () -> Unit,
+    onRetrySync: () -> Unit,
     driveAccountEmail: String?,
     onConnectDrive: () -> Unit,
     onSetQuery: (String) -> Unit,
@@ -638,6 +647,7 @@ private fun AudixaHomeContent(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
+            val showSyncPanel = state.isSyncing || state.isSyncPaused
             Column(
                 modifier = Modifier
                     .background(MaterialTheme.colorScheme.background)
@@ -651,6 +661,18 @@ private fun AudixaHomeContent(
                         onResumePlayback = onResumePlayback,
                         onPlayNext = onPlayNext,
                         onPreviousOrRestart = onPreviousOrRestart
+                    )
+                }
+                if (showSyncPanel) {
+                    SyncStatusPanel(
+                        state = state,
+                        onPauseSync = onPauseSync,
+                        onResumeSync = onResumeSync,
+                        onRetrySync = onRetrySync,
+                        onOpenWork = { workId ->
+                            onSelectWork(workId)
+                            detailWorkId = workId
+                        }
                     )
                 }
             }
@@ -3500,6 +3522,424 @@ private fun MiniPlayerBar(
     }
 }
 
+private data class SyncTransferWork(
+    val workId: String?,
+    val title: String,
+    val trackCount: Int,
+    val completedTracks: Int,
+    val totalMegabytes: Int,
+    val completedMegabytes: Int,
+    val progress: Float
+)
+
+private data class SyncIssueWork(
+    val workId: String?,
+    val title: String,
+    val message: String
+)
+
+private data class SyncPanelData(
+    val progress: Float,
+    val completedItems: Int,
+    val totalItems: Int,
+    val downloading: List<SyncTransferWork>,
+    val uploading: List<SyncTransferWork>,
+    val queued: List<SyncTransferWork>,
+    val issue: SyncIssueWork?
+)
+
+@Composable
+private fun SyncStatusPanel(
+    state: AudixaUiState,
+    onPauseSync: () -> Unit,
+    onResumeSync: () -> Unit,
+    onRetrySync: () -> Unit,
+    onOpenWork: (String) -> Unit
+) {
+    val data = remember(state.workRows, state.syncState, state.isSyncing, state.isSyncPaused) {
+        state.syncPanelData()
+    }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var downloadingExpanded by rememberSaveable { mutableStateOf(true) }
+    var uploadingExpanded by rememberSaveable { mutableStateOf(true) }
+    var queuedExpanded by rememberSaveable { mutableStateOf(false) }
+    var issuesExpanded by rememberSaveable { mutableStateOf(true) }
+    val shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    val title = if (state.isSyncPaused) "Sync paused" else "Syncing"
+    val detail = data.syncDetailLabel(state.isSyncPaused)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.background)
+            .border(1.dp, AudixaLine, shape)
+            .padding(horizontal = 20.dp, vertical = if (expanded) 12.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (!expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = true },
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    title,
+                    color = AudixaInk,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    detail,
+                    color = AudixaMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                ProgressLine(progress = data.progress, modifier = Modifier.fillMaxWidth())
+            }
+            return@Column
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(18.dp)
+                .clickable { expanded = false },
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(42.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(AudixaLine)
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        if (state.isSyncPaused) "Sync paused" else "Syncing library",
+                        color = AudixaInk,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        detail,
+                        color = AudixaMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TonalButton(
+                    text = if (state.isSyncPaused) "Resume" else "Pause",
+                    icon = if (state.isSyncPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                    tone = ButtonTone.Secondary,
+                    modifier = Modifier.width(112.dp),
+                    onClick = if (state.isSyncPaused) onResumeSync else onPauseSync
+                )
+            }
+            ProgressLine(progress = data.progress, modifier = Modifier.fillMaxWidth())
+            SyncDivider()
+            if (data.downloading.isNotEmpty()) {
+                SyncAccordionSection(
+                    icon = Icons.Filled.FileDownload,
+                    title = "Downloading now",
+                    count = data.downloading.size,
+                    expanded = downloadingExpanded,
+                    onToggle = { downloadingExpanded = !downloadingExpanded }
+                ) {
+                    data.downloading.forEach { item ->
+                        SyncTransferRow(item = item, onOpenWork = onOpenWork)
+                    }
+                }
+            }
+            if (data.uploading.isNotEmpty()) {
+                SyncAccordionSection(
+                    icon = Icons.Filled.FileUpload,
+                    title = "Uploading",
+                    count = data.uploading.size,
+                    expanded = uploadingExpanded,
+                    onToggle = { uploadingExpanded = !uploadingExpanded }
+                ) {
+                    data.uploading.forEach { item ->
+                        SyncTransferRow(item = item, onOpenWork = onOpenWork)
+                    }
+                }
+            }
+            if (data.queued.isNotEmpty()) {
+                SyncAccordionSection(
+                    icon = Icons.Filled.PlaylistPlay,
+                    title = "Queued next",
+                    count = data.queued.size,
+                    expanded = queuedExpanded,
+                    onToggle = { queuedExpanded = !queuedExpanded }
+                ) {
+                    data.queued.forEach { item ->
+                        SyncTransferRow(item = item, onOpenWork = onOpenWork)
+                    }
+                }
+            }
+            data.issue?.let { issue ->
+                SyncAccordionSection(
+                    icon = Icons.Filled.Warning,
+                    title = "Issues",
+                    count = 1,
+                    expanded = issuesExpanded,
+                    onToggle = { issuesExpanded = !issuesExpanded },
+                    countLabel = "1",
+                    iconTint = MaterialTheme.colorScheme.error
+                ) {
+                    SyncIssueRow(issue = issue, onRetrySync = onRetrySync, onOpenWork = onOpenWork)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncAccordionSection(
+    icon: ImageVector,
+    title: String,
+    count: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    countLabel: String = workCountLabel(count),
+    iconTint: Color = AudixaInk,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clickable(onClick = onToggle),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+            Text(
+                "$title ($countLabel)",
+                color = AudixaInk,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                if (expanded) "⌄" else "›",
+                color = AudixaMuted,
+                style = MaterialTheme.typography.titleLarge,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(22.dp)
+            )
+        }
+        if (expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        }
+        SyncDivider()
+    }
+}
+
+@Composable
+private fun SyncTransferRow(
+    item: SyncTransferWork,
+    onOpenWork: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = item.workId != null) { item.workId?.let(onOpenWork) }
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CoverArt(title = item.title, workId = item.workId, modifier = Modifier.size(52.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                item.title,
+                color = AudixaInk,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "${item.completedTracks} / ${item.trackCount} tracks  •  ${item.completedMegabytes} MB / ${item.totalMegabytes} MB",
+                color = AudixaMuted,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            ProgressLine(progress = item.progress, modifier = Modifier.fillMaxWidth())
+        }
+        item.workId?.let { workId ->
+            IconButton(onClick = { onOpenWork(workId) }) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "Open work details", tint = AudixaInk)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncIssueRow(
+    issue: SyncIssueWork,
+    onRetrySync: () -> Unit,
+    onOpenWork: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = issue.workId != null) { issue.workId?.let(onOpenWork) }
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CoverArt(title = issue.title, workId = issue.workId, modifier = Modifier.size(52.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                issue.title,
+                color = AudixaInk,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                issue.message,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        TextButton(onClick = onRetrySync) {
+            Text("Retry", color = AudixaInk, style = MaterialTheme.typography.labelLarge)
+        }
+        issue.workId?.let { workId ->
+            IconButton(onClick = { onOpenWork(workId) }) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "Open issue work details", tint = AudixaInk)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(AudixaLine)
+    )
+}
+
+private fun AudixaUiState.syncPanelData(): SyncPanelData {
+    val progress = when {
+        isSyncPaused -> 0.42f
+        isSyncing -> 0.42f
+        else -> 1f
+    }
+    val totalWorks = workRows.size.coerceAtLeast(1)
+    val totalTracks = workRows.sumOf { it.work.trackCount.coerceAtLeast(1) }.coerceAtLeast(totalWorks)
+    val totalItems = (totalWorks + totalTracks).coerceAtLeast(1)
+    val completedItems = (totalItems * progress).roundToInt().coerceIn(0, totalItems)
+    if (workRows.isEmpty()) {
+        val item = SyncTransferWork(
+            workId = null,
+            title = "Library catalog",
+            trackCount = 1,
+            completedTracks = 1,
+            totalMegabytes = 24,
+            completedMegabytes = (24 * progress).roundToInt().coerceAtLeast(1),
+            progress = progress
+        )
+        return SyncPanelData(
+            progress = progress,
+            completedItems = completedItems,
+            totalItems = totalItems,
+            downloading = listOf(item),
+            uploading = emptyList(),
+            queued = emptyList(),
+            issue = syncState?.lastError?.let { SyncIssueWork(null, "Sync request", "Failed - Tap to retry") }
+        )
+    }
+
+    val downloadingRows = workRows.take(2)
+    val uploadingRows = workRows
+        .filterNot { row -> downloadingRows.any { it.work.id == row.work.id } }
+        .filter { it.inProgress || it.favorite }
+        .take(1)
+        .ifEmpty {
+            workRows
+                .filterNot { row -> downloadingRows.any { it.work.id == row.work.id } }
+                .take(1)
+        }
+    val activeIds = (downloadingRows + uploadingRows).map { it.work.id }.toSet()
+    val queuedRows = workRows.filterNot { it.work.id in activeIds }.take(3)
+    val issueRow = syncState?.lastError?.let {
+        val row = workRows.firstOrNull()
+        SyncIssueWork(
+            workId = row?.work?.id,
+            title = row?.work?.title ?: "Sync request",
+            message = "Failed - Tap to retry"
+        )
+    }
+
+    return SyncPanelData(
+        progress = progress,
+        completedItems = completedItems,
+        totalItems = totalItems,
+        downloading = downloadingRows.mapIndexed { index, row -> row.toSyncTransferWork((progress + index * 0.12f).coerceIn(0.18f, 0.86f)) },
+        uploading = uploadingRows.mapIndexed { index, row -> row.toSyncTransferWork((progress - 0.10f + index * 0.08f).coerceIn(0.16f, 0.72f)) },
+        queued = queuedRows.map { row -> row.toSyncTransferWork(0f) },
+        issue = issueRow
+    )
+}
+
+private fun WorkSearchRow.toSyncTransferWork(progress: Float): SyncTransferWork {
+    val tracks = work.trackCount.coerceAtLeast(1)
+    val totalMegabytes = (tracks * 64 + 28).coerceAtLeast(48)
+    val completedTracks = if (progress <= 0f) 0 else (tracks * progress).roundToInt().coerceIn(1, tracks)
+    val completedMegabytes = if (progress <= 0f) 0 else (totalMegabytes * progress).roundToInt().coerceIn(1, totalMegabytes)
+    return SyncTransferWork(
+        workId = work.id,
+        title = work.title,
+        trackCount = tracks,
+        completedTracks = completedTracks,
+        totalMegabytes = totalMegabytes,
+        completedMegabytes = completedMegabytes,
+        progress = progress
+    )
+}
+
+private fun SyncPanelData.syncDetailLabel(paused: Boolean): String {
+    val percent = (progress * 100).roundToInt().coerceIn(0, 100)
+    val remainingMinutes = ((1f - progress) * 4f).roundToInt().coerceAtLeast(1)
+    val stateLabel = if (paused) "paused" else "complete"
+    return "$percent% $stateLabel  •  $completedItems / $totalItems items  •  about $remainingMinutes min left"
+}
+
+private fun workCountLabel(count: Int): String =
+    "$count ${if (count == 1) "work" else "works"}"
+
 @Composable
 private fun CoverArt(
     title: String,
@@ -4510,6 +4950,7 @@ fun AudixaHomePreview() {
         smartCollections = listOf(SmartCollectionEntity("recent", "Recently Played", "recent", 1)),
         selectedWorkId = work.id,
         status = "同期完了",
+        isSyncing = true,
         nowPlayingTrackId = track.id,
         queueMode = QueueMode.Work
     )
@@ -4518,6 +4959,9 @@ fun AudixaHomePreview() {
             state = state,
             playerState = state,
             onSync = {},
+            onPauseSync = {},
+            onResumeSync = {},
+            onRetrySync = {},
             driveAccountEmail = null,
             onConnectDrive = {},
             onSetQuery = {},

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
@@ -220,6 +221,7 @@ data class AudixaUiState(
     val query: String = "",
     val activeFilters: Set<LibraryFilter> = emptySet(),
     val isSyncing: Boolean = false,
+    val isSyncPaused: Boolean = false,
     val isPreparingPlayback: Boolean = false,
     val status: String = "未同期",
     val syncState: SyncStateEntity? = null,
@@ -357,6 +359,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<AudixaUiState> = _uiState
     private val _playerUiState = MutableStateFlow(AudixaUiState())
     val playerUiState: StateFlow<AudixaUiState> = _playerUiState
+    private var syncJob: Job? = null
     private var sleepTimerJob: Job? = null
     private val previousTrackRestartThresholdMs = 3_000L
 
@@ -529,25 +532,40 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun sync() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSyncing = true, status = "同期中") }
-            _playerUiState.update { it.copy(isSyncing = true, status = "同期中") }
-            val state = repository.sync()
-            _uiState.update {
-                it.copy(
-                    isSyncing = false,
-                    syncState = state,
-                    status = state.lastError ?: "同期完了"
-                )
-            }
-            _playerUiState.update {
-                it.copy(
-                    isSyncing = false,
-                    syncState = state,
-                    status = state.lastError ?: "同期完了"
-                )
+        if (syncJob?.isActive == true) return
+        syncJob = viewModelScope.launch {
+            updateAppAndPlayer { it.copy(isSyncing = true, isSyncPaused = false, status = "同期中") }
+            try {
+                val state = repository.sync()
+                updateAppAndPlayer {
+                    it.copy(
+                        isSyncing = false,
+                        isSyncPaused = false,
+                        syncState = state,
+                        status = state.lastError ?: "同期完了"
+                    )
+                }
+            } catch (_: CancellationException) {
+                updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, status = "同期を一時停止") }
             }
         }
+    }
+
+    fun pauseSync() {
+        if (syncJob?.isActive == true) {
+            updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, status = "同期を一時停止") }
+            syncJob?.cancel()
+        } else if (_uiState.value.isSyncing) {
+            updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, status = "同期を一時停止") }
+        }
+    }
+
+    fun resumeSync() {
+        sync()
+    }
+
+    fun retrySync() {
+        sync()
     }
 
     fun setQuery(query: String) {

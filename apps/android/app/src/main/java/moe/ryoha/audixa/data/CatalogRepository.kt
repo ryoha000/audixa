@@ -9,6 +9,7 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -44,6 +45,8 @@ class CatalogRepository(
             )
             dao.upsertSyncState(completed)
             completed
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             val failed = (dao.getSyncState() ?: SyncStateEntity()).copy(
                 lastSyncStartedAt = startedAt,
