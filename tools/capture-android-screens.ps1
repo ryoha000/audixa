@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$OutputDirectory = "docs\screenshots\android\screens",
     [string]$FileName = "001-home.png",
     [string]$PackageName = "moe.ryoha.audixa",
@@ -6,7 +6,9 @@ param(
     [string]$AvdName = "Audixa_Pixel_8",
     [string]$Serial = "",
     [int]$BootTimeoutSeconds = 180,
-    [int]$LaunchWaitSeconds = 8,
+    [int]$LaunchWaitSeconds = 24,
+    [ValidateSet("None", "SearchWorld", "OpenPlayerPlaying", "OpenPlaybackBookmarkQueue", "OpenPlaybackActions", "OpenLibraryUnitMenu", "OpenCreatorList", "OpenCreatorDetail", "OpenSortMenu", "OpenFilterMenu", "SelectRecentFilter", "SelectUnplayedFilter", "OpenLayoutMenu", "OpenSettings", "OpenStorageDialog", "OpenSettingsBottom", "OpenCompactDensityHome", "OpenLargeArtworkHome", "OpenWorkDetail", "OpenWorkEdit")]
+    [string]$Action = "None",
     [switch]$NoBuild,
     [switch]$NoInstall,
     [switch]$NoLaunch
@@ -78,6 +80,372 @@ function Test-IsPhoneSizedDevice {
     $shortSide = [Math]::Min($size.Width, $size.Height)
     $longSide = [Math]::Max($size.Width, $size.Height)
     return ($shortSide -le 1440 -and $longSide -le 2600)
+}
+
+function Invoke-ScaledTap {
+    param(
+        [object]$Size,
+        [int]$X,
+        [int]$Y
+    )
+
+    $scaledX = [int][Math]::Round($X * $Size.Width / 1080.0)
+    $scaledY = [int][Math]::Round($Y * $Size.Height / 2424.0)
+    Invoke-Adb -Arguments @("shell", "input", "tap", $scaledX.ToString(), $scaledY.ToString()) | Out-Null
+}
+
+function Invoke-ScaledSwipe {
+    param(
+        [object]$Size,
+        [int]$StartX,
+        [int]$StartY,
+        [int]$EndX,
+        [int]$EndY,
+        [int]$DurationMs = 700
+    )
+
+    $scaledStartX = [int][Math]::Round($StartX * $Size.Width / 1080.0)
+    $scaledStartY = [int][Math]::Round($StartY * $Size.Height / 2424.0)
+    $scaledEndX = [int][Math]::Round($EndX * $Size.Width / 1080.0)
+    $scaledEndY = [int][Math]::Round($EndY * $Size.Height / 2424.0)
+    Invoke-Adb -Arguments @(
+        "shell",
+        "input",
+        "swipe",
+        $scaledStartX.ToString(),
+        $scaledStartY.ToString(),
+        $scaledEndX.ToString(),
+        $scaledEndY.ToString(),
+        $DurationMs.ToString()
+    ) | Out-Null
+}
+
+function Get-UiHierarchy {
+    try {
+        Invoke-Adb -Arguments @("shell", "uiautomator", "dump", "/sdcard/audixa-window.xml") | Out-Null
+        return (Invoke-Adb -Arguments @("shell", "cat", "/sdcard/audixa-window.xml") | Out-String)
+    }
+    catch {
+        return ""
+    }
+}
+
+function Invoke-TapText {
+    param(
+        [string]$Text,
+        [int]$MinY = 0
+    )
+
+    $hierarchy = Get-UiHierarchy
+    try {
+        [xml]$xml = $hierarchy
+        $node = @($xml.SelectNodes("//*")) |
+            Where-Object {
+                $_.text -eq $Text -and $_.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]' -and [int]$Matches[2] -ge $MinY
+            } |
+            Select-Object -First 1
+
+        if (-not $node -or $node.bounds -notmatch '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
+            return $false
+        }
+
+        $centerX = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
+        $centerY = [int](([int]$Matches[2] + [int]$Matches[4]) / 2)
+        Invoke-Adb -Arguments @("shell", "input", "tap", $centerX.ToString(), $centerY.ToString()) | Out-Null
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
+function Invoke-TapContentDescription {
+    param(
+        [string]$ContentDescription,
+        [int]$MinY = 0
+    )
+
+    $hierarchy = Get-UiHierarchy
+    try {
+        [xml]$xml = $hierarchy
+        $node = @($xml.SelectNodes("//*")) |
+            Where-Object {
+                $_.'content-desc' -eq $ContentDescription -and $_.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]' -and [int]$Matches[2] -ge $MinY
+            } |
+            Select-Object -First 1
+
+        if (-not $node -or $node.bounds -notmatch '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
+            return $false
+        }
+
+        $centerX = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
+        $centerY = [int](([int]$Matches[2] + [int]$Matches[4]) / 2)
+        Invoke-Adb -Arguments @("shell", "input", "tap", $centerX.ToString(), $centerY.ToString()) | Out-Null
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
+function Move-ToLibraryHome {
+    1..4 | ForEach-Object {
+        $hierarchy = Get-UiHierarchy
+        if ($hierarchy -match 'text="Audixa"' -and $hierarchy -match 'text="ライブラリを検索"') {
+            return
+        }
+
+        Invoke-Adb -Arguments @("shell", "input", "keyevent", "4") | Out-Null
+        Start-Sleep -Seconds 1
+    }
+}
+
+function Clear-UserPreferences {
+    try {
+        Invoke-Adb -Arguments @("shell", "run-as", $PackageName, "rm", "shared_prefs/audixa_user_preferences.xml") 2>$null | Out-Null
+    }
+    catch {
+    }
+}
+
+function Reset-PlaybackPositions {
+    try {
+        $sql = "UPDATE track_playback_resume SET positionMs = 0;"
+        $command = "run-as $PackageName sh -c 'echo `"$sql`" | sqlite3 databases/audixa.db'"
+        Invoke-Adb -Arguments @(
+            "shell",
+            $command
+        ) 2>$null | Out-Null
+    }
+    catch {
+    }
+}
+
+function Test-SwitchCheckedAfterText {
+    param(
+        [string]$Hierarchy,
+        [string]$Text
+    )
+
+    try {
+        [xml]$xml = $Hierarchy
+        $labelNodes = @($xml.SelectNodes("//*[@text='$Text']"))
+        foreach ($labelNode in $labelNodes) {
+            $labelIndex = [int]$labelNode.index
+            $switchNode = @($labelNode.ParentNode.ChildNodes) |
+                Where-Object { $_.checkable -eq "true" -and [int]$_.index -gt $labelIndex } |
+                Sort-Object { [int]$_.index } |
+                Select-Object -First 1
+            if ($switchNode) {
+                return $switchNode.checked -eq "true"
+            }
+        }
+    }
+    catch {
+        return $true
+    }
+
+    return $true
+}
+
+function Open-PlayerScreenForScreenshot {
+    param([object]$Size)
+
+    $hierarchy = Get-UiHierarchy
+    if ($hierarchy -match 'text="設定"') {
+        Move-ToLibraryHome
+        $hierarchy = Get-UiHierarchy
+    }
+
+    Invoke-ScaledTap -Size $Size -X 300 -Y 2225
+    Start-Sleep -Seconds 2
+    $hierarchy = Get-UiHierarchy
+    if ($hierarchy -match 'content-desc="再生操作"' -and $hierarchy -match 'text="次に再生"') {
+        return
+    }
+
+    Invoke-ScaledTap -Size $Size -X 420 -Y 1495
+    Start-Sleep -Seconds 4
+    Invoke-ScaledTap -Size $Size -X 300 -Y 2225
+    Start-Sleep -Seconds 1
+    Invoke-ScaledTap -Size $Size -X 300 -Y 2225
+    Start-Sleep -Seconds 2
+}
+
+function Invoke-ScreenshotAction {
+    param([string]$ActionName)
+
+    if ($ActionName -eq "None") {
+        return
+    }
+
+    $size = Get-DeviceScreenSize -DeviceSerial $script:Serial
+    if (-not $size) {
+        throw "Could not determine Android device screen size for action: $ActionName"
+    }
+
+    switch ($ActionName) {
+        "SearchWorld" {
+            Invoke-ScaledTap -Size $size -X 350 -Y 416
+            Start-Sleep -Seconds 1
+            Invoke-Adb -Arguments @("shell", "input", "text", "world") | Out-Null
+            Start-Sleep -Milliseconds 500
+            Invoke-Adb -Arguments @("shell", "input", "keyevent", "4") | Out-Null
+            Start-Sleep -Seconds 2
+        }
+        "OpenPlayerPlaying" {
+            Start-Sleep -Seconds 1
+            Open-PlayerScreenForScreenshot -Size $size
+            1..2 | ForEach-Object {
+                Start-Sleep -Seconds 1
+                Invoke-ScaledTap -Size $size -X 1008 -Y 228
+                Start-Sleep -Seconds 2
+                Invoke-ScaledTap -Size $size -X 540 -Y 1105
+                Start-Sleep -Seconds 2
+            }
+            Start-Sleep -Seconds 1
+        }
+        "OpenPlaybackBookmarkQueue" {
+            Start-Sleep -Seconds 1
+            Reset-PlaybackPositions
+            Move-ToLibraryHome
+            Start-Sleep -Seconds 1
+
+            if (-not (Invoke-TapContentDescription -ContentDescription "キュー" -MinY 100)) {
+                Invoke-ScaledTap -Size $size -X 870 -Y 228
+            }
+            Start-Sleep -Seconds 2
+            if (-not (Invoke-TapText -Text "追加" -MinY 500)) {
+                Invoke-ScaledTap -Size $size -X 830 -Y 1015
+            }
+            Start-Sleep -Seconds 2
+        }
+        "OpenPlaybackActions" {
+            Start-Sleep -Seconds 1
+            Open-PlayerScreenForScreenshot -Size $size
+            Start-Sleep -Seconds 1
+            Invoke-ScaledTap -Size $size -X 1008 -Y 228
+            Start-Sleep -Seconds 2
+        }
+        "OpenLibraryUnitMenu" {
+            Start-Sleep -Seconds 1
+            Invoke-ScaledTap -Size $size -X 170 -Y 575
+            Start-Sleep -Seconds 2
+        }
+        "OpenCreatorList" {
+            Start-Sleep -Seconds 1
+            Move-ToLibraryHome
+            Invoke-ScaledTap -Size $size -X 540 -Y 245
+            Start-Sleep -Milliseconds 500
+            Invoke-ScaledTap -Size $size -X 170 -Y 575
+            Start-Sleep -Seconds 1
+            $selectedCreatorUnit = Invoke-TapText -Text "クリエイター" -MinY 650
+            if (-not $selectedCreatorUnit) {
+                Invoke-ScaledTap -Size $size -X 260 -Y 915
+            }
+            Start-Sleep -Seconds 3
+        }
+        "OpenCreatorDetail" {
+            Start-Sleep -Seconds 1
+            Move-ToLibraryHome
+            Invoke-ScaledTap -Size $size -X 540 -Y 245
+            Start-Sleep -Milliseconds 500
+            Invoke-ScaledTap -Size $size -X 170 -Y 575
+            Start-Sleep -Seconds 1
+            $selectedCreatorUnit = Invoke-TapText -Text "クリエイター" -MinY 650
+            if (-not $selectedCreatorUnit) {
+                Invoke-ScaledTap -Size $size -X 260 -Y 915
+            }
+            Start-Sleep -Seconds 2
+            $openedCreator = Invoke-TapText -Text "櫻川めぐ"
+            if (-not $openedCreator) {
+                Invoke-ScaledTap -Size $size -X 470 -Y 875
+            }
+            Start-Sleep -Seconds 3
+        }
+        "OpenSortMenu" {
+            Invoke-ScaledTap -Size $size -X 530 -Y 580
+            Start-Sleep -Seconds 2
+        }
+        "OpenFilterMenu" {
+            Invoke-ScaledTap -Size $size -X 860 -Y 580
+            Start-Sleep -Seconds 2
+        }
+        "SelectRecentFilter" {
+            Invoke-ScaledTap -Size $size -X 860 -Y 580
+            Start-Sleep -Seconds 2
+            Invoke-ScaledTap -Size $size -X 830 -Y 725
+            Start-Sleep -Seconds 2
+        }
+        "SelectUnplayedFilter" {
+            Invoke-ScaledTap -Size $size -X 860 -Y 580
+            Start-Sleep -Seconds 2
+            Invoke-ScaledTap -Size $size -X 830 -Y 825
+            Start-Sleep -Seconds 2
+        }
+        "OpenLayoutMenu" {
+            if (-not (Invoke-TapContentDescription -ContentDescription "レイアウト" -MinY 600)) {
+                Invoke-ScaledTap -Size $size -X 935 -Y 706
+            }
+            Start-Sleep -Seconds 2
+        }
+        "OpenSettings" {
+            Invoke-ScaledTap -Size $size -X 1008 -Y 228
+            Start-Sleep -Seconds 3
+        }
+        "OpenStorageDialog" {
+            Invoke-ScaledTap -Size $size -X 1008 -Y 228
+            Start-Sleep -Seconds 3
+            if (-not (Invoke-TapText -Text "管理" -MinY 500)) {
+                Invoke-ScaledTap -Size $size -X 500 -Y 940
+            }
+            Start-Sleep -Seconds 4
+        }
+        "OpenSettingsBottom" {
+            Invoke-ScaledTap -Size $size -X 1008 -Y 228
+            Start-Sleep -Seconds 3
+            Invoke-ScaledSwipe -Size $size -StartX 540 -StartY 2100 -EndX 540 -EndY 760 -DurationMs 700
+            Start-Sleep -Seconds 1
+        }
+        "OpenCompactDensityHome" {
+            Invoke-ScaledTap -Size $size -X 1008 -Y 228
+            Start-Sleep -Seconds 3
+            if (-not (Invoke-TapText -Text "密度" -MinY 1200)) {
+                Invoke-ScaledTap -Size $size -X 540 -Y 1680
+            }
+            Start-Sleep -Seconds 2
+            if (-not (Invoke-TapText -Text "コンパクト" -MinY 800)) {
+                Invoke-ScaledTap -Size $size -X 540 -Y 1215
+            }
+            Start-Sleep -Seconds 1
+            Invoke-ScaledTap -Size $size -X 130 -Y 205
+            Start-Sleep -Seconds 2
+        }
+        "OpenLargeArtworkHome" {
+            Invoke-ScaledTap -Size $size -X 1008 -Y 228
+            Start-Sleep -Seconds 3
+            if (-not (Invoke-TapText -Text "カバー" -MinY 1200)) {
+                Invoke-ScaledTap -Size $size -X 540 -Y 1905
+            }
+            Start-Sleep -Seconds 2
+            if (-not (Invoke-TapText -Text "大" -MinY 900)) {
+                Invoke-ScaledTap -Size $size -X 540 -Y 1335
+            }
+            Start-Sleep -Seconds 1
+            Invoke-ScaledTap -Size $size -X 130 -Y 205
+            Start-Sleep -Seconds 2
+        }
+        "OpenWorkDetail" {
+            Invoke-ScaledTap -Size $size -X 500 -Y 805
+            Start-Sleep -Seconds 3
+        }
+        "OpenWorkEdit" {
+            Invoke-ScaledTap -Size $size -X 500 -Y 805
+            Start-Sleep -Seconds 3
+            Invoke-ScaledTap -Size $size -X 1008 -Y 228
+            Start-Sleep -Seconds 3
+        }
+    }
 }
 
 function Test-AvdExists {
@@ -231,10 +599,14 @@ if (-not $NoInstall) {
 }
 
 if (-not $NoLaunch) {
+    Invoke-Adb -Arguments @("shell", "am", "force-stop", $PackageName) | Out-Null
+    Clear-UserPreferences
     Invoke-Adb -Arguments @("shell", "input", "keyevent", "82") | Out-Null
-    Invoke-Adb -Arguments @("shell", "am", "start", "-n", "$PackageName/$ActivityName") | Out-Host
+    Invoke-Adb -Arguments @("shell", "am", "start", "--activity-clear-task", "-n", "$PackageName/$ActivityName") | Out-Host
     Start-Sleep -Seconds $LaunchWaitSeconds
 }
+
+Invoke-ScreenshotAction -ActionName $Action
 
 $remotePath = "/sdcard/audixa-screenshot.png"
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $outputPath) | Out-Null

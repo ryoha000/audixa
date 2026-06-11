@@ -8,13 +8,21 @@ servers:
 paths:
   /health:
     get:
+      summary: Check service health
       operationId: getHealth
+      security: []
       responses:
         "200":
           description: Service health.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
   /v1/devices/register:
     post:
+      summary: Register a trusted device
       operationId: registerDevice
+      security: []
       requestBody:
         required: true
         content:
@@ -33,8 +41,19 @@ paths:
       responses:
         "200":
           description: Registered device identity.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisterDeviceResponse"
+        "400":
+          description: Invalid device registration request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/sync/changes:
     get:
+      summary: List catalog sync changes
       operationId: getSyncChanges
       security:
         - bearerDevice: []
@@ -52,8 +71,15 @@ paths:
             application/json:
               schema:
                 $ref: ../schemas/audixa-sync-changes.schema.json
+        "401":
+          description: Missing, invalid, expired, or unregistered device token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/works/{workId}:
     get:
+      summary: Get a Work graph
       operationId: getWork
       security:
         - bearerDevice: []
@@ -67,9 +93,24 @@ paths:
       responses:
         "200":
           description: Work with nested rows.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkResponse"
         "404":
           description: Work not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing, invalid, expired, or unregistered device token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     put:
+      summary: Upsert a Work graph
       operationId: putWork
       security:
         - bearerDevice: []
@@ -89,7 +130,24 @@ paths:
       responses:
         "200":
           description: Updated Work metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateWorkResponse"
+        "400":
+          description: Invalid Work payload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing, invalid, expired, or unregistered device token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     delete:
+      summary: Delete a Work graph
       operationId: deleteWork
       security:
         - bearerDevice: []
@@ -103,8 +161,19 @@ paths:
       responses:
         "200":
           description: Deleted Work.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteWorkResponse"
+        "401":
+          description: Missing, invalid, expired, or unregistered device token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/metadata/search:
     post:
+      summary: Search external metadata
       operationId: searchMetadata
       security:
         - bearerDevice: []
@@ -131,8 +200,179 @@ paths:
       responses:
         "200":
           description: Metadata search candidates.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetadataSearchResponse"
+        "401":
+          description: Missing, invalid, expired, or unregistered device token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   securitySchemes:
     bearerDevice:
       type: http
       scheme: bearer
+      bearerFormat: Audixa device token
+  schemas:
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+          const: true
+    RegisterDeviceResponse:
+      type: object
+      additionalProperties: false
+      required: [deviceId, deviceToken, expiresAt]
+      properties:
+        deviceId:
+          type: string
+          pattern: "^device_(desktop|android)_[a-f0-9]+$"
+        deviceToken:
+          type: string
+          minLength: 1
+          description: Signed device bearer token. Store only on trusted clients; Android should not hold R2 secrets.
+        expiresAt:
+          type: string
+          format: date-time
+    WorkResponse:
+      type: object
+      additionalProperties: false
+      required: [work]
+      properties:
+        work:
+          $ref: ../schemas/audixa-work.schema.json
+    UpdateWorkResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, workId, updatedAt]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        workId:
+          type: string
+          pattern: "^work_[a-z0-9][a-z0-9_-]*$"
+        updatedAt:
+          type: string
+          format: date-time
+    DeleteWorkResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, workId, deletedAt]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        workId:
+          type: string
+          pattern: "^work_[a-z0-9][a-z0-9_-]*$"
+        deletedAt:
+          type: string
+          format: date-time
+    MetadataSearchResponse:
+      type: object
+      additionalProperties: false
+      required: [candidates]
+      properties:
+        candidates:
+          type: array
+          maxItems: 12
+          items:
+            $ref: "#/components/schemas/MetadataCandidate"
+    MetadataCandidate:
+      type: object
+      additionalProperties: false
+      required: [source, sourceId, title, creatorName, kind, tags, releaseYear, coverImages, tracks, score, reason]
+      properties:
+        source:
+          type: string
+          minLength: 1
+        sourceId:
+          type: string
+          minLength: 1
+        title:
+          type: string
+          minLength: 1
+        creatorName:
+          type: string
+          minLength: 1
+        kind:
+          type: string
+          enum: [music, spoken_word, drama, asmr, audiobook, sound_effect, other]
+        tags:
+          type: array
+          items:
+            type: string
+            minLength: 1
+        releaseYear:
+          type: [integer, "null"]
+          minimum: 1
+        coverImages:
+          type: array
+          items:
+            $ref: "#/components/schemas/MetadataCoverImage"
+        tracks:
+          type: array
+          items:
+            $ref: "#/components/schemas/MetadataTrackCandidate"
+        score:
+          type: integer
+        reason:
+          type: string
+          minLength: 1
+    MetadataCoverImage:
+      type: object
+      additionalProperties: false
+      required: [imageUri, thumbnailUri, isFront, types]
+      properties:
+        imageUri:
+          type: string
+          format: uri
+        thumbnailUri:
+          type: [string, "null"]
+          format: uri
+        isFront:
+          type: boolean
+        types:
+          type: array
+          items:
+            type: string
+            minLength: 1
+    MetadataTrackCandidate:
+      type: object
+      additionalProperties: false
+      required: [index, title, creatorName, durationSeconds]
+      properties:
+        index:
+          type: integer
+          minimum: 1
+        title:
+          type: string
+          minLength: 1
+        creatorName:
+          type: [string, "null"]
+          minLength: 1
+        durationSeconds:
+          type: [integer, "null"]
+          minimum: 0
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              examples: [unauthorized, invalid_token, invalid_request]
+            message:
+              type: string

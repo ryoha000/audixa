@@ -216,15 +216,57 @@ async function getWork(workId: string, env: Env): Promise<Response> {
      ORDER BY tags.name COLLATE NOCASE`
   ).bind(workId).all();
 
+  const work = toCamel(row);
   return Response.json({
     work: {
-      ...toCamel(row),
-      creators: (creators.results ?? []).map(toCamel),
-      tracks: (tracks.results ?? []).map(toCamel),
-      assets: (assets.results ?? []).map(toCamel),
+      id: work.id,
+      title: work.title,
+      originalTitle: work.originalTitle ?? null,
+      kind: work.kind,
+      sourceKind: work.sourceKind ?? "other",
+      releaseYear: work.releaseYear ?? null,
+      importedAt: work.importedAt,
+      updatedAt: work.updatedAt,
+      creators: (creators.results ?? []).map(toWorkCreator),
+      tracks: (tracks.results ?? []).map(toWorkTrack),
+      assets: (assets.results ?? []).map(toWorkAsset),
       tags: (tags.results ?? []).map((tag) => String((tag as Record<string, unknown>).name))
     }
   }, { headers: jsonHeaders });
+}
+
+function toWorkCreator(row: Record<string, unknown>): Creator {
+  const creator = toCamel(row);
+  return {
+    id: String(creator.id ?? ""),
+    name: String(creator.name ?? ""),
+    sortName: typeof creator.sortName === "string" ? creator.sortName : null
+  };
+}
+
+function toWorkTrack(row: Record<string, unknown>): Track {
+  const track = toCamel(row);
+  return {
+    id: String(track.id ?? ""),
+    discNumber: toInteger(track.discNumber, 1),
+    trackNumber: toInteger(track.trackNumber, 1),
+    title: String(track.title ?? ""),
+    durationMs: toInteger(track.durationMs, 0),
+    audioAssetId: String(track.audioAssetId ?? "")
+  };
+}
+
+function toWorkAsset(row: Record<string, unknown>): Asset {
+  const asset = toCamel(row);
+  const kind = asset.kind === "cover_image" ? "cover_image" : "audio";
+  return {
+    id: String(asset.id ?? ""),
+    kind,
+    trackId: typeof asset.trackId === "string" && asset.trackId.length > 0 ? asset.trackId : null,
+    driveFileId: String(asset.driveFileId ?? ""),
+    fileName: typeof asset.fileName === "string" ? asset.fileName : null,
+    byteLength: asset.byteLength === null ? null : toInteger(asset.byteLength, 0)
+  };
 }
 
 async function putWork(workId: string, request: Request, env: Env, device: DeviceContext): Promise<Response> {
@@ -868,6 +910,12 @@ function getNumber(root: Record<string, unknown>, propertyName: string): number 
   return undefined;
 }
 
+function toInteger(value: unknown, fallback: number): number {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === "string" && /^-?\d+$/.test(value.trim())) return Number(value);
+  return fallback;
+}
+
 function normalizeRequired(value: string | undefined | null, fallback: string): string {
   return normalizeDisplayText(value) || fallback;
 }
@@ -935,8 +983,16 @@ async function requireDevice(request: Request, env: Env): Promise<{ ok: true; va
   const header = request.headers.get("authorization") ?? "";
   const match = header.match(/^Bearer\s+(.+)$/i);
   if (!match) return { ok: false, response: errorJson("unauthorized", "Bearer token is required.", 401) };
-  const token = await verifyToken(match[1], env, "device");
+  const rawToken = match[1];
+  const token = await verifyToken(rawToken, env, "device");
   if (!token.ok) return { ok: false, response: token.response };
+  const tokenHash = await sha256Hex(new TextEncoder().encode(rawToken));
+  const registeredDevice = await env.AUDIXA_DB.prepare(
+    "SELECT id FROM devices WHERE id = ? AND token_hash = ?"
+  ).bind(token.value.deviceId, tokenHash).first<{ id: string }>();
+  if (!registeredDevice) {
+    return { ok: false, response: errorJson("invalid_token", "Signed token is not registered.", 401) };
+  }
   const now = new Date().toISOString();
   await env.AUDIXA_DB.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?").bind(now, token.value.deviceId).run();
   return { ok: true, value: { deviceId: token.value.deviceId } };

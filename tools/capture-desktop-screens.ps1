@@ -1,12 +1,12 @@
 param(
     [string]$OutputDirectory = "docs\screenshots\desktop\screens",
-    [string]$FileName = "001-home.png",
+    [string]$FileName = "001-library.png",
     [int]$Width = 1280,
     [int]$Height = 900,
     [int]$X = 80,
     [int]$Y = 80,
     [int]$TimeoutSeconds = 40,
-    [ValidateSet("None", "PlayFirstRelease", "OpenSettings", "OpenImportNoDisc", "OpenDeleteConfirmation", "ConfirmDelete")]
+    [ValidateSet("None", "WaitForLibrary", "PlayFirstRelease", "OpenSettings", "OpenAutoplaySettings", "OpenImportNoDisc", "OpenFileImportChoice", "OpenEditMetadata", "OpenWorkBookmarks", "OpenDeleteConfirmation", "OpenDeleteWithLocalAssets", "ConfirmDelete")]
     [string]$Action = "None",
     [switch]$NoBuild,
     [switch]$NoLaunch
@@ -176,11 +176,18 @@ if ($captureWidth -le 0 -or $captureHeight -le 0) {
 
 if ($Action -ne "None") {
     switch ($Action) {
+        "WaitForLibrary" {
+            Start-Sleep -Milliseconds 8000
+        }
         "PlayFirstRelease" {
-            Invoke-LeftClick -ScreenX ($rect.Left + 425) -ScreenY ($rect.Top + 540)
-            Start-Sleep -Milliseconds 500
+            Invoke-LeftClick -ScreenX ($rect.Left + 744) -ScreenY ($rect.Top + 852)
+            Start-Sleep -Milliseconds 1800
         }
         "OpenSettings" {
+            Invoke-LeftClick -ScreenX ($rect.Left + 76) -ScreenY ($rect.Top + 790)
+            Start-Sleep -Milliseconds 900
+        }
+        "OpenAutoplaySettings" {
             Invoke-LeftClick -ScreenX ($rect.Left + 76) -ScreenY ($rect.Top + 790)
             Start-Sleep -Milliseconds 900
         }
@@ -188,13 +195,45 @@ if ($Action -ne "None") {
             Invoke-LeftClick -ScreenX ($rect.Left + 96) -ScreenY ($rect.Top + 181)
             Start-Sleep -Milliseconds 1400
         }
-        "OpenDeleteConfirmation" {
+        "OpenFileImportChoice" {
+            Invoke-LeftClick -ScreenX ($rect.Left + 111) -ScreenY ($rect.Top + 216)
+            Start-Sleep -Milliseconds 900
+        }
+        "OpenEditMetadata" {
             Invoke-RightClick -ScreenX ($rect.Left + 342) -ScreenY ($rect.Top + 178)
             Start-Sleep -Milliseconds 500
             Send-Key -VirtualKey 0x0D
             Start-Sleep -Milliseconds 900
         }
+        "OpenWorkBookmarks" {
+            Invoke-LeftClick -ScreenX ($rect.Left + 1130) -ScreenY ($rect.Top + 394)
+            Start-Sleep -Milliseconds 900
+        }
+        "OpenDeleteConfirmation" {
+            Invoke-RightClick -ScreenX ($rect.Left + 342) -ScreenY ($rect.Top + 178)
+            Start-Sleep -Milliseconds 500
+            Send-Key -VirtualKey 0x28
+            Start-Sleep -Milliseconds 100
+            Send-Key -VirtualKey 0x0D
+            Start-Sleep -Milliseconds 900
+        }
+        "OpenDeleteWithLocalAssets" {
+            Invoke-RightClick -ScreenX ($rect.Left + 342) -ScreenY ($rect.Top + 178)
+            Start-Sleep -Milliseconds 500
+            Send-Key -VirtualKey 0x28
+            Start-Sleep -Milliseconds 100
+            Send-Key -VirtualKey 0x0D
+            Start-Sleep -Milliseconds 700
+            Invoke-LeftClick -ScreenX ($rect.Left + 507) -ScreenY ($rect.Top + 482)
+            Start-Sleep -Milliseconds 500
+        }
         "ConfirmDelete" {
+            Invoke-RightClick -ScreenX ($rect.Left + 342) -ScreenY ($rect.Top + 178)
+            Start-Sleep -Milliseconds 500
+            Send-Key -VirtualKey 0x28
+            Start-Sleep -Milliseconds 100
+            Send-Key -VirtualKey 0x0D
+            Start-Sleep -Milliseconds 700
             Invoke-LeftClick -ScreenX ($rect.Left + 547) -ScreenY ($rect.Top + 565)
             Start-Sleep -Milliseconds 1200
         }

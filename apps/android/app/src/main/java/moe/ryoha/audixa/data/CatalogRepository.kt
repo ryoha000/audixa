@@ -293,8 +293,15 @@ class CatalogRepository(
     }
 
     suspend fun downloadAsset(assetId: String): File {
-        ensureDeviceToken()
         val asset = dao.getAsset(assetId) ?: error("Asset not found: $assetId")
+        asset.localPath?.let { path ->
+            val cached = File(path)
+            if (cached.exists()) {
+                dao.markAssetCached(asset.id, cached.absolutePath, asset.cachedAt ?: System.currentTimeMillis(), System.currentTimeMillis())
+                return cached
+            }
+        }
+        ensureDeviceToken()
         return downloadAsset(asset, getGoogleDriveAccessToken())
     }
 
@@ -393,9 +400,9 @@ class CatalogRepository(
             listOf(
                 SmartCollectionEntity("recent", "最近追加", "recent", now),
                 SmartCollectionEntity("unplayed", "未再生", "unplayed", now + 1),
-                SmartCollectionEntity("in_progress", "途中まで再生", "in_progress", now + 2),
+                SmartCollectionEntity("in_progress", "途中まで", "in_progress", now + 2),
                 SmartCollectionEntity("frequent", "よく聴く", "frequent", now + 3),
-                SmartCollectionEntity("favorite", "Favorite", "favorite", now + 4)
+                SmartCollectionEntity("favorite", "お気に入り", "favorite", now + 4)
             )
         )
     }

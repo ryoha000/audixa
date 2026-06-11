@@ -9,11 +9,13 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Markup;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage.Pickers;
 using Windows.System;
+using Windows.UI;
 
 namespace Audixa.Desktop;
 
@@ -48,13 +50,13 @@ public sealed partial class MainPage : Page
 
     private static readonly IReadOnlyList<WorkKindOption> WorkKindOptions =
     [
-        new("music", "Music"),
-        new("spoken_word", "Spoken word"),
-        new("drama", "Drama"),
+        new("music", "音楽"),
+        new("spoken_word", "朗読"),
+        new("drama", "ドラマ"),
         new("asmr", "ASMR"),
-        new("audiobook", "Audiobook"),
-        new("sound_effect", "Sound effect"),
-        new("other", "Other")
+        new("audiobook", "オーディオブック"),
+        new("sound_effect", "効果音"),
+        new("other", "その他")
     ];
 
     public MainPage()
@@ -107,6 +109,19 @@ public sealed partial class MainPage : Page
         if (e.ClickedItem is LibraryWork work)
         {
             SelectWork(work);
+        }
+    }
+
+    private void RecentWorksView_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateWorkTileSelectionVisuals();
+    }
+
+    private void RecentWorksView_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.ItemContainer is GridViewItem container && args.Item is LibraryWork work)
+        {
+            UpdateWorkTileSelectionVisual(container, work);
         }
     }
 
@@ -212,10 +227,10 @@ public sealed partial class MainPage : Page
         var choiceDialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "ローカル音声を取り込む",
-            Content = "フォルダまたはZIPから、音声と同梱Assetをワークとして取り込みます。",
-            PrimaryButtonText = "フォルダ",
-            SecondaryButtonText = "ZIP",
+            Title = "ファイルを取り込む",
+            Content = "フォルダまたはZIPからワークを作成します。",
+            PrimaryButtonText = "フォルダを選択",
+            SecondaryButtonText = "ZIPを選択",
             CloseButtonText = "キャンセル",
             DefaultButton = ContentDialogButton.Primary
         };
@@ -268,11 +283,11 @@ public sealed partial class MainPage : Page
             ApplyLibraryFilters(selectFirstIfNeeded: false);
             UpdateLibrarySummary();
             SelectWork(imported);
-            SetStatus("ローカル音声を取り込みました");
+            SetStatus("ローカルファイルを取り込みました");
         }
         catch (Exception ex)
         {
-            await ShowErrorAsync("ローカル音声を取り込めませんでした", ex.Message);
+            await ShowErrorAsync("ローカルファイルを取り込めませんでした", ex.Message);
         }
         finally
         {
@@ -301,8 +316,8 @@ public sealed partial class MainPage : Page
             Id = workId,
             WorkTitle = sourceName,
             WorkKind = "other",
-            CreatorName = "Unknown creator",
-            Creators = [new LibraryCreator { Name = "Unknown creator" }],
+            CreatorName = "不明なクリエイター",
+            Creators = [new LibraryCreator { Name = "不明なクリエイター" }],
             SourceKind = "local_files",
             ImportedAt = DateTimeOffset.Now,
             Tracks = []
@@ -410,10 +425,8 @@ public sealed partial class MainPage : Page
 
         if (drives.Count == 0)
         {
-            await ShowMessageAsync(
-                "オーディオCDが見つかりません",
-                "オーディオCDを挿入してから再試行してください。データディスクと空のドライブは対象外です。");
             SetStatus("待機中");
+            await ShowCdNotFoundDialogAsync();
             return;
         }
 
@@ -456,21 +469,21 @@ public sealed partial class MainPage : Page
         };
         var workKindBox = new ComboBox
         {
-            Header = "Work kind",
+            Header = "種別",
             ItemsSource = WorkKindOptions,
             SelectedItem = FindWorkKindOption(defaultWorkKind),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
         var tagsBox = new TextBox
         {
-            Header = "Tags",
-            Text = string.Join(", ", defaultTags),
-            PlaceholderText = "例: spoken-word, cd-import"
+            Header = "タグ",
+            Text = FormatEditableTags(defaultTags),
+            PlaceholderText = "例: 朗読, CD取り込み"
         };
         var coverOptions = CreateCoverOptions([]);
         var metadataSearchBox = new TextBox
         {
-            PlaceholderText = "作品名、曲名、品番で検索"
+            PlaceholderText = "ワーク名、トラック名、品番で検索"
         };
         var metadataSearchButton = new Button
         {
@@ -591,7 +604,7 @@ public sealed partial class MainPage : Page
                     workTitleBox.Text = defaultWorkTitle;
                     creatorBox.Text = defaultCreatorName;
                     workKindBox.SelectedItem = FindWorkKindOption(defaultWorkKind);
-                    tagsBox.Text = string.Join(", ", defaultTags);
+                    tagsBox.Text = FormatEditableTags(defaultTags);
                 }
                 finally
                 {
@@ -649,7 +662,7 @@ public sealed partial class MainPage : Page
             try
             {
                 var drive = driveBox.SelectedItem as CompactDiscDrive ?? selectedDrive;
-                importPlaybackStatusText.Text = $"Track {track.TrackNumber:00} を準備中";
+                importPlaybackStatusText.Text = $"トラック {track.TrackNumber:00} を準備中";
                 SetStatus("CDトラックのプレビューを準備中");
 
                 var progress = new Progress<CdRipProgress>(previewProgress =>
@@ -1076,7 +1089,7 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "オーディオCDを取り込む",
+            Title = "CDを取り込む",
             Content = form,
             PrimaryButtonText = "取り込む",
             CloseButtonText = "キャンセル",
@@ -1152,7 +1165,7 @@ public sealed partial class MainPage : Page
             NormalizeRequired(workTitleBox.Text, defaultWorkTitle),
             NormalizeRequired(creatorBox.Text, defaultCreatorName),
             (workKindBox.SelectedItem as WorkKindOption)?.Value ?? defaultWorkKind,
-            ParseTags(tagsBox.Text),
+            ParseEditableTags(tagsBox.Text),
             workDirectory,
             discMetadata,
             ripControl);
@@ -1263,7 +1276,7 @@ public sealed partial class MainPage : Page
     private void UpdateImportJobProgress(CdRipProgress progress)
     {
         var trackText = progress.TrackNumber is not null && progress.TrackCount is not null
-            ? $"Track {progress.TrackNumber:00} / {progress.TrackCount}"
+            ? $"トラック {progress.TrackNumber:00} / {progress.TrackCount}"
             : "処理中";
         var detailText = string.IsNullOrWhiteSpace(progress.TrackTitle)
             ? progress.Message
@@ -1465,6 +1478,10 @@ public sealed partial class MainPage : Page
 
         SearchResultText.Text = $"{_visibleWorks.Count} 件";
         ClearSearchButton.IsEnabled = query.Length > 0;
+        ClearSearchButton.Visibility = query.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var isEmptyLibrary = _works.Count == 0;
+        EmptyLibraryPanel.Visibility = isEmptyLibrary ? Visibility.Visible : Visibility.Collapsed;
+        UpdateLibraryDensityLayout();
 
         if (SelectedWork is not null && _visibleWorks.Contains(SelectedWork))
         {
@@ -1476,6 +1493,13 @@ public sealed partial class MainPage : Page
         {
             SelectWork(_visibleWorks.FirstOrDefault());
         }
+    }
+
+    private void UpdateLibraryDensityLayout()
+    {
+        LibraryTopRow.Height = GridLength.Auto;
+        SelectedPaneRow.Height = new GridLength(1, GridUnitType.Star);
+        LibraryItemsRow.Height = GridLength.Auto;
     }
 
     private static string GetSelectedComboTag(ComboBox comboBox, string fallback)
@@ -1544,6 +1568,9 @@ public sealed partial class MainPage : Page
                 .ThenBy(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase),
             "work_title" => works
                 .OrderBy(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(work => work.CreatorName, StringComparer.CurrentCultureIgnoreCase),
+            "work_title_desc" => works
+                .OrderByDescending(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase)
                 .ThenBy(work => work.CreatorName, StringComparer.CurrentCultureIgnoreCase),
             "creator" => works
                 .OrderBy(work => work.CreatorName, StringComparer.CurrentCultureIgnoreCase)
@@ -1722,23 +1749,18 @@ public sealed partial class MainPage : Page
 
         if (work.IsFavorite)
         {
-            parts.Add("Favorite");
+            parts.Add("お気に入り");
         }
 
         var playCount = GetPlayCount(work);
         if (playCount > 0)
         {
-            parts.Add($"{playCount} plays");
-        }
-
-        if (GetLastPlayedAt(work) is { } lastPlayedAt)
-        {
-            parts.Add($"Last {lastPlayedAt:yyyy/MM/dd HH:mm}");
+            parts.Add($"{playCount} 回再生");
         }
 
         if (IsInProgress(work))
         {
-            parts.Add("In progress");
+            parts.Add("途中まで");
         }
 
         return string.Join(" · ", parts);
@@ -1748,15 +1770,22 @@ public sealed partial class MainPage : Page
     {
         _SelectedWork = work;
         RecentWorksView.SelectedItem = work;
+        UpdateWorkTileSelectionVisuals();
         _leftTracks.Clear();
         _rightTracks.Clear();
 
         if (work is null)
         {
+            if (_works.Count == 0)
+            {
+                SetWorkPaneOpen(isOpen: false);
+            }
+
             SelectedWorkTitleText.Text = "ワークがありません";
-            SelectedCreatorText.Text = "CDを取り込んでライブラリを開始";
-            SelectedMetadataText.Text = "音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じワークとして扱います。";
-            SelectedWorkStatsText.Text = "ワークが選択されていません";
+            SelectedCreatorText.Text = "CDまたはローカルファイルからワークを作成";
+            SelectedMetadataText.Text = "CD、音声、朗読、ASMR、オーディオブックも同じワークとして扱います。";
+            SelectedWorkStatsText.Text = _works.Count == 0 ? "ライブラリは空です" : "ワークが選択されていません";
+            SetSelectedWorkActionsVisible(false);
             PlayWorkButton.IsEnabled = false;
             FavoriteWorkButton.IsEnabled = false;
             AddWorkBookmarkButton.IsEnabled = false;
@@ -1765,6 +1794,8 @@ public sealed partial class MainPage : Page
             WorkShuffleButton.IsEnabled = false;
             ShufflePlaybackButton.IsEnabled = false;
             SelectedCoverImage.Source = null;
+            UpdateSelectedCoverFallback(null);
+            UpdateIdleNowPlayingSummary();
             return;
         }
 
@@ -1772,6 +1803,7 @@ public sealed partial class MainPage : Page
         SelectedCreatorText.Text = work.CreatorLine;
         SelectedMetadataText.Text = work.MetadataLine;
         SelectedWorkStatsText.Text = CreateWorkStatsText(work);
+        SetSelectedWorkActionsVisible(true);
         PlayWorkButton.IsEnabled = work.Tracks.Count > 0;
         FavoriteWorkButton.IsEnabled = true;
         AddWorkBookmarkButton.IsEnabled = work.Tracks.Count > 0;
@@ -1780,6 +1812,7 @@ public sealed partial class MainPage : Page
         WorkShuffleButton.IsEnabled = work.Tracks.Count > 0;
         ShufflePlaybackButton.IsEnabled = work.Tracks.Count > 0;
         SelectedCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
+        UpdateSelectedCoverFallback(work);
 
         var splitIndex = (int)Math.Ceiling(work.Tracks.Count / 2.0);
         foreach (var track in work.Tracks.Take(splitIndex))
@@ -1793,6 +1826,60 @@ public sealed partial class MainPage : Page
         }
 
         SetWorkPaneOpen(isOpen: true);
+        UpdateIdleNowPlayingSummary();
+    }
+
+    private void UpdateWorkTileSelectionVisuals()
+    {
+        foreach (var work in _visibleWorks)
+        {
+            if (RecentWorksView.ContainerFromItem(work) is GridViewItem container)
+            {
+                UpdateWorkTileSelectionVisual(container, work);
+            }
+        }
+    }
+
+    private void UpdateWorkTileSelectionVisual(GridViewItem container, LibraryWork work)
+    {
+        var isSelected = ReferenceEquals(work, _SelectedWork);
+        container.BorderBrush = isSelected
+            ? GetThemeBrush("AccentFillColorDefaultBrush", Color.FromArgb(255, 76, 194, 255))
+            : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        container.Background = isSelected
+            ? new SolidColorBrush(Color.FromArgb(28, 76, 194, 255))
+            : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+    }
+
+    private static Brush GetThemeBrush(string key, Color fallback)
+    {
+        return Application.Current.Resources.TryGetValue(key, out var value) && value is Brush brush
+            ? brush
+            : new SolidColorBrush(fallback);
+    }
+
+    private void SetSelectedWorkActionsVisible(bool isVisible)
+    {
+        var visibility = isVisible ? Visibility.Visible : Visibility.Collapsed;
+        PlayWorkButton.Visibility = visibility;
+        WorkShuffleButton.Visibility = visibility;
+        FavoriteWorkButton.Visibility = visibility;
+        AddWorkBookmarkButton.Visibility = visibility;
+        ShowWorkBookmarksButton.Visibility = visibility;
+        EditWorkMetadataButton.Visibility = visibility;
+        CloseWorkPaneButton.Visibility = visibility;
+    }
+
+    private void UpdateSelectedCoverFallback(LibraryWork? work)
+    {
+        var hasCover = work is not null && !string.IsNullOrWhiteSpace(work.CoverAssetPath);
+        var coverSize = hasCover ? 344 : 284;
+        SelectedCoverFrame.Width = coverSize;
+        SelectedCoverFrame.Height = coverSize;
+        SelectedCoverFallback.Visibility = hasCover ? Visibility.Collapsed : Visibility.Visible;
+        SelectedCoverInitialText.Text = work is null ? "ワーク" : LibraryWork.FormatWorkKind(work.WorkKind);
+        SelectedCoverInitialText.FontSize = hasCover ? 48 : 42;
+        SelectedCoverKindText.Text = "カバーなし";
     }
 
     private async void EditWorkMetadataButton_Click(object sender, RoutedEventArgs e)
@@ -1930,35 +2017,89 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        var bookmarkList = new StackPanel { Spacing = 10 };
+        var bookmarkList = new StackPanel { Spacing = 6 };
         IEnumerable<LibraryBookmark> bookmarks = track is null ? work.Bookmarks : track.Bookmarks;
 
         foreach (var bookmark in bookmarks.OrderBy(item => item.PositionSeconds))
         {
-            bookmarkList.Children.Add(new TextBlock
-            {
-                Text = $"🔖 {FormatDurationText(bookmark.PositionSeconds)} · {bookmark.Title}",
-                TextWrapping = TextWrapping.Wrap
-            });
+            bookmarkList.Children.Add(CreateBookmarkRow(bookmark));
         }
 
         if (bookmarkList.Children.Count == 0)
         {
-            bookmarkList.Children.Add(new TextBlock { Text = "ブックマークはまだありません。" });
+            bookmarkList.Children.Add(new TextBlock
+            {
+                Text = "ブックマークはまだありません",
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+            });
+            bookmarkList.Children.Add(new TextBlock
+            {
+                Text = "再生位置を保存するとここに表示されます。",
+                FontSize = 12,
+                Opacity = 0.78,
+                TextWrapping = TextWrapping.Wrap
+            });
         }
 
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = track is null ? "Work のブックマーク" : "Track のブックマーク",
+            Title = "ブックマーク",
             Content = new ScrollViewer
             {
-                MaxHeight = 420,
+                Width = 320,
+                MaxHeight = 220,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 Content = bookmarkList
             },
             CloseButtonText = "閉じる"
         };
         await dialog.ShowAsync();
+    }
+
+    private static UIElement CreateBookmarkRow(LibraryBookmark bookmark)
+    {
+        var row = new Grid
+        {
+            ColumnSpacing = 8,
+            Padding = new Thickness(0)
+        };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var icon = new FontIcon
+        {
+            Glyph = "\uE8A5",
+            FontSize = 13,
+            Opacity = 0.78,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(icon, 0);
+        row.Children.Add(icon);
+
+        var timeText = new TextBlock
+        {
+            MinWidth = 42,
+            Text = FormatDurationText(bookmark.PositionSeconds),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(timeText, 1);
+        row.Children.Add(timeText);
+
+        var titleText = new TextBlock
+        {
+            Text = bookmark.Title,
+            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(titleText, 2);
+        row.Children.Add(titleText);
+
+        return row;
     }
 
     private async Task ShowWorkMetadataEditorAsync(LibraryWork work)
@@ -1969,29 +2110,37 @@ public sealed partial class MainPage : Page
         }
 
         var originalWorkKind = work.WorkKind;
+        var originalWorkTitle = work.WorkTitle;
         var originalCreatorName = work.CreatorName;
         var originalCreators = CloneCreators(work.Creators);
         var originalTags = work.Tags.ToList();
         var originalAliases = work.SearchAliases.ToList();
 
+        var workTitleBox = new TextBox
+        {
+            Header = "ワーク名",
+            Text = work.WorkTitle,
+            PlaceholderText = "ワーク名",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
         var kindBox = new ComboBox
         {
-            Header = "Work kind",
+            Header = "種別",
             ItemsSource = WorkKindOptions,
             SelectedItem = FindWorkKindOption(work.WorkKind),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
         var tagsBox = new TextBox
         {
-            Header = "Tags",
-            Text = string.Join(", ", work.Tags),
-            PlaceholderText = "comma / newline separated"
+            Header = "タグ",
+            Text = FormatEditableTags(work.Tags),
+            PlaceholderText = "カンマまたは改行で区切る"
         };
         var aliasesBox = new TextBox
         {
-            Header = "Search aliases",
+            Header = "検索語",
             Text = string.Join(", ", work.SearchAliases),
-            PlaceholderText = "読み、ローマ字、別名を comma / newline separated"
+            PlaceholderText = "読み、別名"
         };
         var creatorRowsPanel = new StackPanel { Spacing = 12 };
         var creatorRows = new List<CreatorEditorRow>();
@@ -2007,9 +2156,9 @@ public sealed partial class MainPage : Page
         {
             var nameBox = new TextBox
             {
-                Header = "Creator",
+                Header = "クリエイター",
                 Text = name,
-                PlaceholderText = "Creator name",
+                PlaceholderText = "クリエイター名",
                 HorizontalAlignment = HorizontalAlignment.Stretch
             };
             var removeButton = new Button
@@ -2020,7 +2169,7 @@ public sealed partial class MainPage : Page
                 Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
                 BorderThickness = new Thickness(0)
             };
-            ToolTipService.SetToolTip(removeButton, "Creatorを削除");
+            ToolTipService.SetToolTip(removeButton, "クリエイターを削除");
             removeButton.Content = new FontIcon
             {
                 FontSize = 14,
@@ -2044,7 +2193,7 @@ public sealed partial class MainPage : Page
             {
                 if (creatorRows.Count <= 1)
                 {
-                    validationText.Text = "Creatorは1件以上必要です。";
+                    validationText.Text = "クリエイターは1件以上必要です。";
                     validationText.Visibility = Visibility.Visible;
                     return;
                 }
@@ -2056,11 +2205,11 @@ public sealed partial class MainPage : Page
         }
 
         var sourceCreators = work.Creators.Count == 0
-            ? new List<LibraryCreator> { new() { Name = work.CreatorName } }
+            ? new List<LibraryCreator> { new() { Name = LibraryWork.FormatDisplayCreator(work.CreatorName) } }
             : work.Creators.ToList();
         foreach (var creator in sourceCreators)
         {
-            AddCreatorRow(creator.Name);
+            AddCreatorRow(LibraryWork.FormatDisplayCreator(creator.Name));
         }
 
         var addCreatorButton = new Button();
@@ -2076,7 +2225,7 @@ public sealed partial class MainPage : Page
         });
         addCreatorContent.Children.Add(new TextBlock
         {
-            Text = "Creatorを追加"
+            Text = "追加"
         });
         addCreatorButton.Content = addCreatorContent;
         addCreatorButton.Click += (_, _) =>
@@ -2085,6 +2234,7 @@ public sealed partial class MainPage : Page
         };
 
         var contentPanel = new StackPanel { Spacing = 14 };
+        contentPanel.Children.Add(workTitleBox);
         contentPanel.Children.Add(kindBox);
         contentPanel.Children.Add(creatorRowsPanel);
         contentPanel.Children.Add(addCreatorButton);
@@ -2095,7 +2245,7 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "メタデータを編集",
+            Title = "ワーク編集",
             Content = new ScrollViewer
             {
                 Width = Math.Min(Math.Max(ActualWidth - 160, 460), 640),
@@ -2111,10 +2261,18 @@ public sealed partial class MainPage : Page
 
         dialog.PrimaryButtonClick += (_, args) =>
         {
+            if (string.IsNullOrWhiteSpace(workTitleBox.Text))
+            {
+                validationText.Text = "ワーク名を入力してください。";
+                validationText.Visibility = Visibility.Visible;
+                args.Cancel = true;
+                return;
+            }
+
             var creators = ReadCreatorRows(creatorRows).ToList();
             if (creators.Count == 0)
             {
-                validationText.Text = "Creator名を1件以上入力してください。";
+                validationText.Text = "クリエイター名を1件以上入力してください。";
                 validationText.Visibility = Visibility.Visible;
                 args.Cancel = true;
                 return;
@@ -2128,10 +2286,11 @@ public sealed partial class MainPage : Page
             return;
         }
 
+        work.WorkTitle = workTitleBox.Text.Trim();
         work.WorkKind = (kindBox.SelectedItem as WorkKindOption)?.Value ?? "other";
         work.Creators = new ObservableCollection<LibraryCreator>(ReadCreatorRows(creatorRows));
         work.CreatorName = string.Join(" / ", work.Creators.Select(creator => creator.Name));
-        work.Tags = new ObservableCollection<string>(ParseTags(tagsBox.Text));
+        work.Tags = new ObservableCollection<string>(ParseEditableTags(tagsBox.Text));
         work.SearchAliases = new ObservableCollection<string>(ParseTags(aliasesBox.Text));
 
         try
@@ -2140,10 +2299,11 @@ public sealed partial class MainPage : Page
             ApplyLibraryFilters(selectFirstIfNeeded: false);
             RefreshRecentWorkBindings();
             SelectWork(work);
-            SetStatus("メタデータを保存しました");
+            SetStatus("ワークを保存しました");
         }
         catch (Exception ex)
         {
+            work.WorkTitle = originalWorkTitle;
             work.WorkKind = originalWorkKind;
             work.CreatorName = originalCreatorName;
             work.Creators = new ObservableCollection<LibraryCreator>(originalCreators);
@@ -2152,7 +2312,7 @@ public sealed partial class MainPage : Page
             ApplyLibraryFilters(selectFirstIfNeeded: false);
             RefreshRecentWorkBindings();
             SelectWork(work);
-            await ShowErrorAsync("メタデータを保存できませんでした", ex.Message);
+            await ShowErrorAsync("ワークを保存できませんでした", ex.Message);
         }
     }
 
@@ -2166,12 +2326,12 @@ public sealed partial class MainPage : Page
         var stats = GetWorkDeleteStats(work);
         var deleteLocalAssetsCheckBox = new CheckBox
         {
-            Content = "ローカル音声ファイルとカバー画像も削除する",
-            Margin = new Thickness(0, 10, 0, 0)
+            Content = "音声・画像も削除",
+            Margin = new Thickness(0, 6, 0, 0)
         };
         var irreversibleText = new TextBlock
         {
-            Text = "ファイルも削除すると元に戻せません。Audixa のワーク保存フォルダ内のAssetだけを削除します。",
+            Text = "ファイルも含めて元に戻せません。",
             FontSize = 12,
             Opacity = 0.78,
             TextWrapping = TextWrapping.Wrap,
@@ -2187,21 +2347,15 @@ public sealed partial class MainPage : Page
         });
         content.Children.Add(new TextBlock
         {
-            Text = work.CreatorName,
+            Text = work.CreatorLine,
             Opacity = 0.78,
             TextWrapping = TextWrapping.Wrap
         });
         content.Children.Add(new TextBlock
         {
-            Text = $"{work.TrackCount} トラック / {stats.AssetCount} Asset / {stats.LocalFileSizeText}",
+            Text = $"{work.TrackCount} トラック · {stats.AssetCount} ファイル · {stats.LocalFileSizeText}",
             FontSize = 12,
             Opacity = 0.78
-        });
-        content.Children.Add(new TextBlock
-        {
-            Text = "通常削除ではライブラリの一覧から外すだけで、音声ファイルは残ります。",
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap
         });
         content.Children.Add(deleteLocalAssetsCheckBox);
         content.Children.Add(irreversibleText);
@@ -2209,17 +2363,18 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "このワークを削除しますか？",
+            Title = "ワークを削除",
             Content = content,
             PrimaryButtonText = "削除",
             CloseButtonText = "キャンセル",
-            DefaultButton = ContentDialogButton.Close
+            DefaultButton = ContentDialogButton.None,
+            PrimaryButtonStyle = CreateDangerDialogButtonStyle()
         };
 
         deleteLocalAssetsCheckBox.Checked += (_, _) =>
         {
             irreversibleText.Visibility = Visibility.Visible;
-            dialog.PrimaryButtonText = "完全に削除";
+            dialog.PrimaryButtonText = "完全削除";
         };
         deleteLocalAssetsCheckBox.Unchecked += (_, _) =>
         {
@@ -2234,6 +2389,15 @@ public sealed partial class MainPage : Page
         }
 
         await DeleteWorkAsync(work, deleteLocalAssetsCheckBox.IsChecked == true);
+    }
+
+    private static Style CreateDangerDialogButtonStyle()
+    {
+        var style = new Style(typeof(Button));
+        style.Setters.Add(new Setter(Control.BackgroundProperty, new SolidColorBrush(Color.FromArgb(255, 174, 45, 45))));
+        style.Setters.Add(new Setter(Control.BorderBrushProperty, new SolidColorBrush(Color.FromArgb(255, 197, 68, 68))));
+        style.Setters.Add(new Setter(Control.ForegroundProperty, new SolidColorBrush(Color.FromArgb(255, 255, 255, 255))));
+        return style;
     }
 
     private async Task DeleteWorkAsync(LibraryWork work, bool deleteLocalAssets)
@@ -2254,6 +2418,7 @@ public sealed partial class MainPage : Page
         }
 
         _works.RemoveAt(index);
+        ApplyLibraryFilters(selectFirstIfNeeded: false);
         if (wasSelected)
         {
             SelectWork(nextSelection);
@@ -2269,6 +2434,7 @@ public sealed partial class MainPage : Page
         catch (Exception ex)
         {
             _works.Insert(Math.Min(index, _works.Count), work);
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
             if (wasSelected)
             {
                 SelectWork(work);
@@ -2285,12 +2451,12 @@ public sealed partial class MainPage : Page
             try
             {
                 DeleteLocalWorkAssets(work);
-                SetStatus("ワークとローカルAssetを削除しました");
+                SetStatus("ワークとローカルアセットを削除しました");
             }
             catch (Exception ex)
             {
                 await ShowErrorAsync(
-                    "ローカルAssetを削除できませんでした",
+                    "ローカルアセットを削除できませんでした",
                     $"ライブラリからは削除しましたが、一部のファイルが残っている可能性があります。\n{ex.Message}");
             }
 
@@ -2298,7 +2464,6 @@ public sealed partial class MainPage : Page
         }
 
         ShowWorkDeleteUndo(work, index);
-        SetStatus("ワークをライブラリから削除しました");
     }
 
     private void ShowWorkDeleteUndo(LibraryWork work, int index)
@@ -2306,8 +2471,8 @@ public sealed partial class MainPage : Page
         ClearPendingDeletedWork();
 
         _PendingDeletedWork = new PendingDeletedWork(work, index);
-        DeleteUndoInfoBar.Title = "ワークを削除しました";
-        DeleteUndoInfoBar.Message = $"「{work.WorkTitle}」をライブラリから削除しました。";
+        DeleteUndoInfoBar.Title = "削除しました";
+        DeleteUndoInfoBar.Message = "";
         DeleteUndoInfoBar.IsOpen = true;
 
         _deleteUndoTimer = DispatcherQueue.CreateTimer();
@@ -2330,6 +2495,7 @@ public sealed partial class MainPage : Page
 
         var insertIndex = Math.Min(pending.Index, _works.Count);
         _works.Insert(insertIndex, pending.Work);
+        ApplyLibraryFilters(selectFirstIfNeeded: false);
         UpdateLibrarySummary();
         SelectWork(pending.Work);
 
@@ -2343,6 +2509,7 @@ public sealed partial class MainPage : Page
         catch (Exception ex)
         {
             _works.Remove(pending.Work);
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
             UpdateLibrarySummary();
             SelectWork(_works.FirstOrDefault());
             await ShowErrorAsync("ワークを復元できませんでした", ex.Message);
@@ -2446,9 +2613,28 @@ public sealed partial class MainPage : Page
         _playQueue = [];
         _playQueueIndex = -1;
         _playbackPersistenceTicks = 0;
+        UpdateIdleNowPlayingSummary();
+    }
+
+    private void UpdateIdleNowPlayingSummary()
+    {
+        if (PlayerElement.MediaPlayer.Source is not null)
+        {
+            return;
+        }
+
         NowPlayingTitleText.Text = "停止中";
-        NowPlayingWorkText.Text = "ワークまたはトラックを選択";
-        NowPlayingCoverImage.Source = null;
+        if (_SelectedWork is { } work)
+        {
+            NowPlayingWorkText.Text = work.WorkTitle;
+            NowPlayingCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
+        }
+        else
+        {
+            NowPlayingWorkText.Text = _works.Count == 0 ? "ワークを追加" : "ワークを選択";
+            NowPlayingCoverImage.Source = null;
+        }
+
         UpdatePlaybackUi();
     }
 
@@ -2553,7 +2739,7 @@ public sealed partial class MainPage : Page
         NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
         NowPlayingWorkText.Text = work is null
             ? "ローカルライブラリ"
-            : $"{work.WorkTitle} · {work.CreatorName}";
+            : $"{work.WorkTitle} · {work.CreatorLine}";
         NowPlayingCoverImage.Source = CreateBitmapImage(work?.CoverAssetPath);
         UpdatePlaybackUi();
         SetStatus("再生中");
@@ -2856,32 +3042,26 @@ public sealed partial class MainPage : Page
         });
     }
 
-    private async void SettingsButton_Click(object sender, RoutedEventArgs e)
+    private async void AutoplaySettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        await ShowSettingsDialogAsync();
+        await ShowAutoplaySettingsDialogAsync();
     }
 
-    private async Task ShowSettingsDialogAsync()
+    private async Task ShowAutoplaySettingsDialogAsync()
     {
-        var content = new StackPanel { Spacing = 12 };
+        var content = new StackPanel { Spacing = 8 };
         content.Children.Add(new TextBlock
         {
-            Text = "CDを挿入したときに別のアプリが開く場合は、Windows の自動再生設定でオーディオ CD の動作を確認してください。",
-            TextWrapping = TextWrapping.Wrap
-        });
-        content.Children.Add(new TextBlock
-        {
-            Text = "iTunes が自動で開く場合は、Windows 側の自動再生設定に加えて、iTunes 内の「CDをセットしたとき」の設定も影響することがあります。",
-            FontSize = 12,
+            Text = "CD挿入時の動作をWindowsで変更します。",
             TextWrapping = TextWrapping.Wrap
         });
 
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "設定",
+            Title = "自動再生",
             Content = content,
-            PrimaryButtonText = "自動再生設定を開く",
+            PrimaryButtonText = "設定を開く",
             CloseButtonText = "閉じる",
             DefaultButton = ContentDialogButton.Primary
         };
@@ -2909,7 +3089,7 @@ public sealed partial class MainPage : Page
         }
 
         await ShowErrorAsync(
-            "Windows の設定を開けませんでした",
+            "Windowsの設定を開けませんでした",
             "設定アプリから「Bluetooth とデバイス」→「自動再生」を開いて確認してください。");
     }
 
@@ -2922,7 +3102,7 @@ public sealed partial class MainPage : Page
     private void SetStatus(string text)
     {
         StatusText.Text = text;
-        StatusText.Visibility = string.IsNullOrWhiteSpace(text) || text == "待機中"
+        StatusText.Visibility = string.IsNullOrWhiteSpace(text) || text is "待機中" or "再生中"
             ? Visibility.Collapsed
             : Visibility.Visible;
     }
@@ -2941,7 +3121,7 @@ public sealed partial class MainPage : Page
             XamlRoot = XamlRoot,
             Title = title,
             Content = message,
-            CloseButtonText = "OK"
+            CloseButtonText = "閉じる"
         };
 
         await dialog.ShowAsync();
@@ -2950,6 +3130,25 @@ public sealed partial class MainPage : Page
     private async Task ShowErrorAsync(string title, string message)
     {
         await ShowMessageAsync(title, message);
+    }
+
+    private async Task ShowCdNotFoundDialogAsync()
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "CDが見つかりません",
+            Content = "CDを挿入するか、ファイルから登録します。",
+            PrimaryButtonText = "ファイルを取り込む",
+            CloseButtonText = "閉じる",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.Primary)
+        {
+            await ImportLocalFilesAsync();
+        }
     }
 
     private void RefreshRecentWorkBindings()
@@ -3004,6 +3203,40 @@ public sealed partial class MainPage : Page
             .Distinct(StringComparer.CurrentCultureIgnoreCase)
             .OrderBy(tag => tag, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
+    }
+
+    private static string FormatEditableTags(IEnumerable<string> tags)
+    {
+        return string.Join(", ", tags.Select(LibraryWork.FormatDisplayTag));
+    }
+
+    private static IReadOnlyList<string> ParseEditableTags(string value)
+    {
+        return ParseTags(value)
+            .Select(NormalizeEditableTag)
+            .Distinct(StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(tag => tag, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    private static string NormalizeEditableTag(string tag)
+    {
+        return tag.Trim().ToLowerInvariant() switch
+        {
+            "j-pop" => "j-pop",
+            "バンド" or "band" => "band",
+            "ロック" or "rock" => "rock",
+            "アニメ" or "anime" => "anime",
+            "cd取り込み" or "cd-import" => "cd-import",
+            "音楽" or "music" or "song" => "music",
+            "朗読" or "spoken-word" or "spoken_word" => "spoken-word",
+            "ドラマ" or "drama" or "drama-cd" or "drama_cd" => "drama",
+            "asmr" => "asmr",
+            "オーディオブック" or "audiobook" => "audiobook",
+            "効果音" or "sound-effect" or "sound_effect" => "sound-effect",
+            "ローカルファイル" or "local-file" or "local_files" => "local-file",
+            _ => tag.Trim()
+        };
     }
 
     private static string InferWorkKind(DiscMetadata? metadata)
@@ -3132,7 +3365,7 @@ public sealed partial class MainPage : Page
             var metadataTrack = metadata?.Tracks.FirstOrDefault(track => track.TrackNumber == trackNumber);
             tracks.Add(new ImportTrackPreview(
                 trackNumber,
-                metadataTrack?.Title ?? $"Track {trackNumber:00}",
+                metadataTrack?.Title ?? $"トラック {trackNumber:00}",
                 string.IsNullOrWhiteSpace(metadataTrack?.CreatorName) ? metadata?.CreatorName ?? "" : metadataTrack.CreatorName,
                 metadataTrack?.DurationSeconds ?? drive.TableOfContents.GetTrackDurationSeconds(trackNumber)));
         }
@@ -3281,7 +3514,7 @@ public sealed partial class MainPage : Page
 
         public string Title => Metadata?.WorkTitle ?? "手入力";
         public string Creator => Metadata?.CreatorName ?? "候補を使わず、右側の入力内容で取り込みます";
-        public string SourceText => Metadata?.Source ?? "Manual";
+        public string SourceText => Metadata?.Source ?? "手入力";
         public string ScoreText
         {
             get
@@ -3325,10 +3558,10 @@ public sealed partial class MainPage : Page
                 parts.Add(Metadata.ReleaseKind);
                 parts.Add(Metadata.Tracks.Count == 0
                     ? "トラック詳細なし"
-                    : $"{Metadata.Tracks.Count} tracks");
+                    : $"{Metadata.Tracks.Count} トラック");
                 if (Metadata.DiscTotal > 1)
                 {
-                    parts.Add($"Disc {Metadata.DiscNumber}/{Metadata.DiscTotal}");
+                    parts.Add($"ディスク {Metadata.DiscNumber}/{Metadata.DiscTotal}");
                 }
 
                 return string.Join(" · ", parts);

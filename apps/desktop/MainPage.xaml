@@ -20,10 +20,13 @@
         </Style>
 
         <Style x:Key="WorkTileItemContainerStyle" TargetType="GridViewItem">
-            <Setter Property="Width" Value="156" />
+            <Setter Property="Width" Value="164" />
             <Setter Property="MinWidth" Value="0" />
-            <Setter Property="Padding" Value="0" />
+            <Setter Property="Padding" Value="4" />
             <Setter Property="Margin" Value="0,0,18,0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="VerticalContentAlignment" Value="Stretch" />
         </Style>
@@ -55,7 +58,7 @@
                         <MenuFlyoutItem
                             Click="EditWorkMetadataMenuItem_Click"
                             Tag="{Binding}"
-                            Text="メタデータを編集">
+                            Text="ワークを編集">
                             <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE70F;" />
                             </MenuFlyoutItem.Icon>
@@ -72,22 +75,48 @@
                 </Grid.ContextFlyout>
 
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="156" />
+                    <RowDefinition Height="148" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
                 <Border
                     Grid.Row="0"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1"
                     CornerRadius="6">
+                    <Border.Width>148</Border.Width>
+                    <Border.Height>148</Border.Height>
                     <Grid>
-                        <FontIcon
-                            FontSize="58"
-                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                            Glyph="&#xE8D6;" />
+                        <Grid>
+                            <Grid.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                    <GradientStop Offset="0" Color="#26383D" />
+                                    <GradientStop Offset="0.58" Color="#252B2E" />
+                                    <GradientStop Offset="1" Color="#1F1F1F" />
+                                </LinearGradientBrush>
+                            </Grid.Background>
+                            <StackPanel
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Padding="14,0"
+                                Spacing="3">
+                                <TextBlock
+                                    HorizontalAlignment="Center"
+                                    FontSize="26"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                    Text="{Binding WorkKindLabel}"
+                                    TextAlignment="Center"
+                                    TextTrimming="CharacterEllipsis" />
+                                <TextBlock
+                                    HorizontalAlignment="Center"
+                                    FontSize="11"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="カバーなし"
+                                    TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Grid>
                         <Image
                             Source="{Binding CoverAssetUri}"
                             Stretch="UniformToFill" />
@@ -96,7 +125,7 @@
 
                 <TextBlock
                     Grid.Row="1"
-                    Margin="0,9,0,0"
+                    Margin="0,8,0,0"
                     FontSize="12"
                     Text="{Binding WorkTitle}"
                     TextTrimming="CharacterEllipsis" />
@@ -105,7 +134,7 @@
                     Margin="0,3,0,0"
                     FontSize="11"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="{Binding CreatorName}"
+                    Text="{Binding TileSubtitleLine}"
                     TextTrimming="CharacterEllipsis" />
             </Grid>
         </DataTemplate>
@@ -235,7 +264,7 @@
                     <TextBlock
                         Margin="0,3,0,0"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="Personal audio library" />
+                        Text="音声ライブラリ" />
                 </StackPanel>
 
                 <StackPanel Grid.Row="1">
@@ -250,7 +279,7 @@
                         Style="{StaticResource SidebarButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon FontSize="15" Glyph="&#xE8CC;" />
-                            <TextBlock Text="CDを取り込む" />
+                            <TextBlock Text="CD" />
                         </StackPanel>
                     </Button>
                     <Button
@@ -258,7 +287,7 @@
                         Style="{StaticResource SidebarButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon FontSize="15" Glyph="&#xE8B7;" />
-                            <TextBlock Text="ファイルを取り込む" />
+                            <TextBlock Text="ファイル" />
                         </StackPanel>
                     </Button>
                     <Button
@@ -273,11 +302,11 @@
 
                 <StackPanel Grid.Row="3">
                     <Button
-                        Click="SettingsButton_Click"
+                        Click="AutoplaySettingsButton_Click"
                         Style="{StaticResource SidebarButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon FontSize="15" Glyph="&#xE713;" />
-                            <TextBlock Text="設定" />
+                            <TextBlock Text="自動再生" />
                         </StackPanel>
                     </Button>
 
@@ -301,15 +330,15 @@
 
         <Grid Grid.Row="0" Grid.Column="1">
             <Grid.RowDefinitions>
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
+                <RowDefinition x:Name="LibraryTopRow" Height="Auto" />
+                <RowDefinition x:Name="SelectedPaneRow" Height="*" />
             </Grid.RowDefinitions>
 
-            <Grid Padding="32,22,32,16">
+            <Grid Padding="32,22,32,12">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
+                    <RowDefinition x:Name="LibraryItemsRow" Height="*" />
                 </Grid.RowDefinitions>
                 <Grid
                     Grid.ColumnSpan="2"
@@ -328,7 +357,7 @@
                     <TextBox
                         x:Name="SearchBox"
                         Header="検索"
-                        PlaceholderText="ワーク、Creator、Tag、Track"
+                        PlaceholderText="ライブラリを検索"
                         TextChanged="SearchBox_TextChanged" />
                     <ComboBox
                         x:Name="SmartCollectionComboBox"
@@ -349,10 +378,10 @@
                         Header="並び替え"
                         HorizontalAlignment="Stretch"
                         SelectionChanged="SortComboBox_SelectionChanged">
-                        <ComboBoxItem Content="取り込みが新しい" Tag="imported_desc" />
+                        <ComboBoxItem Content="新しい順" Tag="imported_desc" />
                         <ComboBoxItem Content="最近再生した" Tag="last_played_desc" />
                         <ComboBoxItem Content="ワーク名" Tag="work_title" />
-                        <ComboBoxItem Content="ワーク名" Tag="work_title" />
+                        <ComboBoxItem Content="ワーク名（降順）" Tag="work_title_desc" />
                         <ComboBoxItem Content="クリエイター" Tag="creator" />
                         <ComboBoxItem Content="再生時間が長い" Tag="duration_desc" />
                     </ComboBox>
@@ -371,7 +400,8 @@
                             Background="Transparent"
                             BorderThickness="0"
                             Click="ClearSearchButton_Click"
-                            ToolTipService.ToolTip="検索をクリア">
+                            ToolTipService.ToolTip="検索をクリア"
+                            Visibility="Collapsed">
                             <FontIcon FontSize="13" Glyph="&#xE711;" />
                         </Button>
                         <TextBlock
@@ -524,13 +554,117 @@
                     x:Name="RecentWorksView"
                     Grid.Row="2"
                     Grid.ColumnSpan="2"
-                    Margin="0,14,0,0"
+                    Margin="0,12,0,0"
+                    MaxHeight="198"
                     IsItemClickEnabled="True"
+                    ContainerContentChanging="RecentWorksView_ContainerContentChanging"
                     ItemClick="RecentWorksView_ItemClick"
                     ItemContainerStyle="{StaticResource WorkTileItemContainerStyle}"
                     ItemTemplate="{StaticResource WorkTileTemplate}"
                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                    SelectionChanged="RecentWorksView_SelectionChanged"
+                    VerticalAlignment="Top"
                     SelectionMode="Single" />
+                <Border
+                    x:Name="EmptyLibraryPanel"
+                    Grid.Row="2"
+                    Grid.ColumnSpan="2"
+                    Width="760"
+                    Margin="0,28,0,0"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Padding="16"
+                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Visibility="Collapsed">
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border
+                            Width="54"
+                            Height="54"
+                            VerticalAlignment="Top"
+                            Background="{ThemeResource LayerFillColorAltBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="6">
+                            <FontIcon
+                                FontSize="28"
+                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                Glyph="&#xE8F1;" />
+                        </Border>
+
+                        <StackPanel
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            Spacing="3">
+                            <TextBlock
+                                FontSize="20"
+                                FontWeight="SemiBold"
+                                Text="ワークを追加" />
+                            <TextBlock
+                                FontSize="13"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="CD・音声・朗読を登録"
+                                TextWrapping="WrapWholeWords" />
+                        </StackPanel>
+
+                        <StackPanel
+                            Grid.Column="2"
+                            VerticalAlignment="Center"
+                            Orientation="Horizontal"
+                            Spacing="8">
+                            <Button
+                                MinWidth="128"
+                                Padding="12,8"
+                                Click="RipButton_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <FontIcon
+                                        VerticalAlignment="Center"
+                                        FontSize="16"
+                                        Glyph="&#xE958;" />
+                                    <StackPanel Spacing="1">
+                                        <TextBlock
+                                            FontSize="13"
+                                            FontWeight="SemiBold"
+                                            Text="CD" />
+                                        <TextBlock
+                                            FontSize="11"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            Text="取り込む" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Button>
+                            <Button
+                                MinWidth="148"
+                                Padding="12,8"
+                                Click="ImportFilesButton_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <FontIcon
+                                        VerticalAlignment="Center"
+                                        FontSize="16"
+                                        Glyph="&#xE8B7;" />
+                                    <StackPanel Spacing="1">
+                                        <TextBlock
+                                            FontSize="13"
+                                            FontWeight="SemiBold"
+                                            Text="ファイル" />
+                                        <TextBlock
+                                            FontSize="11"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            Text="フォルダ / ZIP" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </Border>
             </Grid>
 
             <Border
@@ -549,35 +683,60 @@
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
 
-                        <StackPanel Grid.Column="0">
+                        <StackPanel Grid.Column="0" Width="344">
                             <Border
+                                x:Name="SelectedCoverFrame"
                                 Width="344"
                                 Height="344"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                HorizontalAlignment="Center"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1"
                                 CornerRadius="6">
                                 <Grid>
-                                    <FontIcon
-                                        FontSize="130"
-                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                        Glyph="&#xE8D6;" />
+                                    <Grid x:Name="SelectedCoverFallback">
+                                        <Grid.Background>
+                                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                <GradientStop Offset="0" Color="#26383D" />
+                                                <GradientStop Offset="0.55" Color="#252B2E" />
+                                                <GradientStop Offset="1" Color="#1F1F1F" />
+                                            </LinearGradientBrush>
+                                        </Grid.Background>
+                                        <StackPanel
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            Spacing="8">
+                                            <TextBlock
+                                                x:Name="SelectedCoverInitialText"
+                                                HorizontalAlignment="Center"
+                                                FontSize="48"
+                                                FontWeight="SemiBold"
+                                                Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                Text="ワ" />
+                                            <TextBlock
+                                                x:Name="SelectedCoverKindText"
+                                                HorizontalAlignment="Center"
+                                                FontSize="13"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="ワーク" />
+                                        </StackPanel>
+                                    </Grid>
                                     <Image
                                         x:Name="SelectedCoverImage"
                                         Stretch="UniformToFill" />
                                     <Button
                                         x:Name="PlayWorkButton"
-                                        Width="64"
-                                        Height="64"
+                                        Width="56"
+                                        Height="56"
                                         Padding="0"
-                                        HorizontalAlignment="Center"
-                                        VerticalAlignment="Center"
+                                        Margin="0,0,16,16"
+                                        HorizontalAlignment="Right"
+                                        VerticalAlignment="Bottom"
                                         Click="PlayWorkButton_Click"
-                                        CornerRadius="32"
+                                        CornerRadius="28"
                                         ToolTipService.ToolTip="ワークを再生">
                                         <FontIcon
                                             Margin="4,0,0,0"
-                                            FontSize="28"
+                                            FontSize="24"
                                             Glyph="&#xE768;" />
                                     </Button>
                                 </Grid>
@@ -588,7 +747,8 @@
                                     x:Name="SelectedWorkStatsText"
                                     Margin="0,0,46,0"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="ワークが選択されていません" />
+                                    Text="ワークが選択されていません"
+                                    TextTrimming="CharacterEllipsis" />
                                 <Button
                                     x:Name="WorkShuffleButton"
                                     HorizontalAlignment="Right"
@@ -632,13 +792,14 @@
                                         Margin="0,1,0,0"
                                         FontSize="23"
                                         Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                        Text="CDを取り込んでライブラリを開始" />
+                                        Text="取り込んでライブラリを開始" />
                                     <TextBlock
                                         x:Name="SelectedMetadataText"
                                         Margin="0,8,0,0"
-                                        FontSize="12"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        Text="音楽CD、朗読、ドラマCD、ASMR、オーディオブックを同じワークとして扱います。" />
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="CD、音声、朗読、ASMR、オーディオブックも同じワークとして扱います。"
+                                    TextWrapping="WrapWholeWords" />
                                 </StackPanel>
                                 <Button
                                     x:Name="FavoriteWorkButton"
@@ -689,7 +850,7 @@
                                     Background="Transparent"
                                     BorderThickness="0"
                                     Click="EditWorkMetadataButton_Click"
-                                    ToolTipService.ToolTip="メタデータを編集">
+                                    ToolTipService.ToolTip="ワークを編集">
                                     <FontIcon FontSize="14" Glyph="&#xE70F;" />
                                 </Button>
                                 <Button
@@ -930,9 +1091,10 @@
             x:Name="DeleteUndoInfoBar"
             Grid.Row="0"
             Grid.Column="1"
-            Margin="24,0,24,18"
+            Width="340"
+            Margin="24,92,32,0"
             HorizontalAlignment="Right"
-            VerticalAlignment="Bottom"
+            VerticalAlignment="Top"
             IsOpen="False"
             IsClosable="True"
             Severity="Informational">

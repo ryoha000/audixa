@@ -83,7 +83,7 @@ public sealed class ExternalMetadataSearchService
             .Select(track => new TrackMetadata(
                 1,
                 track.Index,
-                string.IsNullOrWhiteSpace(track.Title) ? $"Track {track.Index:00}" : track.Title,
+                string.IsNullOrWhiteSpace(track.Title) ? $"トラック {track.Index:00}" : track.Title,
                 track.CreatorName ?? "",
                 track.DurationSeconds))
             .OrderBy(track => track.TrackNumber)
@@ -94,7 +94,7 @@ public sealed class ExternalMetadataSearchService
             candidate.SourceId,
             candidate.Title,
             candidate.Title,
-            string.IsNullOrWhiteSpace(candidate.CreatorName) ? "Unknown creator" : candidate.CreatorName,
+            string.IsNullOrWhiteSpace(candidate.CreatorName) ? "不明なクリエイター" : candidate.CreatorName,
             "CD",
             candidate.Tags.FirstOrDefault(tag => !string.Equals(tag, "music", StringComparison.OrdinalIgnoreCase)),
             candidate.ReleaseYear,

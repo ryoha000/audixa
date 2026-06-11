@@ -100,7 +100,7 @@ public sealed class CdRippingService
                 var tableOfContents = CreateTableOfContents(tracks);
                 drives.Add(new CompactDiscDrive(
                     NormalizeDriveLetter(drive.Name),
-                    $"{NormalizeDriveLetter(drive.Name)} audio CD · {tracks.Count} tracks · {FormatDuration(duration)}",
+                    $"{NormalizeDriveLetter(drive.Name)} オーディオCD · {tracks.Count} トラック · {FormatDuration(duration)}",
                     tracks.Count,
                     duration,
                     tableOfContents));
@@ -128,7 +128,7 @@ public sealed class CdRippingService
         var tracks = ReadAudioTracks(handle);
         if (tracks.Count == 0)
         {
-            throw new InvalidOperationException("This disc does not expose any CD-DA audio tracks.");
+            throw new InvalidOperationException("このディスクには取り込めるCD-DA音声トラックがありません。");
         }
 
         Directory.CreateDirectory(request.DestinationDirectory);
@@ -164,7 +164,7 @@ public sealed class CdRippingService
             cancellationToken.ThrowIfCancellationRequested();
 
             var metadataTrack = request.Metadata?.Tracks.FirstOrDefault(candidate => candidate.TrackNumber == track.Number);
-            var title = NormalizeRequired(metadataTrack?.Title, $"Track {track.Number:00}");
+            var title = NormalizeRequired(metadataTrack?.Title, $"トラック {track.Number:00}");
             var creatorName = NormalizeRequired(metadataTrack?.CreatorName, request.CreatorName.Trim());
             var fileName = $"{track.Number:00} - {SanitizeFileName(title)}.wav";
             var wavPath = Path.Combine(request.DestinationDirectory, fileName);
@@ -233,11 +233,11 @@ public sealed class CdRippingService
             var track = tracks.FirstOrDefault(candidate => candidate.Number == trackNumber);
             if (track is null)
             {
-                throw new InvalidOperationException($"Track {trackNumber:00} was not found on the selected audio CD.");
+                throw new InvalidOperationException($"選択したオーディオCDにトラック {trackNumber:00} が見つかりません。");
             }
 
             progress?.Report(new CdRipProgress(
-                $"Track {trackNumber:00} のプレビューを準備中",
+                $"トラック {trackNumber:00} のプレビューを準備中",
                 0,
                 trackNumber,
                 tracks.Count));
@@ -247,7 +247,7 @@ public sealed class CdRippingService
             {
                 sectorsRead += read;
                 progress?.Report(new CdRipProgress(
-                    $"Track {trackNumber:00} のプレビューを準備中",
+                    $"トラック {trackNumber:00} のプレビューを準備中",
                     track.SectorCount == 0 ? 0 : Math.Min(0.999, (double)sectorsRead / track.SectorCount),
                     trackNumber,
                     tracks.Count));
@@ -321,7 +321,7 @@ public sealed class CdRippingService
             var bytesRead = ReadRawSectors(handle, currentLba, sectorsToRead, buffer);
             if (bytesRead <= 0)
             {
-                throw new IOException($"Failed to read sector {currentLba} from the audio CD.");
+                throw new IOException($"オーディオCDのセクター {currentLba} を読み取れませんでした。");
             }
 
             output.Write(buffer, 0, bytesRead);
@@ -340,7 +340,7 @@ public sealed class CdRippingService
         var info = new FileInfo(filePath);
         if (!info.Exists || info.Length <= 44)
         {
-            throw new IOException($"Ripped audio file is empty or invalid: {filePath}");
+            throw new IOException($"取り込んだ音声ファイルが空、または無効です: {filePath}");
         }
     }
 
@@ -357,7 +357,7 @@ public sealed class CdRippingService
         if (encoder is null)
         {
             progress?.Report(new CdRipProgress(
-                $"{title} はWAVで保存しました（FLAC encoderが見つかりません）",
+                $"{title} はWAVで保存しました（FLACエンコーダーが見つかりません）",
                 1,
                 displayTrackNumber,
                 trackCount,
@@ -413,7 +413,7 @@ public sealed class CdRippingService
         var buffer = new byte[804];
         if (!DeviceIoControl(handle, IoctlCdromReadToc, IntPtr.Zero, 0, buffer, buffer.Length, out var bytesReturned, IntPtr.Zero))
         {
-            throw CreateWin32Exception("Unable to read the CD table of contents.");
+            throw CreateWin32Exception("CDの目次情報を読み取れませんでした。");
         }
 
         if (bytesReturned < 12)
@@ -485,7 +485,7 @@ public sealed class CdRippingService
 
         if (!DeviceIoControl(handle, IoctlCdromRawRead, ref info, Marshal.SizeOf<RawReadInfo>(), buffer, sectorCount * RawSectorSize, out var bytesReturned, IntPtr.Zero))
         {
-            throw CreateWin32Exception("Unable to read raw CD audio sectors.");
+            throw CreateWin32Exception("CDの音声セクターを読み取れませんでした。");
         }
 
         return bytesReturned;
@@ -505,7 +505,7 @@ public sealed class CdRippingService
 
         if (handle.IsInvalid)
         {
-            throw CreateWin32Exception($"Unable to open CD drive {normalized}.");
+            throw CreateWin32Exception($"CDドライブ {normalized} を開けませんでした。");
         }
 
         return handle;

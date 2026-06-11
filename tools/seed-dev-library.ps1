@@ -1,5 +1,6 @@
 ﻿param(
     [switch]$Restore,
+    [switch]$Empty,
     [switch]$SkipCopy,
     [string]$BackupName = ".dev-library-backup"
 )
@@ -22,7 +23,7 @@ $sourceReleases = @(
         ReleaseTitle = "レモネードジャム"
         CreatorId = "creator_dev_limelight_lemonade_jam"
         CreatorName = "ライムライト・レモネードジャム"
-        Tags = @("dev-mock", "music", "local-import")
+        Tags = @("band", "j-pop")
         ReleaseYear = $null
         ReleasedAt = $null
         ImportedAt = "2026-06-01T00:00:00+09:00"
@@ -36,7 +37,7 @@ $sourceReleases = @(
         ReleaseTitle = "結束バンド"
         CreatorId = "creator_dev_kessoku_band"
         CreatorName = "結束バンド"
-        Tags = @("dev-mock", "music", "local-import", "anime")
+        Tags = @("anime", "band", "rock")
         ReleaseYear = 2022
         ReleasedAt = "2022-12-28"
         ImportedAt = "2026-05-31T00:00:00+09:00"
@@ -185,7 +186,12 @@ function ConvertTo-JsonFile {
     )
 
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
-    $json = $InputObject | ConvertTo-Json -Depth 20
+    $json = if ($InputObject -is [array] -and $InputObject.Count -eq 0) {
+        "[]"
+    }
+    else {
+        $InputObject | ConvertTo-Json -Depth 20
+    }
     [System.IO.File]::WriteAllText($Path, $json, [System.Text.UTF8Encoding]::new($false))
 }
 
@@ -213,6 +219,20 @@ function New-MockCatalog {
             $title = Get-TrackTitle -Name $file.Name
             $durationMs = Get-DurationMs -Path $file.FullName
             $trackId = "track_$($release.Id)_$($trackNumber.ToString("000"))"
+            $bookmark = $null
+            if ($desktopReleases.Count -eq 0 -and $desktopTracks.Count -eq 0) {
+                $bookmark = [ordered]@{
+                    id = "bookmark_$($release.Id)_opening"
+                    trackId = $trackId
+                    positionSeconds = 64
+                    title = "イントロの確認"
+                    createdAt = "2026-06-01T09:00:00+09:00"
+                }
+            }
+            $trackBookmarks = [System.Collections.Generic.List[object]]::new()
+            if ($bookmark) {
+                $trackBookmarks.Add($bookmark)
+            }
 
             $desktopTracks += [ordered]@{
                 id = $trackId
@@ -228,10 +248,17 @@ function New-MockCatalog {
                 skipCount = 0
                 playbackPositionSeconds = 0
                 playbackHistory = @()
-                bookmarks = @()
+                bookmarks = $trackBookmarks
             }
 
             $assetIndex++
+        }
+
+        $workBookmarks = [System.Collections.Generic.List[object]]::new()
+        foreach ($track in $desktopTracks) {
+            foreach ($bookmark in $track.bookmarks) {
+                $workBookmarks.Add($bookmark)
+            }
         }
 
         $desktopReleases += [ordered]@{
@@ -261,7 +288,7 @@ function New-MockCatalog {
             skipCount = 0
             playbackPositionSeconds = 0
             playbackHistory = @()
-            bookmarks = @()
+            bookmarks = $workBookmarks
         }
     }
 
@@ -335,6 +362,19 @@ if ($Restore) {
     [pscustomobject]@{
         Status = "Restored"
         Roots = $targetRoots.Count
+    }
+    return
+}
+
+if ($Empty) {
+    $seeded = foreach ($root in $targetRoots) {
+        Seed-Root -Root $root -DesktopReleases @()
+    }
+
+    [pscustomobject]@{
+        Status = "SeededEmpty"
+        Roots = $seeded.Count
+        LibraryPaths = ($seeded.LibraryPath -join "; ")
     }
     return
 }

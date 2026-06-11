@@ -1,12 +1,16 @@
 param(
-    [switch]$Restore
+    [switch]$Restore,
+    [switch]$Empty
 )
 
 $ErrorActionPreference = "Stop"
 
-$arguments = @("-BackupName", ".screenshot-backup")
 if ($Restore) {
-    $arguments += "-Restore"
+    & (Join-Path $PSScriptRoot "seed-dev-library.ps1") -BackupName ".screenshot-backup" -Restore
 }
-
-& (Join-Path $PSScriptRoot "seed-dev-library.ps1") @arguments
+elseif ($Empty) {
+    & (Join-Path $PSScriptRoot "seed-dev-library.ps1") -BackupName ".screenshot-backup" -Empty
+}
+else {
+    & (Join-Path $PSScriptRoot "seed-dev-library.ps1") -BackupName ".screenshot-backup"
+}

@@ -8,7 +8,7 @@ public sealed class LibraryWork
     public string Id { get; set; } = Guid.NewGuid().ToString("n");
     public string WorkTitle { get; set; } = "Untitled work";
     public string WorkKind { get; set; } = "other";
-    public string CreatorName { get; set; } = "Unknown creator";
+    public string CreatorName { get; set; } = "不明なクリエイター";
     public ObservableCollection<string> SearchAliases { get; set; } = [];
     public ObservableCollection<LibraryCreator> Creators { get; set; } = [];
     public ObservableCollection<string> Tags { get; set; } = [];
@@ -34,6 +34,12 @@ public sealed class LibraryWork
     public string? CoverAssetUri => string.IsNullOrWhiteSpace(CoverAssetPath)
         ? null
         : new Uri(CoverAssetPath).AbsoluteUri;
+
+    [JsonIgnore]
+    public bool HasCoverAsset => !string.IsNullOrWhiteSpace(CoverAssetPath);
+
+    [JsonIgnore]
+    public string WorkKindLabel => FormatWorkKind(WorkKind);
 
     public int TrackCount => Tracks.Count;
 
@@ -82,27 +88,59 @@ public sealed class LibraryWork
         get
         {
             var parts = new List<string>();
-            parts.Add(FormatWorkKind(WorkKind));
-
-            if (!string.IsNullOrWhiteSpace(Genre))
+            void AddPart(string? value)
             {
-                parts.Add(Genre);
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    return;
+                }
+
+                var trimmed = value.Trim();
+                if (parts.Any(part => string.Equals(part, trimmed, StringComparison.CurrentCultureIgnoreCase)))
+                {
+                    return;
+                }
+
+                parts.Add(trimmed);
+            }
+
+            var workKindLabel = FormatWorkKind(WorkKind);
+            var workKindAliases = WorkKindDisplayAliases(WorkKind).ToList();
+            var sourceKindLabel = FormatSourceKind(SourceKind);
+            var sourceKindAliases = SourceKindDisplayAliases(SourceKind).ToList();
+            AddPart(workKindLabel);
+
+            if (!string.IsNullOrWhiteSpace(Genre) && !ContainsDisplayAlias(workKindAliases, Genre))
+            {
+                AddPart(Genre);
             }
 
             if (Year is not null)
             {
-                parts.Add(Year.Value.ToString());
+                AddPart(Year.Value.ToString());
             }
 
-            parts.Add(SourceKind);
-            if (Tags.Count > 0)
+            AddPart(sourceKindLabel);
+
+            var visibleTags = Tags
+                .Where(tag => !string.Equals(tag, WorkKind, StringComparison.OrdinalIgnoreCase))
+                .Where(tag => !ContainsDisplayAlias(workKindAliases, tag))
+                .Where(tag => !string.Equals(tag, SourceKind, StringComparison.OrdinalIgnoreCase))
+                .Where(tag => !ContainsDisplayAlias(sourceKindAliases, tag))
+                .Distinct(StringComparer.CurrentCultureIgnoreCase)
+                .Select(FormatDisplayTag)
+                .Take(2)
+                .ToList();
+            if (visibleTags.Count > 0)
             {
-                parts.Add(string.Join(", ", Tags.Take(3)));
+                AddPart(string.Join(", ", visibleTags));
             }
 
             return string.Join(" · ", parts);
         }
     }
+
+    public string TileSubtitleLine => $"{TrackCount} トラック · {CreatorLine}";
 
     public string CreatorLine
     {
@@ -110,33 +148,127 @@ public sealed class LibraryWork
         {
             if (Creators.Count == 0)
             {
-                return CreatorName;
+                return FormatDisplayCreator(CreatorName);
             }
 
-            return string.Join(" · ", Creators.Select(creator => creator.Name));
+            return string.Join(" · ", Creators.Select(creator => FormatDisplayCreator(creator.Name)));
         }
+    }
+
+    public static string FormatDisplayCreator(string? creatorName)
+    {
+        var trimmed = creatorName?.Trim();
+        return string.IsNullOrWhiteSpace(trimmed) ||
+            string.Equals(trimmed, "Unknown creator", StringComparison.OrdinalIgnoreCase)
+            ? "不明なクリエイター"
+            : trimmed;
     }
 
     public static string FormatWorkKind(string? kind)
     {
         return kind switch
         {
-            "music" => "Music",
-            "spoken_word" => "Spoken word",
-            "drama" => "Drama",
+            "music" => "音楽",
+            "spoken_word" => "朗読",
+            "drama" => "ドラマ",
             "asmr" => "ASMR",
-            "audiobook" => "Audiobook",
-            "sound_effect" => "Sound effect",
-            "other" => "Other",
-            _ => "Other"
+            "audiobook" => "オーディオブック",
+            "sound_effect" => "効果音",
+            "other" => "その他",
+            _ => "その他"
         };
     }
+
+    private static IEnumerable<string> WorkKindDisplayAliases(string? kind)
+    {
+        yield return FormatWorkKind(kind);
+
+        switch (kind)
+        {
+            case "music":
+                yield return "Music";
+                break;
+            case "spoken_word":
+                yield return "Spoken word";
+                break;
+            case "drama":
+                yield return "Drama";
+                break;
+            case "asmr":
+                yield return "ASMR";
+                break;
+            case "audiobook":
+                yield return "Audiobook";
+                break;
+            case "sound_effect":
+                yield return "Sound effect";
+                break;
+            default:
+                yield return "Other";
+                break;
+        }
+    }
+
+    public static string FormatSourceKind(string? sourceKind)
+    {
+        return sourceKind switch
+        {
+            "cd" => "CD",
+            "local_files" => "ローカルファイル",
+            "dlsite" => "DLsite",
+            "dmm" => "DMM",
+            "other" => "その他のソース",
+            _ => "その他のソース"
+        };
+    }
+
+    private static IEnumerable<string> SourceKindDisplayAliases(string? sourceKind)
+    {
+        yield return FormatSourceKind(sourceKind);
+
+        switch (sourceKind)
+        {
+            case "local_files":
+                yield return "Local files";
+                break;
+            case "other":
+            default:
+                yield return "Other source";
+                break;
+        }
+    }
+
+    private static bool ContainsDisplayAlias(IEnumerable<string> aliases, string value)
+    {
+        return aliases.Any(alias => string.Equals(alias, value, StringComparison.CurrentCultureIgnoreCase));
+    }
+
+    public static string FormatDisplayTag(string tag)
+    {
+        return tag.Trim().ToLowerInvariant() switch
+        {
+            "j-pop" => "J-POP",
+            "band" => "バンド",
+            "rock" => "ロック",
+            "anime" => "アニメ",
+            "cd-import" => "CD取り込み",
+            "music" or "song" => "音楽",
+            "spoken-word" or "spoken_word" => "朗読",
+            "drama" or "drama-cd" or "drama_cd" => "ドラマ",
+            "asmr" => "ASMR",
+            "audiobook" => "オーディオブック",
+            "sound-effect" or "sound_effect" => "効果音",
+            "local-file" or "local_files" => "ローカルファイル",
+            _ => tag.Trim()
+        };
+    }
+
 }
 
 public sealed class LibraryCreator
 {
     public string Id { get; set; } = "creator_" + Guid.NewGuid().ToString("n");
-    public string Name { get; set; } = "Unknown creator";
+    public string Name { get; set; } = "不明なクリエイター";
 }
 
 public sealed class LibraryAsset

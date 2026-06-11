@@ -1,6 +1,8 @@
 package moe.ryoha.audixa
 
 import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
@@ -34,9 +36,9 @@ import moe.ryoha.audixa.data.WorkSearchRow
 enum class LibraryFilter(val label: String, val collectionId: String) {
     Recent("最近追加", "recent"),
     Unplayed("未再生", "unplayed"),
-    InProgress("途中まで再生", "in_progress"),
+    InProgress("途中まで", "in_progress"),
     Frequent("よく聴く", "frequent"),
-    Favorite("Favorite", "favorite")
+    Favorite("お気に入り", "favorite")
 }
 
 enum class QueueMode {
@@ -45,14 +47,14 @@ enum class QueueMode {
 }
 
 enum class LibraryDisplayUnit(val label: String) {
-    Works("Works"),
-    Tracks("Tracks"),
-    Creators("Creators")
+    Works("ワーク"),
+    Tracks("トラック"),
+    Creators("クリエイター")
 }
 
 enum class LibrarySortMode(val label: String) {
-    Added("Library added"),
-    RecentlyPlayed("Recently played")
+    Added("追加順"),
+    RecentlyPlayed("最近再生")
 }
 
 enum class LibraryLayoutPreset(
@@ -61,10 +63,10 @@ enum class LibraryLayoutPreset(
     val columns: Int,
     val artworkSizeDp: Int
 ) {
-    ListCompact("List - compact", false, 1, 48),
-    ListComfortable("List - comfortable", false, 1, 56),
-    GridCompact("Grid - 3 columns", true, 3, 0),
-    GridComfortable("Grid - 4 columns", true, 4, 0)
+    ListCompact("小リスト", false, 1, 48),
+    ListComfortable("標準リスト", false, 1, 72),
+    GridCompact("2列", true, 2, 0),
+    GridComfortable("3列", true, 3, 0)
 }
 
 data class LibraryItemUi(
@@ -74,6 +76,7 @@ data class LibraryItemUi(
     val subtitle: String?,
     val meta: String,
     val coverWorkId: String?,
+    val coverFallbackLabel: String? = null,
     val searchText: String?,
     val createdAt: String,
     val updatedAt: String,
@@ -90,8 +93,12 @@ private fun WorkSearchRow.toLibraryItem(): LibraryItemUi =
         workId = work.id,
         title = work.title,
         subtitle = work.originalTitle,
-        meta = "${work.trackCount} tracks  •  ${formatDurationHint(work.trackCount)}",
+        meta = listOf(
+            work.kind.kindLabel(),
+            "${work.trackCount} トラック"
+        ).joinToString("  •  "),
         coverWorkId = work.id,
+        coverFallbackLabel = work.kind.kindLabel(),
         searchText = searchText,
         createdAt = work.importedAt,
         updatedAt = work.updatedAt,
@@ -108,10 +115,11 @@ private fun TrackLibraryRow.toLibraryItem(): LibraryItemUi =
         title = track.title,
         subtitle = workTitle,
         meta = listOf(
-            "Track ${track.trackIndex}",
+            "トラック ${track.trackIndex}",
             track.durationMs.takeIf { it > 0 }?.let(::formatDuration)
         ).filterNotNull().joinToString("  •  "),
         coverWorkId = track.workId,
+        coverFallbackLabel = "音源",
         searchText = SearchNormalizer.expand(
             listOf(
                 track.title,
@@ -132,11 +140,11 @@ private fun CreatorLibraryRow.toLibraryItem(): LibraryItemUi =
     LibraryItemUi(
         id = id,
         workId = coverWorkId,
-        title = name,
+        title = name.displayCreatorName(),
         subtitle = null,
-        meta = "$workCount works  •  $trackCount tracks",
+        meta = "$workCount ワーク  •  $trackCount トラック",
         coverWorkId = coverWorkId,
-        searchText = "${SearchNormalizer.expand(name)} ${searchText.orEmpty()}",
+        searchText = "${SearchNormalizer.expand(name)} ${SearchNormalizer.expand(name.displayCreatorName())} ${searchText.orEmpty()}",
         createdAt = createdAt,
         updatedAt = updatedAt,
         playCount = playCount,
@@ -157,11 +165,20 @@ private fun formatDuration(durationMs: Long): String {
     }
 }
 
-private fun formatDurationHint(trackCount: Int): String {
-    val durationMs = trackCount.coerceAtLeast(1) * 240_000L
-    val minutes = durationMs / 60_000
-    return "${minutes}m"
-}
+private fun String.kindLabel(): String =
+    when (this) {
+        "music", "song" -> "音楽"
+        "spoken-word", "spoken_word" -> "朗読"
+        "drama", "drama-cd", "drama_cd" -> "ドラマ"
+        "asmr" -> "ASMR"
+        "audiobook" -> "オーディオブック"
+        "sound_effect" -> "効果音"
+        "other" -> "その他"
+        else -> split('-', '_')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } }
+            .ifBlank { "ワーク" }
+    }
 
 data class AudixaUserPreferences(
     val skipIntervalSeconds: Int = 30,
@@ -170,11 +187,46 @@ data class AudixaUserPreferences(
     val themeMode: String = "System",
     val listDensity: String = "Comfortable",
     val artworkSize: String = "Medium",
-    val showTags: Boolean = true,
-    val showCreatorLabels: Boolean = true,
     val explicitContent: Boolean = false,
     val autoUpdateMetadata: Boolean = true
 )
+
+private const val USER_PREFS_NAME = "audixa_user_preferences"
+private const val PREF_SKIP_INTERVAL_SECONDS = "skipIntervalSeconds"
+private const val PREF_PLAYBACK_SPEED = "playbackSpeed"
+private const val PREF_RESUME_BEHAVIOR = "resumeBehavior"
+private const val PREF_THEME_MODE = "themeMode"
+private const val PREF_LIST_DENSITY = "listDensity"
+private const val PREF_ARTWORK_SIZE = "artworkSize"
+private const val PREF_EXPLICIT_CONTENT = "explicitContent"
+private const val PREF_AUTO_UPDATE_METADATA = "autoUpdateMetadata"
+
+private fun SharedPreferences.loadAudixaUserPreferences(): AudixaUserPreferences {
+    val defaults = AudixaUserPreferences()
+    return AudixaUserPreferences(
+        skipIntervalSeconds = getInt(PREF_SKIP_INTERVAL_SECONDS, defaults.skipIntervalSeconds),
+        playbackSpeed = getFloat(PREF_PLAYBACK_SPEED, defaults.playbackSpeed),
+        resumeBehavior = getString(PREF_RESUME_BEHAVIOR, defaults.resumeBehavior) ?: defaults.resumeBehavior,
+        themeMode = getString(PREF_THEME_MODE, defaults.themeMode) ?: defaults.themeMode,
+        listDensity = getString(PREF_LIST_DENSITY, defaults.listDensity) ?: defaults.listDensity,
+        artworkSize = getString(PREF_ARTWORK_SIZE, defaults.artworkSize) ?: defaults.artworkSize,
+        explicitContent = getBoolean(PREF_EXPLICIT_CONTENT, defaults.explicitContent),
+        autoUpdateMetadata = getBoolean(PREF_AUTO_UPDATE_METADATA, defaults.autoUpdateMetadata)
+    )
+}
+
+private fun SharedPreferences.saveAudixaUserPreferences(preferences: AudixaUserPreferences) {
+    edit()
+        .putInt(PREF_SKIP_INTERVAL_SECONDS, preferences.skipIntervalSeconds)
+        .putFloat(PREF_PLAYBACK_SPEED, preferences.playbackSpeed)
+        .putString(PREF_RESUME_BEHAVIOR, preferences.resumeBehavior)
+        .putString(PREF_THEME_MODE, preferences.themeMode)
+        .putString(PREF_LIST_DENSITY, preferences.listDensity)
+        .putString(PREF_ARTWORK_SIZE, preferences.artworkSize)
+        .putBoolean(PREF_EXPLICIT_CONTENT, preferences.explicitContent)
+        .putBoolean(PREF_AUTO_UPDATE_METADATA, preferences.autoUpdateMetadata)
+        .apply()
+}
 
 data class TrackPlaybackUi(
     val track: TrackEntity,
@@ -355,9 +407,11 @@ private data class SelectedCreatorSnapshot(
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AudixaViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = CatalogRepository(application)
-    private val _uiState = MutableStateFlow(AudixaUiState())
+    private val userPreferencesStore = application.getSharedPreferences(USER_PREFS_NAME, Context.MODE_PRIVATE)
+    private val initialPreferences = userPreferencesStore.loadAudixaUserPreferences()
+    private val _uiState = MutableStateFlow(AudixaUiState(preferences = initialPreferences))
     val uiState: StateFlow<AudixaUiState> = _uiState
-    private val _playerUiState = MutableStateFlow(AudixaUiState())
+    private val _playerUiState = MutableStateFlow(AudixaUiState(preferences = initialPreferences))
     val playerUiState: StateFlow<AudixaUiState> = _playerUiState
     private var syncJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -531,6 +585,20 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         _playerUiState.update(transform)
     }
 
+    private fun updateUserPreferences(
+        status: String? = null,
+        transform: (AudixaUserPreferences) -> AudixaUserPreferences
+    ) {
+        val nextPreferences = transform(_uiState.value.preferences)
+        userPreferencesStore.saveAudixaUserPreferences(nextPreferences)
+        updateAppAndPlayer {
+            it.copy(
+                preferences = nextPreferences,
+                status = status ?: it.status
+            )
+        }
+    }
+
     fun sync() {
         if (syncJob?.isActive == true) return
         syncJob = viewModelScope.launch {
@@ -600,15 +668,15 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setLibraryDisplayUnit(unit: LibraryDisplayUnit) {
-        _uiState.update { it.copy(libraryDisplayUnit = unit, status = "Library: ${unit.label}") }
+        _uiState.update { it.copy(libraryDisplayUnit = unit, status = "表示単位: ${unit.label}") }
     }
 
     fun setLibrarySortMode(mode: LibrarySortMode) {
-        _uiState.update { it.copy(librarySortMode = mode, status = "Sort: ${mode.label}") }
+        _uiState.update { it.copy(librarySortMode = mode, status = "並び替え: ${mode.label}") }
     }
 
     fun setLibraryLayoutPreset(preset: LibraryLayoutPreset) {
-        _uiState.update { it.copy(libraryLayoutPreset = preset, status = "View: ${preset.label}") }
+        _uiState.update { it.copy(libraryLayoutPreset = preset, status = "表示: ${preset.label}") }
     }
 
     fun resumeCurrent(resume: () -> Boolean, playFile: (File, TrackEntity, Long) -> Unit) {
@@ -630,7 +698,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     queueMode = QueueMode.Work,
                     trackQueue = (state.trackQueue + tracks).distinctBy { it.id },
                     creatorLabelsByWorkId = state.creatorLabelsByWorkId + labels,
-                    status = "Work を Track queue に展開"
+                    status = "ワークをキューに追加"
                 )
             }
         }
@@ -644,7 +712,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     queueMode = QueueMode.Track,
                     trackQueue = (state.trackQueue + track).distinctBy { it.id },
                     creatorLabelsByWorkId = state.creatorLabelsByWorkId + labels,
-                    status = "Track queue に追加"
+                    status = "トラックをキューに追加"
                 )
             }
         }
@@ -673,7 +741,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val tracks = repository.getTracks(workId)
             val startIndex = tracks.indexOfFirst { it.id == trackId }
             if (startIndex < 0) {
-                _uiState.update { it.copy(status = "Track が見つかりません") }
+                _uiState.update { it.copy(status = "トラックが見つかりません") }
                 return@launch
             }
             val states = repository.getPlaybackStates(workId).associateBy { it.trackId }
@@ -702,7 +770,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val tracks = rows.map { it.track }
             val startIndex = tracks.indexOfFirst { it.id == trackId }
             if (startIndex < 0) {
-                _uiState.update { it.copy(status = "Track が見つかりません") }
+                _uiState.update { it.copy(status = "トラックが見つかりません") }
                 return@launch
             }
             val queue = tracks.drop(startIndex)
@@ -715,7 +783,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     queueMode = QueueMode.Track,
                     trackQueue = queue,
                     creatorLabelsByWorkId = it.creatorLabelsByWorkId + labels,
-                    status = "Creator の Track queue を更新"
+                    status = "クリエイターのトラックキューを更新"
                 )
             }
             startPlayback(first, playFile)
@@ -737,7 +805,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
         val first = tracks.firstOrNull()
         if (first == null) {
-            updateAppAndPlayer { it.copy(status = "再生できる Track がありません") }
+            updateAppAndPlayer { it.copy(status = "再生できるトラックがありません") }
             return
         }
         val labels = creatorLabelsFor(tracks.map { track -> track.workId }.distinct())
@@ -763,26 +831,26 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     queueMode = QueueMode.Work,
                     trackQueue = queue,
                     creatorLabelsByWorkId = it.creatorLabelsByWorkId + labels,
-                    status = "表示中の Work を Track queue に展開"
+                    status = "表示中のワークをキューに追加"
                 )
             }
         }
     }
 
     fun clearQueue() {
-        updateAppAndPlayer { it.copy(trackQueue = emptyList(), status = "Queue cleared") }
+        updateAppAndPlayer { it.copy(trackQueue = emptyList(), status = "キューをクリアしました") }
     }
 
     fun shuffleCurrentQueue() {
         updateAppAndPlayer { state ->
             val source = state.trackQueue
             if (source.isEmpty()) {
-                state.copy(status = "Shuffle する Track がありません")
+                state.copy(status = "シャッフルするトラックがありません")
             } else {
                 state.copy(
                     queueMode = QueueMode.Track,
                     trackQueue = source.shuffled(),
-                    status = "Queue をシャッフル"
+                    status = "キューをシャッフルしました"
                 )
             }
         }
@@ -805,7 +873,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 state.copy(
                     queueMode = QueueMode.Track,
                     trackQueue = next,
-                    status = "Queue order updated"
+                    status = "キューの順序を更新しました"
                 )
             }
         }
@@ -829,7 +897,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     queueMode = QueueMode.Track,
                     trackQueue = queue,
                     creatorLabelsByWorkId = it.creatorLabelsByWorkId + labels,
-                    status = "Library の表示順で Track queue を更新"
+                    status = "ライブラリの表示順でキューを更新"
                 )
             }
             loadWork(track.workId)
@@ -843,7 +911,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val nextTrack = state.nextPlaybackTrack()
             if (nextTrack == null) {
                 state.nowPlayingTrack?.let { repository.savePlaybackPosition(it, positionMs, event = "end") }
-                updateAppAndPlayer { it.copy(isPlaying = false, status = "次の Track がありません") }
+                updateAppAndPlayer { it.copy(isPlaying = false, status = "次のトラックがありません") }
                 return@launch
             }
 
@@ -861,7 +929,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val state = _playerUiState.value
             val current = state.nowPlayingTrack
             if (current == null) {
-                updateAppAndPlayer { it.copy(status = "再生中の Track がありません") }
+                updateAppAndPlayer { it.copy(status = "再生中のトラックがありません") }
                 return@launch
             }
 
@@ -962,7 +1030,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleFavorite(track: TrackEntity) {
         viewModelScope.launch {
             val favorite = repository.toggleFavorite(track)
-            _uiState.update { it.copy(status = if (favorite) "Favorite に追加" else "Favorite を解除") }
+            _uiState.update { it.copy(status = if (favorite) "お気に入りに追加" else "お気に入りを解除") }
         }
     }
 
@@ -970,7 +1038,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         val track = _playerUiState.value.nowPlayingTrack ?: return
         viewModelScope.launch {
             repository.addBookmark(track, positionMs)
-            updateAppAndPlayer { it.copy(status = "Bookmark を保存") }
+            updateAppAndPlayer { it.copy(status = "ブックマークを保存") }
         }
     }
 
@@ -982,10 +1050,10 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val creators = state.selectedWorkCreators.map {
                 CreatorEditUi(
                     id = it.id,
-                    name = it.name
+                    name = it.name.displayCreatorName()
                 )
             }.ifEmpty {
-                listOf(CreatorEditUi("creator_unknown", "Unknown creator"))
+                listOf(CreatorEditUi("creator_unknown", "不明なクリエイター"))
             }
             _uiState.update {
                 it.copy(
@@ -1136,7 +1204,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             if (title.isBlank() || creators.isEmpty()) {
-                _uiState.update { it.copy(status = "Title と Creator は必須です") }
+                _uiState.update { it.copy(status = "ワーク名とクリエイターは必須です") }
                 return@launch
             }
             _uiState.update { it.copy(isSavingEdit = true, status = "保存中") }
@@ -1150,9 +1218,9 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     coverImageUri = draft.coverImageUri,
                     trackTitles = draft.tracks.associate { it.id to it.title }
                 )
-                _uiState.update { it.copy(isSavingEdit = false, status = "Work を保存しました") }
+                _uiState.update { it.copy(isSavingEdit = false, status = "ワークを保存しました") }
             } catch (error: Exception) {
-                _uiState.update { it.copy(isSavingEdit = false, status = error.message ?: "Work を保存できませんでした") }
+                _uiState.update { it.copy(isSavingEdit = false, status = error.message ?: "ワークを保存できませんでした") }
             }
         }
     }
@@ -1172,49 +1240,41 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setSkipIntervalSeconds(seconds: Int) {
-        _uiState.update { it.copy(preferences = it.preferences.copy(skipIntervalSeconds = seconds), status = "Skip interval: $seconds seconds") }
+        updateUserPreferences(status = "スキップ間隔: $seconds 秒") { it.copy(skipIntervalSeconds = seconds) }
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        _uiState.update { it.copy(preferences = it.preferences.copy(playbackSpeed = speed), status = "Playback speed: ${"%.2f".format(speed)}x") }
+        updateUserPreferences(status = "再生速度: ${"%.2f".format(speed)}×") { it.copy(playbackSpeed = speed) }
     }
 
     fun setResumeBehavior(value: String) {
-        _uiState.update { it.copy(preferences = it.preferences.copy(resumeBehavior = value), status = "Resume behavior: $value") }
+        updateUserPreferences(status = "再開方法: ${resumeBehaviorStatusLabel(value)}") { it.copy(resumeBehavior = value) }
     }
 
     fun setThemeMode(value: String) {
-        _uiState.update { it.copy(preferences = it.preferences.copy(themeMode = value), status = "Theme: $value") }
+        updateUserPreferences(status = "テーマ: ${themeModeStatusLabel(value)}") { it.copy(themeMode = value) }
     }
 
     fun setListDensity(value: String) {
-        _uiState.update { it.copy(preferences = it.preferences.copy(listDensity = value), status = "List density: $value") }
+        updateUserPreferences(status = "リスト密度: ${listDensityStatusLabel(value)}") { it.copy(listDensity = value) }
     }
 
     fun setArtworkSize(value: String) {
-        _uiState.update { it.copy(preferences = it.preferences.copy(artworkSize = value), status = "Artwork size: $value") }
-    }
-
-    fun setShowTags(value: Boolean) {
-        _uiState.update { it.copy(preferences = it.preferences.copy(showTags = value)) }
-    }
-
-    fun setShowCreatorLabels(value: Boolean) {
-        _uiState.update { it.copy(preferences = it.preferences.copy(showCreatorLabels = value)) }
+        updateUserPreferences(status = "カバーサイズ: ${artworkSizeStatusLabel(value)}") { it.copy(artworkSize = value) }
     }
 
     fun setExplicitContent(value: Boolean) {
-        _uiState.update { it.copy(preferences = it.preferences.copy(explicitContent = value)) }
+        updateUserPreferences { it.copy(explicitContent = value) }
     }
 
     fun setAutoUpdateMetadata(value: Boolean) {
-        _uiState.update { it.copy(preferences = it.preferences.copy(autoUpdateMetadata = value)) }
+        updateUserPreferences { it.copy(autoUpdateMetadata = value) }
     }
 
     fun clearCachedAssets() {
         viewModelScope.launch {
             val clearedBytes = repository.clearCachedAssets()
-            updateAppAndPlayer { it.copy(status = "Cached assets cleared: ${clearedBytes / (1024 * 1024)} MB") }
+            updateAppAndPlayer { it.copy(status = "キャッシュを削除: ${clearedBytes / (1024 * 1024)} MB") }
         }
     }
 
@@ -1287,7 +1347,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 nowPlayingTrackId = track.id,
                 nowPlayingPlaybackState = playbackState,
-                status = "Track の先頭に戻りました"
+                status = "トラックの先頭に戻りました"
             )
         }
     }
@@ -1338,7 +1398,16 @@ private fun parseEditTags(value: String): List<String> =
         .distinct()
 
 private fun List<CreatorEntity>.creatorLabel(): String =
-    joinToString(" · ") { it.name }.trim()
+    joinToString(" · ") { it.name.displayCreatorName() }.trim()
+
+private fun String?.displayCreatorName(): String {
+    val trimmed = this?.trim()
+    return if (trimmed.isNullOrBlank() || trimmed.equals("Unknown creator", ignoreCase = true)) {
+        "不明なクリエイター"
+    } else {
+        trimmed
+    }
+}
 
 private fun metadataSearchErrorMessage(error: Throwable): String {
     val type = error::class.java.simpleName.ifBlank { "Error" }
@@ -1351,6 +1420,38 @@ private fun metadataSearchErrorMessage(error: Throwable): String {
         "メタデータ検索に失敗しました ($type): $detail"
     }
 }
+
+private fun resumeBehaviorStatusLabel(value: String): String =
+    when (value) {
+        "Ask" -> "確認"
+        "Always resume" -> "常に再開"
+        "Start from beginning" -> "最初から再生"
+        else -> value
+    }
+
+private fun themeModeStatusLabel(value: String): String =
+    when (value) {
+        "System" -> "システム"
+        "Light" -> "ライト"
+        "Dark" -> "ダーク"
+        else -> value
+    }
+
+private fun listDensityStatusLabel(value: String): String =
+    when (value) {
+        "Comfortable" -> "標準"
+        "Compact" -> "コンパクト"
+        "Spacious" -> "広め"
+        else -> value
+    }
+
+private fun artworkSizeStatusLabel(value: String): String =
+    when (value) {
+        "Small" -> "小"
+        "Medium" -> "中"
+        "Large" -> "大"
+        else -> value
+    }
 
 private fun normalizeId(value: String): String =
     value.lowercase()
