@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -45,10 +46,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -120,6 +123,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -138,7 +142,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -3023,13 +3029,56 @@ private fun DetailSectionHeader(
         Text(
             title,
             color = AudixaInk,
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.weight(1f)
+            style = MaterialTheme.typography.titleLarge
         )
+        Spacer(modifier = Modifier.weight(1f))
         Text(
             "$count 件",
             color = AudixaMuted,
             style = MaterialTheme.typography.labelLarge
+        )
+    }
+}
+
+@Composable
+private fun WorkDetailTrackHeader(
+    count: Int,
+    canPlay: Boolean,
+    onPlay: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp)
+            .height(64.dp)
+    ) {
+        Text(
+            "トラック",
+            color = AudixaInk,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.align(Alignment.BottomStart)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(if (canPlay) AudixaTeal else AudixaLine)
+                .clickable(enabled = canPlay, onClick = onPlay),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Filled.PlayArrow,
+                contentDescription = "ワークを再生",
+                tint = Color.White,
+                modifier = Modifier.size(34.dp)
+            )
+        }
+        Text(
+            "$count 件",
+            color = AudixaMuted,
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.align(Alignment.BottomEnd)
         )
     }
 }
@@ -3245,11 +3294,13 @@ private fun WorkDetailScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Text(
-                        "${work?.trackCount ?: tracks.size} トラック  •  ${formatDuration(totalDurationMs)}",
-                        color = AudixaMuted,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    if (totalDurationMs > 0) {
+                        Text(
+                            formatDuration(totalDurationMs),
+                            color = AudixaMuted,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
                     if (displayTags.isNotEmpty()) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3259,25 +3310,14 @@ private fun WorkDetailScreen(
                         }
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(if (canPlay) AudixaTeal else AudixaLine)
-                        .clickable(enabled = canPlay) { onPlayWork(id) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Filled.PlayArrow,
-                        contentDescription = "ワークを再生",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
             }
         }
         item {
-            DetailSectionHeader(title = "トラック", count = tracks.size)
+            WorkDetailTrackHeader(
+                count = tracks.size,
+                canPlay = canPlay,
+                onPlay = { onPlayWork(id) }
+            )
         }
         if (tracks.isEmpty()) {
             item {
@@ -3315,10 +3355,11 @@ private fun WorkDetailTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (isCurrentTrack) Color(0x1416B8B2) else Color.Transparent)
             .clickable(onClick = trackAction)
-            .padding(horizontal = 24.dp, vertical = 6.dp),
+            .padding(horizontal = 24.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -3331,14 +3372,7 @@ private fun WorkDetailTrackRow(
             textAlign = TextAlign.End
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                track.title,
-                color = AudixaInk,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            LoopingTrackTitle(track.title)
         }
         Text(
             formatDuration(track.durationMs),
@@ -3348,14 +3382,75 @@ private fun WorkDetailTrackRow(
             maxLines = 1,
             modifier = Modifier.width(48.dp)
         )
-        IconButton(onClick = trackAction, modifier = Modifier.size(36.dp)) {
-            Icon(
-                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                contentDescription = if (isPlaying) "一時停止" else "再生",
-                tint = if (isCurrentTrack) AudixaTeal else AudixaMuted,
-                modifier = Modifier.size(22.dp)
-            )
+    }
+}
+
+@Composable
+private fun LoopingTrackTitle(
+    title: String,
+    modifier: Modifier = Modifier
+) {
+    val textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    var containerWidthPx by remember { mutableStateOf(0) }
+    val textWidthPx = remember(title, textStyle, density.fontScale) {
+        textMeasurer.measure(
+            text = AnnotatedString(title),
+            style = textStyle,
+            maxLines = 1,
+            softWrap = false
+        ).size.width.toFloat()
+    }
+    val layoutPaddingPx = with(density) { 8.dp.toPx() }
+    val textLayoutWidth = with(density) { (textWidthPx + layoutPaddingPx).toDp() }
+    val overflowPx = (textWidthPx - containerWidthPx).coerceAtLeast(0f)
+    val scrollDistancePx = overflowPx
+    val scrollSpeedPxPerSecond = with(density) { 52.dp.toPx() }
+    val offset = remember(title, containerWidthPx, textWidthPx) { Animatable(0f) }
+    val alpha = remember(title, containerWidthPx, textWidthPx) { Animatable(1f) }
+
+    LaunchedEffect(title, scrollDistancePx, scrollSpeedPxPerSecond) {
+        offset.snapTo(0f)
+        alpha.snapTo(1f)
+        if (scrollDistancePx > 1f) {
+            delay(900)
+            while (true) {
+                val scrollDuration = ((scrollDistancePx / scrollSpeedPxPerSecond) * 1000).roundToInt()
+                offset.animateTo(
+                    targetValue = -scrollDistancePx,
+                    animationSpec = tween(durationMillis = scrollDuration, easing = LinearEasing)
+                )
+                delay(850)
+                alpha.animateTo(0f, animationSpec = tween(durationMillis = 220))
+                offset.snapTo(0f)
+                alpha.animateTo(1f, animationSpec = tween(durationMillis = 260))
+                delay(900)
+            }
         }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .onGloballyPositioned { containerWidthPx = it.size.width }
+    ) {
+        Text(
+            title,
+            modifier = Modifier
+                .wrapContentSize(align = Alignment.CenterStart, unbounded = true)
+                .requiredWidth(textLayoutWidth)
+                .graphicsLayer {
+                    translationX = offset.value
+                    this.alpha = alpha.value
+                },
+            color = AudixaInk,
+            style = textStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Clip,
+            softWrap = false
+        )
     }
 }
 
