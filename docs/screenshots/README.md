@@ -129,7 +129,6 @@ Capture Android library/search states:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\capture-android-screens.ps1 -FileName 002-search-filter.png -Action SearchWorld -LaunchWaitSeconds 45
-powershell -ExecutionPolicy Bypass -File tools\capture-android-screens.ps1 -FileName 003-queue-bookmark.png -Action OpenPlaybackBookmarkQueue -LaunchWaitSeconds 45
 powershell -ExecutionPolicy Bypass -File tools\capture-android-screens.ps1 -FileName 005-playback-queue.png -Action OpenPlayerPlaying -LaunchWaitSeconds 45
 powershell -ExecutionPolicy Bypass -File tools\capture-android-screens.ps1 -FileName 006-playback-actions.png -Action OpenPlaybackActions -LaunchWaitSeconds 45
 powershell -ExecutionPolicy Bypass -File tools\capture-android-screens.ps1 -FileName 007-library-units.png -Action OpenLibraryUnitMenu -LaunchWaitSeconds 45
@@ -156,7 +155,7 @@ Current Android search/playback flow:
 powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
   -InputDirectory docs\screenshots\android\screens `
   -OutputPath docs\screenshots\android\flows\search-playback-flow.png `
-  -Images 001-home.png,002-search-filter.png,003-queue-bookmark.png `
+  -Images 001-home.png,002-search-filter.png,005-playback-queue.png `
   -Direction Vertical
 ```
 
@@ -186,7 +185,7 @@ Current Android feature flow:
 powershell -ExecutionPolicy Bypass -File tools\build-screenshot-flow.ps1 `
   -InputDirectory docs\screenshots\android\screens `
   -OutputPath docs\screenshots\android\flows\android-feature-flow.png `
-  -Images 001-home.png,007-library-units.png,014-creator-list.png,019-creator-detail.png,008-library-sort.png,013-work-detail.png,018-work-edit.png,002-search-filter.png,009-library-layout.png,012-settings.png,015-storage-dialog.png,017-settings-bottom.png,020-list-density-compact.png,021-artwork-size-large.png,003-queue-bookmark.png,005-playback-queue.png,006-playback-actions.png `
+  -Images 001-home.png,007-library-units.png,014-creator-list.png,019-creator-detail.png,008-library-sort.png,013-work-detail.png,018-work-edit.png,002-search-filter.png,009-library-layout.png,012-settings.png,015-storage-dialog.png,017-settings-bottom.png,020-list-density-compact.png,021-artwork-size-large.png,005-playback-queue.png,006-playback-actions.png `
   -Direction Vertical
 ```
 

@@ -7,7 +7,7 @@
     [string]$Serial = "",
     [int]$BootTimeoutSeconds = 180,
     [int]$LaunchWaitSeconds = 24,
-    [ValidateSet("None", "SearchWorld", "OpenPlayerPlaying", "OpenPlaybackBookmarkQueue", "OpenPlaybackActions", "OpenLibraryUnitMenu", "OpenCreatorList", "OpenCreatorDetail", "OpenSortMenu", "OpenFilterMenu", "SelectRecentFilter", "SelectUnplayedFilter", "OpenLayoutMenu", "OpenSettings", "OpenStorageDialog", "OpenSettingsBottom", "OpenCompactDensityHome", "OpenLargeArtworkHome", "OpenWorkDetail", "OpenWorkEdit")]
+    [ValidateSet("None", "SearchWorld", "OpenPlayerPlaying", "OpenPlaybackActions", "OpenLibraryUnitMenu", "OpenCreatorList", "OpenCreatorDetail", "OpenSortMenu", "OpenFilterMenu", "SelectRecentFilter", "SelectUnplayedFilter", "OpenLayoutMenu", "OpenSettings", "OpenStorageDialog", "OpenSettingsBottom", "OpenCompactDensityHome", "OpenLargeArtworkHome", "OpenWorkDetail", "OpenWorkEdit")]
     [string]$Action = "None",
     [switch]$NoBuild,
     [switch]$NoInstall,
@@ -208,19 +208,6 @@ function Clear-UserPreferences {
     }
 }
 
-function Reset-PlaybackPositions {
-    try {
-        $sql = "UPDATE track_playback_resume SET positionMs = 0;"
-        $command = "run-as $PackageName sh -c 'echo `"$sql`" | sqlite3 databases/audixa.db'"
-        Invoke-Adb -Arguments @(
-            "shell",
-            $command
-        ) 2>$null | Out-Null
-    }
-    catch {
-    }
-}
-
 function Test-SwitchCheckedAfterText {
     param(
         [string]$Hierarchy,
@@ -304,21 +291,6 @@ function Invoke-ScreenshotAction {
                 Start-Sleep -Seconds 2
             }
             Start-Sleep -Seconds 1
-        }
-        "OpenPlaybackBookmarkQueue" {
-            Start-Sleep -Seconds 1
-            Reset-PlaybackPositions
-            Move-ToLibraryHome
-            Start-Sleep -Seconds 1
-
-            if (-not (Invoke-TapContentDescription -ContentDescription "キュー" -MinY 100)) {
-                Invoke-ScaledTap -Size $size -X 870 -Y 228
-            }
-            Start-Sleep -Seconds 2
-            if (-not (Invoke-TapText -Text "追加" -MinY 500)) {
-                Invoke-ScaledTap -Size $size -X 830 -Y 1015
-            }
-            Start-Sleep -Seconds 2
         }
         "OpenPlaybackActions" {
             Start-Sleep -Seconds 1

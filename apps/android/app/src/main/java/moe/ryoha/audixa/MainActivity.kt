@@ -66,7 +66,6 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
@@ -86,7 +85,6 @@ import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Replay30
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SwapVert
@@ -337,12 +335,9 @@ fun AudixaHome(
         onSelectSmartCollection = viewModel::selectSmartCollection,
         onSelectWork = viewModel::selectWork,
         onSelectCreator = viewModel::selectCreator,
-        onSetQueueMode = viewModel::setQueueMode,
         onQueueFilteredWorks = viewModel::queueFilteredWorks,
         onQueueSelectedWork = viewModel::queueSelectedWork,
         onMoveQueueTrack = viewModel::moveQueueTrack,
-        onClearQueue = viewModel::clearQueue,
-        onShuffleQueue = viewModel::shuffleCurrentQueue,
         onPlay = { track -> viewModel.playTrack(track, onPlayTrack) },
         onPlayLibraryTrack = { track -> viewModel.playLibraryTrack(track, onPlayTrack) },
         onPlaySelected = { viewModel.playSelected(onPlayTrack) },
@@ -411,12 +406,9 @@ private fun AudixaHomeContent(
     onSelectSmartCollection: (String?) -> Unit,
     onSelectWork: (String) -> Unit,
     onSelectCreator: (String) -> Unit,
-    onSetQueueMode: (QueueMode) -> Unit,
     onQueueFilteredWorks: () -> Unit,
     onQueueSelectedWork: () -> Unit,
     onMoveQueueTrack: (String, Int) -> Unit,
-    onClearQueue: () -> Unit,
-    onShuffleQueue: () -> Unit,
     onPlay: (TrackEntity) -> Unit,
     onPlayLibraryTrack: (TrackEntity) -> Unit,
     onPlaySelected: () -> Unit,
@@ -462,7 +454,6 @@ private fun AudixaHomeContent(
 ) {
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showQueue by rememberSaveable { mutableStateOf(false) }
     var detailWorkId by rememberSaveable { mutableStateOf<String?>(null) }
     var detailCreatorId by rememberSaveable { mutableStateOf<String?>(null) }
     var activeDialogName by rememberSaveable { mutableStateOf(ActiveDialog.None.name) }
@@ -512,7 +503,6 @@ private fun AudixaHomeContent(
         onPlaySelected = onPlaySelected,
         onFavorite = onFavorite,
         onQueueSelectedWork = onQueueSelectedWork,
-        onSetQueueMode = onSetQueueMode,
         onSavePosition = onSavePosition,
         onSleepTimer = onSleepTimer,
         onSetSkipInterval = onSetSkipInterval,
@@ -587,53 +577,6 @@ private fun AudixaHomeContent(
                     )
                 }
             }
-        }
-        return
-    }
-
-    if (showQueue) {
-        BackHandler { showQueue = false }
-        Scaffold(
-            modifier = modifier.fillMaxSize(),
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            bottomBar = {
-                if (playerState.nowPlayingTrack != null) {
-                    Column(
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.background)
-                            .navigationBarsPadding()
-                    ) {
-                        MiniPlayerBar(
-                            state = playerState,
-                            onOpenPlayer = { showPlayer = true },
-                            onPauseSave = onPauseSave,
-                            onResumePlayback = onResumePlayback,
-                            onCoverBoundsChanged = { miniPlayerCoverBounds = it },
-                            hideCover = coverArtTransition != null
-                        )
-                    }
-                }
-            }
-        ) { innerPadding ->
-            QueueScreen(
-                state = state,
-                contentPadding = innerPadding,
-                onBack = { showQueue = false },
-                onSetQueueMode = onSetQueueMode,
-                onQueueSelectedWork = onQueueSelectedWork,
-                onClearQueue = onClearQueue,
-                onShuffleQueue = onShuffleQueue,
-                onPlay = onPlay,
-                onPlaySelected = onPlaySelected,
-                onFavorite = onFavorite,
-                onQueueTrack = onQueueTrack,
-                onOpenTrackActions = {
-                    actionTrackId = it
-                    activeDialogName = ActiveDialog.PlayerActions.name
-                },
-                onOpenPlayer = { showPlayer = true }
-            )
         }
         return
     }
@@ -775,7 +718,6 @@ private fun AudixaHomeContent(
                 onSetLibrarySortMode = onSetLibrarySortMode,
                 onSetLibraryLayoutPreset = onSetLibraryLayoutPreset,
                 onPlayLibraryTrack = onPlayLibraryTrack,
-                onOpenQueue = { showQueue = true },
                 onOpenSettings = { showSettings = true },
                 onOpenWorkDetail = { workId ->
                     onSelectWork(workId)
@@ -867,7 +809,6 @@ private fun AudixaDialogs(
     onPlaySelected: () -> Unit,
     onFavorite: (TrackEntity) -> Unit,
     onQueueSelectedWork: () -> Unit,
-    onSetQueueMode: (QueueMode) -> Unit,
     onSavePosition: () -> Unit,
     onSleepTimer: (Int?) -> Unit,
     onSetSkipInterval: (Int) -> Unit,
@@ -1063,10 +1004,6 @@ private fun AudixaDialogs(
                                 onClose()
                             })
                         }
-                        add(DialogActionSpec("キュー", Icons.Filled.ViewList) {
-                            onSetQueueMode(QueueMode.Track)
-                            onClose()
-                        })
                         state.nowPlayingTrack?.let { track ->
                             add(DialogActionSpec("お気に入り", Icons.Filled.Favorite) {
                                 onFavorite(track)
@@ -1283,7 +1220,6 @@ private fun DashboardScreen(
     contentPadding: PaddingValues,
     onSync: () -> Unit,
     onOpenLibrary: () -> Unit,
-    onOpenQueue: () -> Unit,
     onOpenPlayer: () -> Unit,
     onQueueFilteredWorks: () -> Unit,
     onPlaySelected: () -> Unit
@@ -1355,10 +1291,7 @@ private fun DashboardScreen(
                     enabled = state.filteredWorks.isNotEmpty(),
                     tone = ButtonTone.Secondary,
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        onQueueFilteredWorks()
-                        onOpenQueue()
-                    }
+                    onClick = onQueueFilteredWorks
                 )
             }
         }
@@ -1374,14 +1307,6 @@ private fun DashboardScreen(
                     tone = ButtonTone.Secondary,
                     modifier = Modifier.weight(1f),
                     onClick = onPlaySelected
-                )
-                TonalButton(
-                    text = "キューを開く",
-                    icon = Icons.Filled.SkipNext,
-                    enabled = state.trackQueue.isNotEmpty(),
-                    tone = ButtonTone.Secondary,
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenQueue
                 )
             }
         }
@@ -1487,7 +1412,6 @@ private fun LibraryScreen(
     onSetLibrarySortMode: (LibrarySortMode) -> Unit,
     onSetLibraryLayoutPreset: (LibraryLayoutPreset) -> Unit,
     onPlayLibraryTrack: (TrackEntity) -> Unit,
-    onOpenQueue: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWorkDetail: (String) -> Unit,
     onOpenCreatorDetail: (String) -> Unit
@@ -1529,13 +1453,8 @@ private fun LibraryScreen(
                 ScreenHeader(
                     compact = true,
                     trailing = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            IconButton(onClick = onOpenQueue) {
-                                Icon(Icons.Filled.ViewList, contentDescription = "キュー", tint = AudixaInk)
-                            }
-                            IconButton(onClick = onOpenSettings) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = "設定", tint = AudixaInk)
-                            }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "設定", tint = AudixaInk)
                         }
                     }
                 )
@@ -3489,124 +3408,6 @@ private fun WorkDetailTrackRow(
 }
 
 @Composable
-private fun QueueScreen(
-    state: AudixaUiState,
-    contentPadding: PaddingValues,
-    onBack: () -> Unit,
-    onSetQueueMode: (QueueMode) -> Unit,
-    onQueueSelectedWork: () -> Unit,
-    onClearQueue: () -> Unit,
-    onShuffleQueue: () -> Unit,
-    onPlay: (TrackEntity) -> Unit,
-    onPlaySelected: () -> Unit,
-    onFavorite: (TrackEntity) -> Unit,
-    onQueueTrack: (TrackEntity) -> Unit,
-    onOpenTrackActions: (String) -> Unit,
-    onOpenPlayer: () -> Unit
-) {
-    val visibleQueue = state.trackQueue
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(
-            start = 24.dp,
-            top = contentPadding.calculateTopPadding(),
-            end = 24.dp,
-            bottom = contentPadding.calculateBottomPadding() + 16.dp
-        ),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "戻る", tint = AudixaInk)
-                }
-                Text("キュー", color = AudixaInk, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                Text(
-                    if (visibleQueue.isEmpty()) "空" else "${visibleQueue.size} 件",
-                    color = AudixaMuted,
-                    style = MaterialTheme.typography.bodyLarge
-                )
-            }
-        }
-        if (state.nowPlayingTrack != null || visibleQueue.isEmpty()) {
-            item {
-                NowPlayingCard(
-                    state = state,
-                    onClick = onOpenPlayer
-                )
-            }
-        }
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TonalButton(
-                    text = "再生",
-                    icon = Icons.Filled.PlayArrow,
-                    enabled = state.selectedWorkId != null,
-                    tone = ButtonTone.Primary,
-                    compact = true,
-                    dense = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = onPlaySelected
-                )
-                TonalButton(
-                    text = "追加",
-                    icon = Icons.Filled.SkipNext,
-                    enabled = state.selectedWorkId != null,
-                    tone = ButtonTone.Secondary,
-                    compact = true,
-                    dense = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = onQueueSelectedWork
-                )
-                TonalIconButton(
-                    icon = Icons.Filled.Shuffle,
-                    contentDescription = "キューをシャッフル",
-                    tone = ButtonTone.Secondary,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        onSetQueueMode(QueueMode.Track)
-                        onShuffleQueue()
-                    }
-                )
-                TonalIconButton(
-                    icon = Icons.Filled.Delete,
-                    contentDescription = "キューをクリア",
-                    enabled = state.trackQueue.isNotEmpty(),
-                    tone = ButtonTone.Secondary,
-                    modifier = Modifier.weight(1f),
-                    onClick = onClearQueue
-                )
-            }
-        }
-        item {
-            Text("次に再生", color = AudixaMuted, style = MaterialTheme.typography.titleMedium)
-        }
-        if (visibleQueue.isEmpty()) {
-            item {
-                EmptyState(
-                    title = "キューは空です",
-                    body = "ライブラリでワークまたはトラックを選び、キューに追加してください。"
-                )
-            }
-        } else {
-            items(visibleQueue, key = { it.id }) { track ->
-                QueueTrackRow(
-                    track = track,
-                    isPlaying = track.id == state.nowPlayingTrackId,
-                    onPlay = { onPlay(track) },
-                    onQueue = { onOpenTrackActions(track.id) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun NowPlayingCard(
     state: AudixaUiState,
     onClick: () -> Unit
@@ -3687,57 +3488,6 @@ private fun NowPlayingCard(
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun QueueTrackRow(
-    track: TrackEntity,
-    isPlaying: Boolean,
-    onPlay: () -> Unit,
-    onQueue: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (isPlaying) Color(0x1416B8B2) else Color.Transparent)
-            .padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text("⋮⋮", color = AudixaMuted, style = MaterialTheme.typography.titleMedium)
-        CoverArt(
-            title = track.title,
-            workId = track.workId,
-            fallbackText = compactCoverFallbackLabel("音源", 50),
-            modifier = Modifier.size(48.dp)
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                track.title,
-                color = AudixaInk,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                listOf(
-                    "トラック ${track.trackIndex}",
-                    track.durationMs.takeIf { it > 0 }?.let(::formatDuration)
-                ).filterNotNull().joinToString("  •  "),
-                color = AudixaMuted,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        IconButton(onClick = onPlay, modifier = Modifier.size(38.dp)) {
-            Icon(Icons.Filled.PlayArrow, contentDescription = "再生", tint = AudixaInk)
-        }
-        IconButton(onClick = onQueue, modifier = Modifier.size(38.dp)) {
-            Icon(Icons.Filled.MoreVert, contentDescription = "その他", tint = AudixaMuted)
         }
     }
 }
@@ -6044,12 +5794,9 @@ fun AudixaHomePreview() {
             onSelectSmartCollection = {},
             onSelectWork = {},
             onSelectCreator = {},
-            onSetQueueMode = {},
             onQueueFilteredWorks = {},
             onQueueSelectedWork = {},
             onMoveQueueTrack = { _, _ -> },
-            onClearQueue = {},
-            onShuffleQueue = {},
             onPlay = {},
             onPlayLibraryTrack = {},
             onPlaySelected = {},
