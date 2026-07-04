@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -122,6 +124,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -133,7 +136,9 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -463,6 +468,9 @@ private fun AudixaHomeContent(
     var activeDialogName by rememberSaveable { mutableStateOf(ActiveDialog.None.name) }
     var actionWorkId by rememberSaveable { mutableStateOf<String?>(null) }
     var actionTrackId by rememberSaveable { mutableStateOf<String?>(null) }
+    var miniPlayerCoverBounds by remember { mutableStateOf<Rect?>(null) }
+    var playerCoverBounds by remember { mutableStateOf<Rect?>(null) }
+    var coverArtTransition by remember { mutableStateOf<CoverArtTransition?>(null) }
     val activeDialog = ActiveDialog.valueOf(activeDialogName)
     val actionWork = actionWorkId?.let { id -> state.workRows.firstOrNull { it.work.id == id }?.work }
     val actionTrack = actionTrackId?.let { id -> state.tracks.map { it.track }.plus(state.trackQueue).firstOrNull { it.id == id } }
@@ -470,6 +478,22 @@ private fun AudixaHomeContent(
         activeDialogName = ActiveDialog.None.name
         actionWorkId = null
         actionTrackId = null
+    }
+    val startCoverTransitionToMiniPlayer = {
+        val track = playerState.nowPlayingTrack
+        val work = track?.let { playerState.workForTrack(it) }
+        val start = playerCoverBounds
+        val end = miniPlayerCoverBounds
+        if (track != null && start != null && end != null) {
+            coverArtTransition = CoverArtTransition(
+                id = System.nanoTime(),
+                title = track.title,
+                workId = track.workId,
+                fallbackText = work?.kindLabel() ?: "音源",
+                startBounds = start,
+                endBounds = end
+            )
+        }
     }
 
     AudixaDialogs(
@@ -500,26 +524,8 @@ private fun AudixaHomeContent(
         onClearCachedAssets = onClearCachedAssets
     )
 
-    if (showPlayer) {
-        NowPlayingScreen(
-            modifier = modifier,
-            state = playerState,
-            onBack = { showPlayer = false },
-            onPlay = onPlay,
-            onFavorite = onFavorite,
-            onOpenActions = { activeDialogName = ActiveDialog.PlayerActions.name },
-            onQueueSelectedWork = onQueueSelectedWork,
-            onPauseSave = onPauseSave,
-            onSavePosition = onSavePosition,
-            onSeekRelative = onSeekRelative,
-            onPlayNext = onPlayNext,
-            onResumePlayback = onResumePlayback,
-            onPreviousOrRestart = onPreviousOrRestart,
-            onMoveQueueTrack = onMoveQueueTrack
-        )
-        return
-    }
-
+    @Composable
+    fun ContentBehindPlayer() {
     if (showSettings) {
         Scaffold(
             modifier = modifier.fillMaxSize(),
@@ -536,7 +542,9 @@ private fun AudixaHomeContent(
                             state = playerState,
                             onOpenPlayer = { showPlayer = true },
                             onPauseSave = onPauseSave,
-                            onResumePlayback = onResumePlayback
+                            onResumePlayback = onResumePlayback,
+                            onCoverBoundsChanged = { miniPlayerCoverBounds = it },
+                            hideCover = coverArtTransition != null
                         )
                     }
                 }
@@ -600,7 +608,9 @@ private fun AudixaHomeContent(
                             state = playerState,
                             onOpenPlayer = { showPlayer = true },
                             onPauseSave = onPauseSave,
-                            onResumePlayback = onResumePlayback
+                            onResumePlayback = onResumePlayback,
+                            onCoverBoundsChanged = { miniPlayerCoverBounds = it },
+                            hideCover = coverArtTransition != null
                         )
                     }
                 }
@@ -664,7 +674,9 @@ private fun AudixaHomeContent(
                             state = playerState,
                             onOpenPlayer = { showPlayer = true },
                             onPauseSave = onPauseSave,
-                            onResumePlayback = onResumePlayback
+                            onResumePlayback = onResumePlayback,
+                            onCoverBoundsChanged = { miniPlayerCoverBounds = it },
+                            hideCover = coverArtTransition != null
                         )
                     }
                 }
@@ -706,7 +718,9 @@ private fun AudixaHomeContent(
                             state = playerState,
                             onOpenPlayer = { showPlayer = true },
                             onPauseSave = onPauseSave,
-                            onResumePlayback = onResumePlayback
+                            onResumePlayback = onResumePlayback,
+                            onCoverBoundsChanged = { miniPlayerCoverBounds = it },
+                            hideCover = coverArtTransition != null
                         )
                     }
                 }
@@ -742,7 +756,9 @@ private fun AudixaHomeContent(
                         state = playerState,
                         onOpenPlayer = { showPlayer = true },
                         onPauseSave = onPauseSave,
-                        onResumePlayback = onResumePlayback
+                        onResumePlayback = onResumePlayback,
+                        onCoverBoundsChanged = { miniPlayerCoverBounds = it },
+                        hideCover = coverArtTransition != null
                     )
                 }
             }
@@ -794,6 +810,43 @@ private fun AudixaHomeContent(
                 )
             }
         }
+    }
+    }
+
+    ContentBehindPlayer()
+
+    if (showPlayer) {
+        BackHandler { showPlayer = false }
+        NowPlayingScreen(
+            modifier = modifier,
+            state = playerState,
+            onBack = { showPlayer = false },
+            onPlay = onPlay,
+            onFavorite = onFavorite,
+            onOpenActions = { activeDialogName = ActiveDialog.PlayerActions.name },
+            onQueueSelectedWork = onQueueSelectedWork,
+            onPauseSave = onPauseSave,
+            onSavePosition = onSavePosition,
+            onSeekRelative = onSeekRelative,
+            onPlayNext = onPlayNext,
+            onResumePlayback = onResumePlayback,
+            onPreviousOrRestart = onPreviousOrRestart,
+            onMoveQueueTrack = onMoveQueueTrack,
+            onCoverBoundsChanged = { playerCoverBounds = it },
+            hideCover = coverArtTransition != null,
+            onStartCoverTransitionToMiniPlayer = startCoverTransitionToMiniPlayer
+        )
+    }
+
+    coverArtTransition?.let { transition ->
+        CoverArtTransitionOverlay(
+            transition = transition,
+            onFinished = { finishedId ->
+                if (coverArtTransition?.id == finishedId) {
+                    coverArtTransition = null
+                }
+            }
+        )
     }
 }
 
@@ -3810,7 +3863,10 @@ private fun NowPlayingScreen(
     onPlayNext: () -> Unit,
     onResumePlayback: () -> Unit,
     onPreviousOrRestart: () -> Unit,
-    onMoveQueueTrack: (String, Int) -> Unit
+    onMoveQueueTrack: (String, Int) -> Unit,
+    onCoverBoundsChanged: (Rect) -> Unit = {},
+    hideCover: Boolean = false,
+    onStartCoverTransitionToMiniPlayer: () -> Unit = {}
 ) {
     val track = state.nowPlayingTrack
     val work = track?.let { state.workForTrack(it) }
@@ -3829,7 +3885,6 @@ private fun NowPlayingScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
     ) {
         val screenHeightPx = with(density) { maxHeight.toPx() }
         val swipeToDismissConnection = remember(
@@ -3869,6 +3924,7 @@ private fun NowPlayingScreen(
                     val shouldDismiss = swipeOffsetPx >= dismissDragThresholdPx || available.y > 1800f
                     if (shouldDismiss) {
                         isDismissingPlayer = true
+                        onStartCoverTransitionToMiniPlayer()
                         animate(
                             initialValue = swipeOffsetPx,
                             targetValue = screenHeightPx,
@@ -3899,18 +3955,17 @@ private fun NowPlayingScreen(
                 .offset { IntOffset(x = 0, y = swipeOffsetPx.roundToInt()) }
                 .graphicsLayer {
                     val dragProgress = (swipeOffsetPx / dismissDragThresholdPx).coerceIn(0f, 1f)
-                    alpha = 1f - (dragProgress * 0.18f)
                     scaleX = 1f - (dragProgress * 0.02f)
                     scaleY = 1f - (dragProgress * 0.02f)
                 }
                 .background(MaterialTheme.colorScheme.background)
         ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 24.dp, top = 10.dp, end = 24.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 24.dp, top = 10.dp, end = 24.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
             item {
                 Row(
                     modifier = Modifier
@@ -3942,16 +3997,22 @@ private fun NowPlayingScreen(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    CoverArt(
-                        title = track?.title ?: "Audixa",
-                        workId = track?.workId,
-                        fallbackText = work?.kindLabel() ?: "音源",
-                        modifier = Modifier
-                            .fillMaxWidth(artworkWidthFraction)
-                            .padding(horizontal = if (hasCoverAsset) 20.dp else 8.dp)
-                            .aspectRatio(1f),
-                        large = true
-                    )
+                    val coverModifier = Modifier
+                        .fillMaxWidth(artworkWidthFraction)
+                        .padding(horizontal = if (hasCoverAsset) 20.dp else 8.dp)
+                        .aspectRatio(1f)
+                        .onGloballyPositioned { onCoverBoundsChanged(it.boundsInRoot()) }
+                    if (hideCover) {
+                        Box(modifier = coverModifier)
+                    } else {
+                        CoverArt(
+                            title = track?.title ?: "Audixa",
+                            workId = track?.workId,
+                            fallbackText = work?.kindLabel() ?: "音源",
+                            modifier = coverModifier,
+                            large = true
+                        )
+                    }
                 }
             }
             item {
@@ -4070,7 +4131,9 @@ private fun MiniPlayerBar(
     state: AudixaUiState,
     onOpenPlayer: () -> Unit,
     onPauseSave: () -> Unit,
-    onResumePlayback: () -> Unit
+    onResumePlayback: () -> Unit,
+    onCoverBoundsChanged: (Rect) -> Unit = {},
+    hideCover: Boolean = false
 ) {
     val currentTrack = state.nowPlayingTrack
     val currentWork = currentTrack?.let { state.workForTrack(it) }
@@ -4101,12 +4164,19 @@ private fun MiniPlayerBar(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CoverArt(
-                title = title,
-                workId = currentTrack?.workId,
-                fallbackText = currentWork?.kindLabel() ?: "音源",
-                modifier = Modifier.size(54.dp)
-            )
+            val coverModifier = Modifier
+                .size(54.dp)
+                .onGloballyPositioned { onCoverBoundsChanged(it.boundsInRoot()) }
+            if (hideCover) {
+                Box(modifier = coverModifier)
+            } else {
+                CoverArt(
+                    title = title,
+                    workId = currentTrack?.workId,
+                    fallbackText = currentWork?.kindLabel() ?: "音源",
+                    modifier = coverModifier
+                )
+            }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, color = AudixaInk, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, color = AudixaMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -4122,6 +4192,64 @@ private fun MiniPlayerBar(
         }
     }
 }
+
+private data class CoverArtTransition(
+    val id: Long,
+    val title: String,
+    val workId: String?,
+    val fallbackText: String,
+    val startBounds: Rect,
+    val endBounds: Rect
+)
+
+@Composable
+private fun CoverArtTransitionOverlay(
+    transition: CoverArtTransition,
+    onFinished: (Long) -> Unit
+) {
+    val density = LocalDensity.current
+    val progress = remember(transition.id) { Animatable(0f) }
+    LaunchedEffect(transition.id) {
+        progress.snapTo(0f)
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+        )
+        onFinished(transition.id)
+    }
+
+    val eased = progress.value
+    val left = lerpFloat(transition.startBounds.left, transition.endBounds.left, eased)
+    val top = lerpFloat(transition.startBounds.top, transition.endBounds.top, eased)
+    val width = lerpFloat(transition.startBounds.width, transition.endBounds.width, eased).coerceAtLeast(1f)
+    val height = lerpFloat(transition.startBounds.height, transition.endBounds.height, eased).coerceAtLeast(1f)
+    val cornerRadius = with(density) {
+        lerpFloat(16.dp.toPx(), 8.dp.toPx(), eased).toDp()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(30f)
+    ) {
+        CoverArt(
+            title = transition.title,
+            workId = transition.workId,
+            fallbackText = transition.fallbackText,
+            modifier = Modifier
+                .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
+                .size(
+                    width = with(density) { width.toDp() },
+                    height = with(density) { height.toDp() }
+                ),
+            large = width > 120f,
+            cornerRadius = cornerRadius
+        )
+    }
+}
+
+private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
+    start + ((stop - start) * fraction)
 
 private data class SyncTransferWork(
     val workId: String?,
