@@ -115,10 +115,7 @@ private fun TrackLibraryRow.toLibraryItem(): LibraryItemUi =
         workId = track.workId,
         title = track.title,
         subtitle = workTitle,
-        meta = listOf(
-            "トラック ${track.trackIndex}",
-            track.durationMs.takeIf { it > 0 }?.let(::formatDuration)
-        ).filterNotNull().joinToString("  •  "),
+        meta = "",
         coverWorkId = track.workId,
         coverFallbackLabel = "音源",
         searchText = SearchNormalizer.expand(

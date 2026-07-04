@@ -12,7 +12,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -50,6 +53,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -117,6 +121,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -125,6 +130,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -135,6 +143,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
@@ -1621,10 +1631,7 @@ private fun TrackLibraryRow.toPreviewLibraryItem(): LibraryItemUi =
         id = track.id,
         workId = track.workId,
         title = track.title,
-        subtitle = listOf(
-            "トラック ${track.trackIndex}",
-            track.durationMs.takeIf { it > 0 }?.let(::formatDuration)
-        ).filterNotNull().joinToString("  •  "),
+        subtitle = workTitle,
         meta = "",
         coverWorkId = track.workId,
         coverFallbackLabel = "音源",
@@ -1918,7 +1925,9 @@ private fun LibraryGridTile(
             modifier = Modifier.fillMaxWidth().aspectRatio(1f)
         )
         Text(item.title, color = AudixaInk, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(item.meta, color = AudixaMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (item.meta.isNotBlank()) {
+            Text(item.meta, color = AudixaMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -3811,12 +3820,93 @@ private fun NowPlayingScreen(
     val hasCoverAsset = remember(context, track?.workId) { context.hasWorkCoverAsset(track?.workId) }
     val artworkWidthFraction = if (hasCoverAsset) 0.94f else 0.72f
     var showUpNextSheet by rememberSaveable { mutableStateOf(false) }
-    Box(
+    val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    val dismissDragThresholdPx = with(density) { 120.dp.toPx() }
+    var swipeOffsetPx by remember { mutableStateOf(0f) }
+    var isDismissingPlayer by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        val screenHeightPx = with(density) { maxHeight.toPx() }
+        val swipeToDismissConnection = remember(
+            onBack,
+            dismissDragThresholdPx,
+            screenHeightPx,
+            listState,
+            showUpNextSheet,
+            isDismissingPlayer
+        ) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (showUpNextSheet || isDismissingPlayer || source != NestedScrollSource.UserInput) {
+                        return Offset.Zero
+                    }
+
+                    if (available.y > 0f && !listState.canScrollBackward) {
+                        val previousOffset = swipeOffsetPx
+                        swipeOffsetPx = (swipeOffsetPx + available.y).coerceIn(0f, screenHeightPx)
+                        return Offset(x = 0f, y = swipeOffsetPx - previousOffset)
+                    }
+
+                    if (available.y < 0f && swipeOffsetPx > 0f) {
+                        val previousOffset = swipeOffsetPx
+                        swipeOffsetPx = (swipeOffsetPx + available.y).coerceAtLeast(0f)
+                        return Offset(x = 0f, y = swipeOffsetPx - previousOffset)
+                    }
+
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (showUpNextSheet || isDismissingPlayer || swipeOffsetPx <= 0f) {
+                        return Velocity.Zero
+                    }
+
+                    val shouldDismiss = swipeOffsetPx >= dismissDragThresholdPx || available.y > 1800f
+                    if (shouldDismiss) {
+                        isDismissingPlayer = true
+                        animate(
+                            initialValue = swipeOffsetPx,
+                            targetValue = screenHeightPx,
+                            animationSpec = tween(durationMillis = 180)
+                        ) { value, _ ->
+                            swipeOffsetPx = value
+                        }
+                        onBack()
+                    } else {
+                        animate(
+                            initialValue = swipeOffsetPx,
+                            targetValue = 0f,
+                            animationSpec = spring()
+                        ) { value, _ ->
+                            swipeOffsetPx = value
+                        }
+                    }
+
+                    return available
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(swipeToDismissConnection)
+                .offset { IntOffset(x = 0, y = swipeOffsetPx.roundToInt()) }
+                .graphicsLayer {
+                    val dragProgress = (swipeOffsetPx / dismissDragThresholdPx).coerceIn(0f, 1f)
+                    alpha = 1f - (dragProgress * 0.18f)
+                    scaleX = 1f - (dragProgress * 0.02f)
+                    scaleY = 1f - (dragProgress * 0.02f)
+                }
+                .background(MaterialTheme.colorScheme.background)
+        ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 24.dp, top = 10.dp, end = 24.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -3970,6 +4060,7 @@ private fun NowPlayingScreen(
                 onResumePlayback = onResumePlayback,
                 onMoveQueueTrack = onMoveQueueTrack
             )
+        }
         }
     }
 }
