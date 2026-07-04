@@ -295,7 +295,6 @@ private enum class ActiveDialog {
     None,
     SearchOptions,
     Filters,
-    Storage,
     SkipInterval,
     PlaybackSpeed,
     SleepTimer,
@@ -381,7 +380,6 @@ fun AudixaHome(
             onSetArtworkSize = viewModel::setArtworkSize,
             onSetExplicitContent = viewModel::setExplicitContent,
             onSetAutoUpdateMetadata = viewModel::setAutoUpdateMetadata,
-            onClearCachedAssets = viewModel::clearCachedAssets,
             onOpenWorkEditor = viewModel::openWorkEditor,
             onCloseWorkEditor = viewModel::closeWorkEditor,
             onSetEditTitle = viewModel::setEditTitle,
@@ -447,7 +445,6 @@ private fun AudixaHomeContent(
     onSetArtworkSize: (String) -> Unit,
     onSetExplicitContent: (Boolean) -> Unit,
     onSetAutoUpdateMetadata: (Boolean) -> Unit,
-    onClearCachedAssets: () -> Unit,
     onOpenWorkEditor: (String) -> Unit,
     onCloseWorkEditor: () -> Unit,
     onSetEditTitle: (String) -> Unit,
@@ -473,6 +470,7 @@ private fun AudixaHomeContent(
     var miniPlayerCoverBounds by remember { mutableStateOf<Rect?>(null) }
     var playerCoverBounds by remember { mutableStateOf<Rect?>(null) }
     var coverArtTransition by remember { mutableStateOf<CoverArtTransition?>(null) }
+    var pendingCoverTransitionToPlayer by remember { mutableStateOf(false) }
     val activeDialog = ActiveDialog.valueOf(activeDialogName)
     val actionWork = actionWorkId?.let { id -> state.workRows.firstOrNull { it.work.id == id }?.work }
     val actionTrack = actionTrackId?.let { id -> state.tracks.map { it.track }.plus(state.trackQueue).firstOrNull { it.id == id } }
@@ -486,6 +484,7 @@ private fun AudixaHomeContent(
         val work = track?.let { playerState.workForTrack(it) }
         val start = playerCoverBounds
         val end = miniPlayerCoverBounds
+        pendingCoverTransitionToPlayer = false
         if (track != null && start != null && end != null) {
             coverArtTransition = CoverArtTransition(
                 id = System.nanoTime(),
@@ -493,9 +492,35 @@ private fun AudixaHomeContent(
                 workId = track.workId,
                 fallbackText = work?.kindLabel() ?: "音源",
                 startBounds = start,
-                endBounds = end
+                endBounds = end,
+                startCornerRadius = 16.dp,
+                endCornerRadius = 8.dp
             )
         }
+    }
+    val startCoverTransitionToPlayer: (Rect) -> Unit = { playerBounds ->
+        val track = playerState.nowPlayingTrack
+        val work = track?.let { playerState.workForTrack(it) }
+        val start = miniPlayerCoverBounds
+        pendingCoverTransitionToPlayer = false
+        if (track != null && start != null) {
+            coverArtTransition = CoverArtTransition(
+                id = System.nanoTime(),
+                title = track.title,
+                workId = track.workId,
+                fallbackText = work?.kindLabel() ?: "音源",
+                startBounds = start,
+                endBounds = playerBounds,
+                startCornerRadius = 8.dp,
+                endCornerRadius = 16.dp
+            )
+        }
+    }
+    val openPlayerFromMini = {
+        if (!showPlayer) {
+            pendingCoverTransitionToPlayer = true
+        }
+        showPlayer = true
     }
 
     AudixaDialogs(
@@ -521,8 +546,7 @@ private fun AudixaHomeContent(
         onSetResumeBehavior = onSetResumeBehavior,
         onSetThemeMode = onSetThemeMode,
         onSetListDensity = onSetListDensity,
-        onSetArtworkSize = onSetArtworkSize,
-        onClearCachedAssets = onClearCachedAssets
+        onSetArtworkSize = onSetArtworkSize
     )
 
     @Composable
@@ -541,7 +565,7 @@ private fun AudixaHomeContent(
                     ) {
                         MiniPlayerBar(
                             state = playerState,
-                            onOpenPlayer = { showPlayer = true },
+                            onOpenPlayer = openPlayerFromMini,
                             onPauseSave = onPauseSave,
                             onResumePlayback = onResumePlayback,
                             onCoverBoundsChanged = { miniPlayerCoverBounds = it },
@@ -626,7 +650,7 @@ private fun AudixaHomeContent(
                     ) {
                         MiniPlayerBar(
                             state = playerState,
-                            onOpenPlayer = { showPlayer = true },
+                            onOpenPlayer = openPlayerFromMini,
                             onPauseSave = onPauseSave,
                             onResumePlayback = onResumePlayback,
                             onCoverBoundsChanged = { miniPlayerCoverBounds = it },
@@ -670,7 +694,7 @@ private fun AudixaHomeContent(
                     ) {
                         MiniPlayerBar(
                             state = playerState,
-                            onOpenPlayer = { showPlayer = true },
+                            onOpenPlayer = openPlayerFromMini,
                             onPauseSave = onPauseSave,
                             onResumePlayback = onResumePlayback,
                             onCoverBoundsChanged = { miniPlayerCoverBounds = it },
@@ -708,7 +732,7 @@ private fun AudixaHomeContent(
                 ) {
                     MiniPlayerBar(
                         state = playerState,
-                        onOpenPlayer = { showPlayer = true },
+                        onOpenPlayer = openPlayerFromMini,
                         onPauseSave = onPauseSave,
                         onResumePlayback = onResumePlayback,
                         onCoverBoundsChanged = { miniPlayerCoverBounds = it },
@@ -769,11 +793,17 @@ private fun AudixaHomeContent(
     ContentBehindPlayer()
 
     if (showPlayer) {
-        BackHandler { showPlayer = false }
+        BackHandler {
+            pendingCoverTransitionToPlayer = false
+            showPlayer = false
+        }
         NowPlayingScreen(
             modifier = modifier,
             state = playerState,
-            onBack = { showPlayer = false },
+            onBack = {
+                pendingCoverTransitionToPlayer = false
+                showPlayer = false
+            },
             onPlay = onPlay,
             onFavorite = onFavorite,
             onOpenActions = { activeDialogName = ActiveDialog.PlayerActions.name },
@@ -785,8 +815,13 @@ private fun AudixaHomeContent(
             onResumePlayback = onResumePlayback,
             onPreviousOrRestart = onPreviousOrRestart,
             onMoveQueueTrack = onMoveQueueTrack,
-            onCoverBoundsChanged = { playerCoverBounds = it },
-            hideCover = coverArtTransition != null,
+            onCoverBoundsChanged = {
+                playerCoverBounds = it
+                if (pendingCoverTransitionToPlayer) {
+                    startCoverTransitionToPlayer(it)
+                }
+            },
+            hideCover = coverArtTransition != null || pendingCoverTransitionToPlayer,
             onStartCoverTransitionToMiniPlayer = startCoverTransitionToMiniPlayer
         )
     }
@@ -827,11 +862,8 @@ private fun AudixaDialogs(
     onSetResumeBehavior: (String) -> Unit,
     onSetThemeMode: (String) -> Unit,
     onSetListDensity: (String) -> Unit,
-    onSetArtworkSize: (String) -> Unit,
-    onClearCachedAssets: () -> Unit
+    onSetArtworkSize: (String) -> Unit
 ) {
-    val context = LocalContext.current
-    val storageSummary = remember(context) { readStorageSummary(context.filesDir) }
     val playerActionWorkId = state.selectedWorkId ?: state.nowPlayingTrack?.workId
 
     when (activeDialog) {
@@ -869,38 +901,6 @@ private fun AudixaDialogs(
                 ) {
                     onSelectSmartCollection(if (state.selectedSmartCollectionId == collection.id) null else collection.id)
                 }
-            }
-        }
-        ActiveDialog.Storage -> ActionDialog("ストレージ", onClose) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 32.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "使用量",
-                    color = AudixaInk,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.width(60.dp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    storageSummary.usageValue,
-                    color = AudixaMuted,
-                    style = MaterialTheme.typography.bodyLarge,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            ProgressLine(progress = storageSummary.progress, modifier = Modifier.fillMaxWidth())
-            DialogAction("キャッシュ削除") {
-                onClearCachedAssets()
-                onClose()
             }
         }
         ActiveDialog.SkipInterval -> NumberChoiceDialog(
@@ -3526,7 +3526,7 @@ private fun SettingsScreen(
     onSetAutoUpdateMetadata: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    val storageSummary = remember(context) { readStorageSummary(context.filesDir) }
+    val storageSummary = remember(context) { readStorageSummary(context) }
     val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Column(
         modifier = Modifier
@@ -3579,7 +3579,9 @@ private fun SettingsScreen(
             SettingsCard(compact = true) {
                 SettingsHeaderRow(icon = Icons.Filled.Folder, title = "ストレージ", detail = storageSummary.detail)
                 ProgressLine(progress = storageSummary.progress, modifier = Modifier.fillMaxWidth())
-                SettingsLine("管理", null, onClick = { onOpenDialog(ActiveDialog.Storage) })
+                SettingsInfoLine("このアプリ", storageSummary.appManagedValue, compact = true)
+                SettingsInfoLine("それ以外", storageSummary.otherUsedValue, compact = true)
+                SettingsInfoLine("全体", storageSummary.totalUsedValue, compact = true)
             }
         }
         item {
@@ -3909,6 +3911,8 @@ private fun MiniPlayerBar(
     val currentWork = currentTrack?.let { state.workForTrack(it) }
     val title = currentTrack?.title ?: "再生中なし"
     val subtitle = currentWork?.title ?: "トラックを選択"
+    val density = LocalDensity.current
+    val openSwipeThresholdPx = with(density) { 48.dp.toPx() }
     val onPlayPause = {
         when {
             state.isPlaying -> onPauseSave()
@@ -3919,6 +3923,35 @@ private fun MiniPlayerBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
+            .pointerInput(onOpenPlayer, openSwipeThresholdPx) {
+                var upwardDragPx = 0f
+                var openedFromDrag = false
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        upwardDragPx = 0f
+                        openedFromDrag = false
+                    },
+                    onDragEnd = {
+                        upwardDragPx = 0f
+                        openedFromDrag = false
+                    },
+                    onDragCancel = {
+                        upwardDragPx = 0f
+                        openedFromDrag = false
+                    }
+                ) { change, dragAmount ->
+                    if (openedFromDrag) {
+                        change.consume()
+                        return@detectVerticalDragGestures
+                    }
+                    upwardDragPx = (upwardDragPx + dragAmount).coerceAtMost(0f)
+                    if (upwardDragPx <= -openSwipeThresholdPx) {
+                        openedFromDrag = true
+                        change.consume()
+                        onOpenPlayer()
+                    }
+                }
+            }
             .clickable(onClick = onOpenPlayer)
     ) {
         ProgressLine(
@@ -3969,7 +4002,9 @@ private data class CoverArtTransition(
     val workId: String?,
     val fallbackText: String,
     val startBounds: Rect,
-    val endBounds: Rect
+    val endBounds: Rect,
+    val startCornerRadius: Dp,
+    val endCornerRadius: Dp
 )
 
 @Composable
@@ -3994,7 +4029,7 @@ private fun CoverArtTransitionOverlay(
     val width = lerpFloat(transition.startBounds.width, transition.endBounds.width, eased).coerceAtLeast(1f)
     val height = lerpFloat(transition.startBounds.height, transition.endBounds.height, eased).coerceAtLeast(1f)
     val cornerRadius = with(density) {
-        lerpFloat(16.dp.toPx(), 8.dp.toPx(), eased).toDp()
+        lerpFloat(transition.startCornerRadius.toPx(), transition.endCornerRadius.toPx(), eased).toDp()
     }
 
     Box(
@@ -5685,29 +5720,51 @@ private fun formatDuration(durationMs: Long): String {
 
 private data class StorageSummary(
     val detail: String,
-    val usageValue: String,
+    val appManagedValue: String,
+    val otherUsedValue: String,
+    val totalUsedValue: String,
     val progress: Float
 )
 
-private fun readStorageSummary(directory: File): StorageSummary {
+private fun readStorageSummary(context: Context): StorageSummary {
     return try {
-        val stat = StatFs(directory.absolutePath)
+        val stat = StatFs(context.filesDir.absolutePath)
         val totalBytes = stat.blockSizeLong * stat.blockCountLong
         val availableBytes = stat.blockSizeLong * stat.availableBlocksLong
         val usedBytes = (totalBytes - availableBytes).coerceAtLeast(0)
+        val appManagedBytes = directorySize(context.dataDir).coerceAtLeast(0)
+        val otherUsedBytes = (usedBytes - appManagedBytes).coerceAtLeast(0)
         val progress = if (totalBytes > 0) {
             (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
         } else {
             0f
         }
         StorageSummary(
-            detail = "${formatStorageBytes(usedBytes)} / ${formatStorageBytes(totalBytes)} 使用",
-            usageValue = "${formatStorageBytes(usedBytes)} / ${formatStorageBytes(totalBytes)}",
+            detail = "このアプリ ${formatStorageBytes(appManagedBytes)}",
+            appManagedValue = formatStorageBytes(appManagedBytes),
+            otherUsedValue = formatStorageBytes(otherUsedBytes),
+            totalUsedValue = "${formatStorageBytes(usedBytes)} / ${formatStorageBytes(totalBytes)}",
             progress = progress
         )
     } catch (_: RuntimeException) {
-        StorageSummary(detail = "使用量を取得できません", usageValue = "取得できません", progress = 0f)
+        StorageSummary(
+            detail = "使用量を取得できません",
+            appManagedValue = "取得できません",
+            otherUsedValue = "取得できません",
+            totalUsedValue = "取得できません",
+            progress = 0f
+        )
     }
+}
+
+private fun directorySize(file: File): Long {
+    return runCatching {
+        when {
+            !file.exists() -> 0L
+            file.isFile -> file.length().coerceAtLeast(0L)
+            else -> file.listFiles()?.sumOf { directorySize(it) } ?: 0L
+        }
+    }.getOrDefault(0L)
 }
 
 private fun formatStorageBytes(bytes: Long): String {
@@ -5852,7 +5909,6 @@ fun AudixaHomePreview() {
             onSetArtworkSize = {},
             onSetExplicitContent = {},
             onSetAutoUpdateMetadata = {},
-            onClearCachedAssets = {},
             onOpenWorkEditor = {},
             onCloseWorkEditor = {},
             onSetEditTitle = {},
