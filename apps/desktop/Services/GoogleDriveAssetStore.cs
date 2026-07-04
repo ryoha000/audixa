@@ -7,6 +7,13 @@ using DriveFile = Google.Apis.Drive.v3.Data.File;
 
 namespace Audixa.Desktop.Services;
 
+public sealed record GoogleDriveAccountInfo(string DisplayName, string EmailAddress)
+{
+    public string Label => string.IsNullOrWhiteSpace(DisplayName) || string.Equals(DisplayName, EmailAddress, StringComparison.OrdinalIgnoreCase)
+        ? EmailAddress
+        : $"{DisplayName} <{EmailAddress}>";
+}
+
 public sealed class GoogleDriveAssetStore
 {
     private readonly DesktopSyncOptions _options;
@@ -60,6 +67,37 @@ public sealed class GoogleDriveAssetStore
         return asset.DriveFileId;
     }
 
+    public async Task<GoogleDriveAccountInfo> GetAccountInfoAsync(CancellationToken cancellationToken = default)
+    {
+        var service = await GetDriveServiceAsync(cancellationToken);
+        var request = service.About.Get();
+        request.Fields = "user(displayName,emailAddress)";
+        var about = await request.ExecuteAsync(cancellationToken);
+        var user = about.User;
+        var email = string.IsNullOrWhiteSpace(user?.EmailAddress)
+            ? "Googleアカウント"
+            : user.EmailAddress.Trim();
+        var name = string.IsNullOrWhiteSpace(user?.DisplayName)
+            ? email
+            : user.DisplayName.Trim();
+        return new GoogleDriveAccountInfo(name, email);
+    }
+
+    public static bool HasSavedAccount()
+    {
+        var path = TokenStorePath();
+        return Directory.Exists(path) && Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories).Any();
+    }
+
+    public static void ClearSavedAccount()
+    {
+        var path = TokenStorePath();
+        if (Directory.Exists(path))
+        {
+            Directory.Delete(path, recursive: true);
+        }
+    }
+
     private async Task<DriveService> GetDriveServiceAsync(CancellationToken cancellationToken)
     {
         if (_driveService is not null)
@@ -72,10 +110,7 @@ public sealed class GoogleDriveAssetStore
             ClientId = _options.GoogleClientId,
             ClientSecret = _options.GoogleClientSecret
         };
-        var tokenStorePath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Audixa",
-            "google-token-store");
+        var tokenStorePath = TokenStorePath();
         var credential = await GoogleWebAuthorizationBroker.AuthorizeAsync(
             secrets,
             [DriveService.Scope.DriveFile],
@@ -89,6 +124,14 @@ public sealed class GoogleDriveAssetStore
             ApplicationName = "Audixa"
         });
         return _driveService;
+    }
+
+    private static string TokenStorePath()
+    {
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Audixa",
+            "google-token-store");
     }
 
     private async Task<string> GetRootFolderIdAsync(DriveService service, CancellationToken cancellationToken)

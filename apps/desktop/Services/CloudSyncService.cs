@@ -1,10 +1,36 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Audixa.Desktop.Models;
 
 namespace Audixa.Desktop.Services;
+
+public sealed record CloudSyncWorkPlanItem(
+    LibraryWork Work,
+    string WorkId,
+    string Signature,
+    string ActionLabel,
+    string Reason);
+
+public sealed record CloudSyncDeletedWorkPlanItem(string WorkId);
+
+public sealed record CloudSyncPlan(
+    IReadOnlyList<CloudSyncWorkPlanItem> Works,
+    IReadOnlyList<CloudSyncDeletedWorkPlanItem> DeletedWorks)
+{
+    public int TotalItems => Works.Count + DeletedWorks.Count;
+}
+
+public sealed record CloudSyncProgress(
+    int CurrentItemNumber,
+    int CompletedItems,
+    int TotalItems,
+    string Operation,
+    string CurrentTitle,
+    string Detail);
 
 public sealed class CloudSyncService
 {
@@ -24,38 +50,128 @@ public sealed class CloudSyncService
         _httpClient = httpClient ?? new HttpClient();
     }
 
-    public async Task SyncAsync(
+    public async Task<CloudSyncPlan> CreatePlanAsync(
         IReadOnlyCollection<LibraryWork> works,
-        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var syncState = await LoadSyncStateAsync(cancellationToken);
+        var workList = works
+            .Select(work =>
+            {
+                var workId = GetWorkId(work);
+                var signature = ComputeWorkSignature(work);
+                var hasPreviousSignature = syncState.WorkSignatures.TryGetValue(workId, out var previousSignature);
+                if (hasPreviousSignature && string.Equals(previousSignature, signature, StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                var actionLabel = hasPreviousSignature ? "変更を送信" : "確認送信";
+                var reason = hasPreviousSignature
+                    ? "前回同期後にワーク情報、トラック、またはアセットが変わっています。"
+                    : "このPCの同期履歴に未記録です。今回送ると、次回から未変更なら表示しません。";
+                return new CloudSyncWorkPlanItem(work, workId, signature, actionLabel, reason);
+            })
+            .Where(item => item is not null)
+            .Select(item => item!)
+            .ToList();
+        var publishedWorkIds = workList
+            .Select(item => item.WorkId)
+            .Concat(works.Select(GetWorkId))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var deletedWorkIds = await _libraryStore.LoadDeletedWorkIdsAsync(cancellationToken);
+        var deleted = deletedWorkIds
+            .Select(EnsureWorkId)
+            .Where(id => !publishedWorkIds.Contains(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
+            .Select(id => new CloudSyncDeletedWorkPlanItem(id))
+            .ToList();
+
+        return new CloudSyncPlan(workList, deleted);
+    }
+
+    public async Task SyncAsync(
+        CloudSyncPlan plan,
+        IProgress<CloudSyncProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         var options = await DesktopSyncOptions.LoadAsync(cancellationToken);
         var drive = new GoogleDriveAssetStore(options);
         var token = await EnsureDeviceTokenAsync(options, cancellationToken);
         var publishedWorkIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var completed = 0;
+        var total = plan.TotalItems;
 
-        foreach (var work in works)
+        foreach (var item in plan.Works)
         {
+            var work = item.Work;
             cancellationToken.ThrowIfCancellationRequested();
-            progress?.Report($"同期中: {work.WorkTitle}");
-            var payload = await BuildWorkPayloadAsync(work, drive, progress, cancellationToken);
+            var currentItemNumber = Math.Min(completed + 1, total);
+            progress?.Report(new CloudSyncProgress(
+                currentItemNumber,
+                completed,
+                total,
+                "ワーク",
+                work.WorkTitle,
+                "ワークとアセットを同期しています"));
+            var payload = await BuildWorkPayloadAsync(
+                work,
+                drive,
+                currentItemNumber,
+                completed,
+                total,
+                progress,
+                cancellationToken);
             await PutJsonWithRetryAsync(options, token, $"/v1/works/{payload.Id}", payload, cancellationToken);
             publishedWorkIds.Add(payload.Id);
+            completed++;
+            progress?.Report(new CloudSyncProgress(
+                currentItemNumber,
+                completed,
+                total,
+                "ワーク",
+                work.WorkTitle,
+                "ワークを同期しました"));
         }
 
-        var deletedWorkIds = await _libraryStore.LoadDeletedWorkIdsAsync(cancellationToken);
         var deleted = new List<string>();
-        foreach (var workId in deletedWorkIds.Select(EnsureWorkId).Where(id => !publishedWorkIds.Contains(id)).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var item in plan.DeletedWorks.Where(item => !publishedWorkIds.Contains(item.WorkId)).DistinctBy(item => item.WorkId))
         {
-            progress?.Report($"削除を同期中: {workId}");
+            var workId = item.WorkId;
+            var currentItemNumber = Math.Min(completed + 1, total);
+            progress?.Report(new CloudSyncProgress(
+                currentItemNumber,
+                completed,
+                total,
+                "削除",
+                workId,
+                "削除済みワークをクラウドへ反映しています"));
             await SendWithRetryAsync(options, token, HttpMethod.Delete, $"/v1/works/{workId}", null, cancellationToken);
             deleted.Add(workId);
+            completed++;
+            progress?.Report(new CloudSyncProgress(
+                currentItemNumber,
+                completed,
+                total,
+                "削除",
+                workId,
+                "削除を同期しました"));
         }
 
         if (deleted.Count > 0)
         {
             await _libraryStore.ClearDeletedWorkIdsAsync(deleted, cancellationToken);
         }
+
+        await SaveSyncStateAsync(plan, cancellationToken);
+        progress?.Report(new CloudSyncProgress(
+            total,
+            total,
+            total,
+            "完了",
+            "",
+            "同期が完了しました"));
     }
 
     public static string GetWorkId(LibraryWork work)
@@ -71,18 +187,28 @@ public sealed class CloudSyncService
     private async Task<WorkPayload> BuildWorkPayloadAsync(
         LibraryWork work,
         GoogleDriveAssetStore drive,
-        IProgress<string>? progress,
+        int currentItemNumber,
+        int completedItems,
+        int totalItems,
+        IProgress<CloudSyncProgress>? progress,
         CancellationToken cancellationToken)
     {
         NormalizeLocalWork(work);
         var workId = GetWorkId(work);
         var assets = new List<AssetPayload>();
         var tracks = new List<TrackPayload>();
+        var assetProgress = new InlineProgress<string>(detail => progress?.Report(new CloudSyncProgress(
+            currentItemNumber,
+            completedItems,
+            totalItems,
+            "アセット",
+            work.WorkTitle,
+            detail)));
 
         foreach (var track in work.Tracks.OrderBy(track => track.DiscNumber).ThenBy(track => track.TrackNumber))
         {
             var asset = EnsureAudioAsset(work, track);
-            await drive.UploadAssetAsync(work, asset, progress, cancellationToken);
+            await drive.UploadAssetAsync(work, asset, assetProgress, cancellationToken);
             assets.Add(ToAssetPayload(workId, asset, GetTrackId(work, track)));
             tracks.Add(new TrackPayload(
                 GetTrackId(work, track),
@@ -96,7 +222,7 @@ public sealed class CloudSyncService
         var coverAsset = EnsureCoverAsset(work);
         if (coverAsset is not null)
         {
-            await drive.UploadAssetAsync(work, coverAsset, progress, cancellationToken);
+            await drive.UploadAssetAsync(work, coverAsset, assetProgress, cancellationToken);
             assets.Add(ToAssetPayload(workId, coverAsset, null));
         }
 
@@ -252,6 +378,59 @@ public sealed class CloudSyncService
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Audixa", "device-token.json");
     }
 
+    private static string SyncStatePath()
+    {
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Audixa", "sync-state.json");
+    }
+
+    public static void ClearSyncState()
+    {
+        var path = SyncStatePath();
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static async Task<SyncStateFile> LoadSyncStateAsync(CancellationToken cancellationToken)
+    {
+        var path = SyncStatePath();
+        if (!File.Exists(path))
+        {
+            return new SyncStateFile();
+        }
+
+        await using var stream = File.OpenRead(path);
+        return await JsonSerializer.DeserializeAsync<SyncStateFile>(stream, SerializerOptions, cancellationToken)
+            ?? new SyncStateFile();
+    }
+
+    private static async Task SaveSyncStateAsync(CloudSyncPlan plan, CancellationToken cancellationToken)
+    {
+        var state = await LoadSyncStateAsync(cancellationToken);
+        foreach (var item in plan.Works)
+        {
+            state.WorkSignatures[item.WorkId] = item.Signature;
+        }
+
+        foreach (var item in plan.DeletedWorks)
+        {
+            state.WorkSignatures.Remove(item.WorkId);
+        }
+
+        state.UpdatedAt = DateTimeOffset.UtcNow.ToString("O");
+
+        var path = SyncStatePath();
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var tempPath = path + ".tmp";
+        await using (var stream = File.Create(tempPath))
+        {
+            await JsonSerializer.SerializeAsync(stream, state, SerializerOptions, cancellationToken);
+        }
+
+        File.Move(tempPath, path, overwrite: true);
+    }
+
     private static void NormalizeLocalWork(LibraryWork work)
     {
         work.WorkKind = NormalizeWorkKind(work.WorkKind);
@@ -313,8 +492,75 @@ public sealed class CloudSyncService
         return string.IsNullOrWhiteSpace(normalized) ? Guid.NewGuid().ToString("n") : normalized;
     }
 
+    private static string ComputeWorkSignature(LibraryWork work)
+    {
+        var signature = new WorkSignature(
+            GetWorkId(work),
+            string.IsNullOrWhiteSpace(work.WorkTitle) ? "Untitled work" : work.WorkTitle.Trim(),
+            NormalizeWorkKind(work.WorkKind),
+            NormalizeSourceKind(work.SourceKind),
+            work.Year,
+            work.Creators
+                .Select(creator => new CreatorSignature(EnsureCreatorId(creator.Id), NormalizeSignatureText(creator.Name)))
+                .OrderBy(creator => creator.Id, StringComparer.Ordinal)
+                .ToArray(),
+            work.Tracks
+                .OrderBy(track => track.DiscNumber)
+                .ThenBy(track => track.TrackNumber)
+                .Select(track => new TrackSignature(
+                    GetTrackId(work, track),
+                    Math.Max(1, track.DiscNumber),
+                    Math.Max(1, track.TrackNumber),
+                    NormalizeSignatureText(track.Title),
+                    Math.Max(0, track.DurationSeconds),
+                    NormalizeSignatureText(Path.GetFileName(track.AssetPath)),
+                    File.Exists(track.AssetPath) ? new FileInfo(track.AssetPath).Length : 0))
+                .ToArray(),
+            ResolveCoverSignature(work),
+            work.Tags
+                .Select(tag => tag.Trim())
+                .Where(tag => tag.Length > 0)
+                .Distinct(StringComparer.CurrentCultureIgnoreCase)
+                .OrderBy(tag => tag, StringComparer.Ordinal)
+                .ToArray(),
+            work.ImportedAt.ToUniversalTime().ToString("O"));
+        var json = JsonSerializer.Serialize(signature, SerializerOptions);
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(json));
+        return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    private static AssetSignature? ResolveCoverSignature(LibraryWork work)
+    {
+        if (string.IsNullOrWhiteSpace(work.CoverAssetPath) || !File.Exists(work.CoverAssetPath))
+        {
+            return null;
+        }
+
+        return new AssetSignature(
+            NormalizeSignatureText(Path.GetFileName(work.CoverAssetPath)),
+            new FileInfo(work.CoverAssetPath).Length);
+    }
+
+    private static string NormalizeSignatureText(string? value)
+    {
+        return string.IsNullOrWhiteSpace(value) ? "" : value.Trim();
+    }
+
     private sealed record DeviceRegistrationResponse(string DeviceId, string DeviceToken);
     private sealed record DeviceTokenFile(string DeviceId, string DeviceToken);
+    private sealed record SyncStateFile
+    {
+        public Dictionary<string, string> WorkSignatures { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public string? UpdatedAt { get; set; }
+    }
+
+    private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value)
+        {
+            report(value);
+        }
+    }
 
     private sealed record WorkPayload(
         string Id,
@@ -333,4 +579,25 @@ public sealed class CloudSyncService
     private sealed record CreatorPayload(string Id, string Name, string SortName);
     private sealed record TrackPayload(string Id, int DiscNumber, int TrackNumber, string Title, int DurationMs, string AudioAssetId);
     private sealed record AssetPayload(string Id, string WorkId, string? TrackId, string Kind, string DriveFileId, string FileName, long ByteLength);
+    private sealed record WorkSignature(
+        string Id,
+        string Title,
+        string Kind,
+        string SourceKind,
+        int? ReleaseYear,
+        IReadOnlyList<CreatorSignature> Creators,
+        IReadOnlyList<TrackSignature> Tracks,
+        AssetSignature? Cover,
+        IReadOnlyList<string> Tags,
+        string ImportedAt);
+    private sealed record CreatorSignature(string Id, string Name);
+    private sealed record TrackSignature(
+        string Id,
+        int DiscNumber,
+        int TrackNumber,
+        string Title,
+        int DurationSeconds,
+        string FileName,
+        long ByteLength);
+    private sealed record AssetSignature(string FileName, long ByteLength);
 }

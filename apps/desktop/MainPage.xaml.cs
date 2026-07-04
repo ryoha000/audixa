@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
@@ -47,6 +48,15 @@ public sealed partial class MainPage : Page
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _playbackProgressTimer;
     private CancellationTokenSource? _activeImportCancellation;
     private CdRipControl? _activeImportControl;
+    private bool _isSyncing;
+    private CloudSyncPlan? _activeSyncPlan;
+    private CloudSyncProgress? _activeSyncProgress;
+    private TextBlock? _syncProgressDialogSummaryText;
+    private TextBlock? _syncProgressDialogCurrentText;
+    private TextBlock? _syncProgressDialogDetailText;
+    private ProgressBar? _syncProgressDialogProgressBar;
+    private readonly ObservableCollection<SyncProgressRow> _syncProgressRows = [];
+    private TaskCompletionSource<AppDialogResult>? _appDialogCompletion;
 
     private static readonly IReadOnlyList<WorkKindOption> WorkKindOptions =
     [
@@ -195,31 +205,49 @@ public sealed partial class MainPage : Page
 
     private async void SyncButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Control control)
+        if (_isSyncing)
         {
-            control.IsEnabled = false;
+            await ShowSyncProgressDialogAsync();
+            return;
         }
 
         try
         {
-            var progress = new Progress<string>(SetStatus);
+            var plan = await _cloudSyncService.CreatePlanAsync(_works.ToList());
+            var dialogResult = await ShowSyncPlanDialogAsync(plan);
+            if (dialogResult != AppDialogResult.Primary)
+            {
+                SetStatus(plan.TotalItems == 0 ? "同期対象はありません" : "同期をキャンセルしました");
+                return;
+            }
+
+            _isSyncing = true;
+            _activeSyncPlan = plan;
+            UpdateSyncProgress(new CloudSyncProgress(0, 0, plan.TotalItems, "準備", "", "同期を開始しています"));
+            var progress = new InlineProgress<CloudSyncProgress>(UpdateSyncProgress);
             SetStatus("同期を開始しています");
-            await _cloudSyncService.SyncAsync(_works.ToList(), progress);
+            await _cloudSyncService.SyncAsync(plan, progress);
             await _libraryStore.SaveAsync(_works);
             SetStatus("同期完了");
         }
         catch (Exception ex)
         {
+            HideSyncProgressDialog();
             SetStatus("同期に失敗しました");
             await ShowErrorAsync("同期に失敗しました", ex.Message);
         }
         finally
         {
-            if (sender is Control clickedControl)
-            {
-                clickedControl.IsEnabled = true;
-            }
+            _isSyncing = false;
+            _activeSyncPlan = null;
+            _activeSyncProgress = null;
+            SyncProgressText.Visibility = Visibility.Collapsed;
         }
+    }
+
+    private async void GoogleAccountButton_Click(object sender, RoutedEventArgs e)
+    {
+        await ShowGoogleDriveAccountDialogAsync();
     }
 
     private async Task ImportLocalFilesAsync()
@@ -3737,6 +3765,373 @@ public sealed partial class MainPage : Page
             : Visibility.Visible;
     }
 
+    private async Task<AppDialogResult> ShowSyncPlanDialogAsync(CloudSyncPlan plan)
+    {
+        var availableHeight = ActualHeight > 0 ? ActualHeight : 720;
+        var dialogHeight = Math.Min(Math.Max(availableHeight - 180, 420), 620);
+
+        var content = new Grid
+        {
+            Height = dialogHeight - 132,
+            RowSpacing = 12
+        };
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var summary = new StackPanel { Spacing = 4 };
+        summary.Children.Add(new TextBlock
+        {
+            Text = plan.TotalItems == 0 ? "同期対象はありません" : $"{plan.TotalItems} 件を同期します",
+            FontSize = 18,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        });
+        summary.Children.Add(new TextBlock
+        {
+            Text = $"送信 {plan.Works.Count} 件 / クラウド削除 {plan.DeletedWorks.Count} 件",
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        summary.Children.Add(new TextBlock
+        {
+            Text = "送信はWorkerへワーク情報を反映し、未アップロードの音声・カバーだけGoogle Driveへアップロードします。クラウド削除は、このPCに残っている削除記録をWorkerへ通知します。",
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+            TextWrapping = TextWrapping.WrapWholeWords
+        });
+        content.Children.Add(summary);
+
+        var itemList = new ListView
+        {
+            Header = "同期対象",
+            ItemsSource = CreateSyncPlanRows(plan),
+            ItemTemplate = CreateSyncPlanRowTemplate(),
+            SelectionMode = ListViewSelectionMode.None
+        };
+        Grid.SetRow(itemList, 1);
+        content.Children.Add(itemList);
+
+        return await ShowAppDialogAsync(
+            "同期内容の確認",
+            content,
+            plan.TotalItems == 0 ? "" : "同期開始",
+            "",
+            plan.TotalItems == 0 ? "閉じる" : "キャンセル",
+            760);
+    }
+
+    private async Task ShowSyncProgressDialogAsync()
+    {
+        if (AppDialogOverlay.Visibility == Visibility.Visible)
+        {
+            return;
+        }
+
+        var plan = _activeSyncPlan;
+        if (plan is null)
+        {
+            await ShowMessageAsync("同期の進捗", "現在実行中の同期はありません。");
+            return;
+        }
+
+        var content = new Grid
+        {
+            MaxHeight = 520,
+            RowSpacing = 12
+        };
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var summary = new StackPanel { Spacing = 4 };
+        _syncProgressDialogSummaryText = new TextBlock
+        {
+            FontSize = 18,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        };
+        _syncProgressDialogCurrentText = new TextBlock
+        {
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        _syncProgressDialogDetailText = new TextBlock
+        {
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+            TextWrapping = TextWrapping.WrapWholeWords
+        };
+        summary.Children.Add(_syncProgressDialogSummaryText);
+        summary.Children.Add(_syncProgressDialogCurrentText);
+        summary.Children.Add(_syncProgressDialogDetailText);
+        content.Children.Add(summary);
+
+        _syncProgressDialogProgressBar = new ProgressBar
+        {
+            Minimum = 0,
+            Maximum = Math.Max(1, plan.TotalItems),
+            Height = 6
+        };
+        Grid.SetRow(_syncProgressDialogProgressBar, 1);
+        content.Children.Add(_syncProgressDialogProgressBar);
+
+        var targetSummary = new TextBlock
+        {
+            Text = $"送信 {plan.Works.Count} 件 / クラウド削除 {plan.DeletedWorks.Count} 件",
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        };
+        Grid.SetRow(targetSummary, 2);
+        content.Children.Add(targetSummary);
+
+        _syncProgressRows.Clear();
+        foreach (var row in CreateSyncProgressRows(plan))
+        {
+            _syncProgressRows.Add(row);
+        }
+
+        var itemList = new ListView
+        {
+            Header = "同期対象",
+            ItemsSource = _syncProgressRows,
+            ItemTemplate = CreateSyncProgressRowTemplate(),
+            SelectionMode = ListViewSelectionMode.None,
+            MaxHeight = 300
+        };
+        Grid.SetRow(itemList, 3);
+        content.Children.Add(itemList);
+
+        try
+        {
+            UpdateSyncProgressDialogContent();
+            await ShowAppDialogAsync("同期の進捗", content, "", "", "閉じる", 760);
+        }
+        finally
+        {
+            _syncProgressDialogSummaryText = null;
+            _syncProgressDialogCurrentText = null;
+            _syncProgressDialogDetailText = null;
+            _syncProgressDialogProgressBar = null;
+        }
+    }
+
+    private void UpdateSyncProgress(CloudSyncProgress progress)
+    {
+        _activeSyncProgress = progress;
+        var displayNumber = progress.CompletedItems >= progress.TotalItems
+            ? progress.TotalItems
+            : progress.CurrentItemNumber;
+        displayNumber = Math.Clamp(displayNumber, 0, progress.TotalItems);
+        SyncProgressText.Text = $"{displayNumber}/{progress.TotalItems}";
+        SyncProgressText.Visibility = _isSyncing && progress.TotalItems > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        SetStatus(progress.Detail);
+        UpdateSyncProgressDialogContent();
+    }
+
+    private void UpdateSyncProgressDialogContent()
+    {
+        if (_activeSyncProgress is not { } progress)
+        {
+            return;
+        }
+
+        var displayNumber = progress.CompletedItems >= progress.TotalItems
+            ? progress.TotalItems
+            : progress.CurrentItemNumber;
+        displayNumber = Math.Clamp(displayNumber, 0, progress.TotalItems);
+
+        if (_syncProgressDialogSummaryText is not null)
+        {
+            _syncProgressDialogSummaryText.Text = $"進捗 {displayNumber}/{progress.TotalItems}";
+        }
+
+        if (_syncProgressDialogCurrentText is not null)
+        {
+            _syncProgressDialogCurrentText.Text = string.IsNullOrWhiteSpace(progress.CurrentTitle)
+                ? progress.Operation
+                : $"{progress.Operation}: {progress.CurrentTitle}";
+        }
+
+        if (_syncProgressDialogDetailText is not null)
+        {
+            _syncProgressDialogDetailText.Text = progress.Detail;
+        }
+
+        if (_syncProgressDialogProgressBar is not null)
+        {
+            _syncProgressDialogProgressBar.Value = Math.Clamp(progress.CompletedItems, 0, progress.TotalItems);
+        }
+
+        UpdateSyncProgressRows(progress);
+    }
+
+    private void HideSyncProgressDialog()
+    {
+        if (AppDialogOverlay.Visibility == Visibility.Visible)
+        {
+            CompleteAppDialog(AppDialogResult.Close);
+        }
+    }
+
+    private async Task ShowGoogleDriveAccountDialogAsync()
+    {
+        var account = await TryLoadGoogleDriveAccountInfoAsync();
+        var content = new StackPanel { Spacing = 8 };
+        content.Children.Add(new TextBlock
+        {
+            Text = account is null
+                ? "Googleアカウント: 未接続または未確認"
+                : $"Googleアカウント: {account.Label}",
+            FontSize = 16,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping = TextWrapping.WrapWholeWords
+        });
+        content.Children.Add(new TextBlock
+        {
+            Text = "同期時の音声・カバーアップロードに使うGoogleアカウントです。変更すると保存済みログインを解除し、新しいアカウントへアセットをアップロードし直します。",
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextWrapping = TextWrapping.WrapWholeWords
+        });
+
+        var result = await ShowAppDialogAsync(
+            "Googleアカウント",
+            content,
+            "アカウント変更",
+            "",
+            "閉じる",
+            560);
+        if (result == AppDialogResult.Primary)
+        {
+            await ChangeGoogleDriveAccountAsync();
+        }
+    }
+
+    private async Task<GoogleDriveAccountInfo?> TryLoadGoogleDriveAccountInfoAsync()
+    {
+        if (!GoogleDriveAssetStore.HasSavedAccount())
+        {
+            return null;
+        }
+
+        try
+        {
+            var options = await DesktopSyncOptions.LoadAsync();
+            return await new GoogleDriveAssetStore(options).GetAccountInfoAsync();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task ChangeGoogleDriveAccountAsync()
+    {
+        var confirmContent = new TextBlock
+        {
+            Text = "保存済みのGoogleログインを解除して、次に選んだアカウントへアセットをアップロードし直します。既存のローカルワークは削除しません。",
+            TextWrapping = TextWrapping.WrapWholeWords
+        };
+        if (await ShowAppDialogAsync("Googleアカウントを変更", confirmContent, "変更する", "", "キャンセル", 560) != AppDialogResult.Primary)
+        {
+            return;
+        }
+
+        try
+        {
+            SetStatus("Googleアカウントを変更しています");
+            GoogleDriveAssetStore.ClearSavedAccount();
+            CloudSyncService.ClearSyncState();
+            ClearGoogleDriveFileIds();
+            await _libraryStore.SaveAsync(_works);
+
+            var options = await DesktopSyncOptions.LoadAsync();
+            var account = await new GoogleDriveAssetStore(options).GetAccountInfoAsync();
+            await ShowAppDialogAsync(
+                "Googleアカウントを変更しました",
+                new TextBlock
+                {
+                    Text = $"現在のGoogleアカウント: {account.Label}",
+                    TextWrapping = TextWrapping.WrapWholeWords
+                },
+                "",
+                "",
+                "閉じる",
+                560);
+            SetStatus("Googleアカウントを変更しました");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Googleアカウントの変更に失敗しました");
+            await ShowAppDialogAsync(
+                "Googleアカウントを変更できませんでした",
+                new TextBlock
+                {
+                    Text = ex.Message,
+                    TextWrapping = TextWrapping.WrapWholeWords
+                },
+                "",
+                "",
+                "閉じる",
+                560);
+        }
+    }
+
+    private void ClearGoogleDriveFileIds()
+    {
+        foreach (var asset in _works.SelectMany(work => work.Assets))
+        {
+            asset.DriveFileId = "";
+        }
+    }
+
+    private Task<AppDialogResult> ShowAppDialogAsync(
+        string title,
+        UIElement content,
+        string primaryButtonText,
+        string secondaryButtonText,
+        string closeButtonText,
+        double width)
+    {
+        _appDialogCompletion = new TaskCompletionSource<AppDialogResult>();
+        AppDialogHost.Width = Math.Min(width, Math.Max(360, ActualWidth - 48));
+        AppDialogTitleText.Text = title;
+        AppDialogContentPresenter.Content = content;
+        ConfigureAppDialogButton(AppDialogPrimaryButton, primaryButtonText);
+        ConfigureAppDialogButton(AppDialogSecondaryButton, secondaryButtonText);
+        ConfigureAppDialogButton(AppDialogCloseButton, closeButtonText);
+        AppDialogOverlay.Visibility = Visibility.Visible;
+        return _appDialogCompletion.Task;
+    }
+
+    private static void ConfigureAppDialogButton(Button button, string text)
+    {
+        button.Content = text;
+        button.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void AppDialogPrimaryButton_Click(object sender, RoutedEventArgs e)
+    {
+        CompleteAppDialog(AppDialogResult.Primary);
+    }
+
+    private void AppDialogSecondaryButton_Click(object sender, RoutedEventArgs e)
+    {
+        CompleteAppDialog(AppDialogResult.Secondary);
+    }
+
+    private void AppDialogCloseButton_Click(object sender, RoutedEventArgs e)
+    {
+        CompleteAppDialog(AppDialogResult.Close);
+    }
+
+    private void CompleteAppDialog(AppDialogResult result)
+    {
+        AppDialogOverlay.Visibility = Visibility.Collapsed;
+        AppDialogContentPresenter.Content = null;
+        _appDialogCompletion?.TrySetResult(result);
+        _appDialogCompletion = null;
+    }
+
     private static BitmapImage? CreateBitmapImage(string? path)
     {
         return string.IsNullOrWhiteSpace(path) || !File.Exists(path)
@@ -4161,6 +4556,162 @@ public sealed partial class MainPage : Page
         return (DataTemplate)XamlReader.Load(xaml);
     }
 
+    private static IReadOnlyList<SyncPlanRow> CreateSyncPlanRows(CloudSyncPlan plan)
+    {
+        var rows = new List<SyncPlanRow>();
+        rows.AddRange(plan.Works.Select(item => new SyncPlanRow(
+            item.ActionLabel,
+            item.Work.WorkTitle,
+            $"{item.Reason} / {item.Work.TrackCount} トラック · {item.Work.CreatorLine}")));
+        rows.AddRange(plan.DeletedWorks.Select(item => new SyncPlanRow(
+            "クラウド削除",
+            item.WorkId,
+            "このPCで削除済みとして残っているワークIDをWorkerへ通知します。ローカルの現在のライブラリからは削除済みです。")));
+        return rows;
+    }
+
+    private static DataTemplate CreateSyncPlanRowTemplate()
+    {
+        const string xaml = """
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <Grid MinHeight="44" Padding="0,5" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="82" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border
+                        Padding="8,2"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource LayerFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="4">
+                        <TextBlock
+                            HorizontalAlignment="Center"
+                            FontSize="11"
+                            Text="{Binding Operation}" />
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                        <TextBlock
+                            FontSize="13"
+                            FontWeight="SemiBold"
+                            Text="{Binding Title}"
+                            TextTrimming="CharacterEllipsis" />
+                        <TextBlock
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{Binding Detail}"
+                            TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </Grid>
+            </DataTemplate>
+            """;
+        return (DataTemplate)XamlReader.Load(xaml);
+    }
+
+    private static IReadOnlyList<SyncProgressRow> CreateSyncProgressRows(CloudSyncPlan plan)
+    {
+        var rows = new List<SyncProgressRow>();
+        rows.AddRange(plan.Works.Select(item => new SyncProgressRow(
+            item.ActionLabel,
+            item.Work.WorkTitle,
+            $"{item.Reason} / {item.Work.TrackCount} トラック · {item.Work.CreatorLine}")));
+        rows.AddRange(plan.DeletedWorks.Select(item => new SyncProgressRow(
+            "クラウド削除",
+            item.WorkId,
+            "このPCで削除済みとして残っているワークIDをWorkerへ通知します。ローカルの現在のライブラリからは削除済みです。")));
+        return rows;
+    }
+
+    private static DataTemplate CreateSyncProgressRowTemplate()
+    {
+        const string xaml = """
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <Grid MinHeight="44" Padding="0,5" ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="26" />
+                        <ColumnDefinition Width="82" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock
+                        Grid.Column="0"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        FontSize="16"
+                        FontWeight="SemiBold"
+                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                        Text="{Binding StateGlyph}" />
+                    <Border
+                        Grid.Column="1"
+                        Padding="8,2"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource LayerFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="4">
+                        <TextBlock
+                            HorizontalAlignment="Center"
+                            FontSize="11"
+                            Text="{Binding Operation}" />
+                    </Border>
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="2">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                FontSize="13"
+                                FontWeight="SemiBold"
+                                Text="{Binding Title}"
+                                TextTrimming="CharacterEllipsis" />
+                            <TextBlock
+                                Grid.Column="1"
+                                FontSize="11"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="{Binding StateText}" />
+                        </Grid>
+                        <TextBlock
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="{Binding Detail}"
+                            TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </Grid>
+            </DataTemplate>
+            """;
+        return (DataTemplate)XamlReader.Load(xaml);
+    }
+
+    private void UpdateSyncProgressRows(CloudSyncProgress progress)
+    {
+        if (_syncProgressRows.Count == 0 || progress.TotalItems == 0)
+        {
+            return;
+        }
+
+        var completedItems = Math.Clamp(progress.CompletedItems, 0, _syncProgressRows.Count);
+        var currentIndex = progress.CompletedItems < progress.TotalItems
+            ? Math.Clamp(progress.CurrentItemNumber - 1, 0, _syncProgressRows.Count - 1)
+            : -1;
+
+        for (var index = 0; index < _syncProgressRows.Count; index++)
+        {
+            if (index < completedItems)
+            {
+                _syncProgressRows[index].SetState("完了", "✓");
+            }
+            else if (index == currentIndex)
+            {
+                _syncProgressRows[index].SetState("同期中", "…");
+            }
+            else
+            {
+                _syncProgressRows[index].SetState("待機", "");
+            }
+        }
+    }
+
     private sealed record MetadataOption(
         string Label,
         DiscMetadata? Metadata,
@@ -4278,6 +4829,73 @@ public sealed partial class MainPage : Page
     private sealed record PendingDeletedWork(LibraryWork Work, int Index);
 
     private sealed record WorkDeleteStats(int AssetCount, string LocalFileSizeText);
+
+    private sealed record SyncPlanRow(string Operation, string Title, string Detail);
+
+    private enum AppDialogResult
+    {
+        Primary,
+        Secondary,
+        Close
+    }
+
+    private sealed class SyncProgressRow(
+        string operation,
+        string title,
+        string detail) : INotifyPropertyChanged
+    {
+        private string _stateGlyph = "";
+        private string _stateText = "待機";
+
+        public string Operation { get; } = operation;
+        public string Title { get; } = title;
+        public string Detail { get; } = detail;
+        public string StateGlyph
+        {
+            get => _stateGlyph;
+            private set
+            {
+                if (_stateGlyph == value)
+                {
+                    return;
+                }
+
+                _stateGlyph = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StateGlyph)));
+            }
+        }
+
+        public string StateText
+        {
+            get => _stateText;
+            private set
+            {
+                if (_stateText == value)
+                {
+                    return;
+                }
+
+                _stateText = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StateText)));
+            }
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        public void SetState(string stateText, string stateGlyph)
+        {
+            StateText = stateText;
+            StateGlyph = stateGlyph;
+        }
+    }
+
+    private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value)
+        {
+            report(value);
+        }
+    }
 
     private sealed record WorkKindOption(string Value, string Label)
     {

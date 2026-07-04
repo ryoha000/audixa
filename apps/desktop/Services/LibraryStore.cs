@@ -240,9 +240,11 @@ public sealed class LibraryStore
 
     public async Task ClearDeletedWorkIdsAsync(IEnumerable<string> workIds, CancellationToken cancellationToken = default)
     {
-        var remove = workIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var remove = workIds
+            .SelectMany(workId => new[] { workId, EnsureSyncWorkId(workId) })
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var deleted = (await LoadDeletedWorkIdsAsync(cancellationToken))
-            .Where(workId => !remove.Contains(workId))
+            .Where(workId => !remove.Contains(workId) && !remove.Contains(EnsureSyncWorkId(workId)))
             .ToList();
         await SaveDeletedWorkIdsAsync(deleted, cancellationToken);
     }
@@ -262,6 +264,26 @@ public sealed class LibraryStore
         }
 
         File.Move(tempPath, DeletedWorksPath, overwrite: true);
+    }
+
+    private static string EnsureSyncWorkId(string value)
+    {
+        var normalized = NormalizeSyncId(value);
+        return normalized.StartsWith("work_", StringComparison.Ordinal) ? normalized : "work_" + normalized;
+    }
+
+    private static string NormalizeSyncId(string value)
+    {
+        var chars = value.ToLowerInvariant()
+            .Select(character => char.IsAsciiLetterOrDigit(character) ? character : '_')
+            .ToArray();
+        var normalized = new string(chars).Trim('_');
+        while (normalized.Contains("__", StringComparison.Ordinal))
+        {
+            normalized = normalized.Replace("__", "_", StringComparison.Ordinal);
+        }
+
+        return string.IsNullOrWhiteSpace(normalized) ? value.Trim() : normalized;
     }
 
     private static IEnumerable<string> NormalizeTags(IEnumerable<string> tags)

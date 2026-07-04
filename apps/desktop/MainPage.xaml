@@ -231,7 +231,7 @@
         </DataTemplate>
     </Page.Resources>
 
-    <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+    <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
             <RowDefinition Height="118" />
@@ -291,11 +291,33 @@
                         </StackPanel>
                     </Button>
                     <Button
+                        x:Name="SyncSidebarButton"
                         Click="SyncButton_Click"
                         Style="{StaticResource SidebarButtonStyle}">
-                        <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
                             <FontIcon FontSize="15" Glyph="&#xE895;" />
-                            <TextBlock Text="同期" />
+                            <TextBlock Grid.Column="1" Text="同期" />
+                            <TextBlock
+                                x:Name="SyncProgressText"
+                                Grid.Column="3"
+                                FontSize="12"
+                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                Text="0/0"
+                                Visibility="Collapsed" />
+                        </Grid>
+                    </Button>
+                    <Button
+                        Click="GoogleAccountButton_Click"
+                        Style="{StaticResource SidebarButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon FontSize="15" Glyph="&#xE910;" />
+                            <TextBlock Text="Googleアカウント" />
                         </StackPanel>
                     </Button>
                 </StackPanel>
@@ -1134,5 +1156,63 @@
                 </Button>
             </InfoBar.ActionButton>
         </InfoBar>
+
+        <Grid
+            x:Name="AppDialogOverlay"
+            Grid.Row="0"
+            Grid.RowSpan="2"
+            Grid.Column="0"
+            Grid.ColumnSpan="2"
+            Background="#99000000"
+            Visibility="Collapsed"
+            Canvas.ZIndex="1000">
+            <Border
+                x:Name="AppDialogHost"
+                Width="720"
+                MaxHeight="620"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="6">
+                <Grid RowSpacing="14">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock
+                        x:Name="AppDialogTitleText"
+                        Margin="24,22,24,0"
+                        FontSize="20"
+                        FontWeight="SemiBold"
+                        TextWrapping="WrapWholeWords" />
+                    <ContentPresenter
+                        x:Name="AppDialogContentPresenter"
+                        Grid.Row="1"
+                        Margin="24,0,24,0" />
+                    <StackPanel
+                        Grid.Row="2"
+                        Padding="24,16,24,24"
+                        HorizontalAlignment="Right"
+                        Orientation="Horizontal"
+                        Spacing="8">
+                        <Button
+                            x:Name="AppDialogSecondaryButton"
+                            MinWidth="140"
+                            Click="AppDialogSecondaryButton_Click" />
+                        <Button
+                            x:Name="AppDialogPrimaryButton"
+                            MinWidth="140"
+                            Click="AppDialogPrimaryButton_Click" />
+                        <Button
+                            x:Name="AppDialogCloseButton"
+                            MinWidth="140"
+                            Click="AppDialogCloseButton_Click" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
     </Grid>
 </Page>
