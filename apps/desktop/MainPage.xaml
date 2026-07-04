@@ -334,7 +334,7 @@
                 <RowDefinition x:Name="SelectedPaneRow" Height="*" />
             </Grid.RowDefinitions>
 
-            <Grid Padding="32,22,32,12">
+            <Grid Padding="32,22,32,0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -672,11 +672,11 @@
                 Grid.Row="1"
                 MaxHeight="500"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                BorderThickness="0,1,0,0">
+                BorderThickness="0">
                 <ScrollViewer
                     HorizontalScrollBarVisibility="Disabled"
                     VerticalScrollBarVisibility="Auto">
-                    <Grid Padding="32,22,32,22">
+                    <Grid Padding="32,6,32,18">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="344" />
                             <ColumnDefinition Width="40" />
