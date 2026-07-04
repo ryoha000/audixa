@@ -189,7 +189,6 @@ private fun String.kindLabel(): String =
 data class AudixaUserPreferences(
     val skipIntervalSeconds: Int = 30,
     val playbackSpeed: Float = 1.0f,
-    val resumeBehavior: String = "Ask",
     val themeMode: String = "System",
     val listDensity: String = "Comfortable",
     val artworkSize: String = "Medium",
@@ -200,7 +199,6 @@ data class AudixaUserPreferences(
 private const val USER_PREFS_NAME = "audixa_user_preferences"
 private const val PREF_SKIP_INTERVAL_SECONDS = "skipIntervalSeconds"
 private const val PREF_PLAYBACK_SPEED = "playbackSpeed"
-private const val PREF_RESUME_BEHAVIOR = "resumeBehavior"
 private const val PREF_THEME_MODE = "themeMode"
 private const val PREF_LIST_DENSITY = "listDensity"
 private const val PREF_ARTWORK_SIZE = "artworkSize"
@@ -212,7 +210,6 @@ private fun SharedPreferences.loadAudixaUserPreferences(): AudixaUserPreferences
     return AudixaUserPreferences(
         skipIntervalSeconds = getInt(PREF_SKIP_INTERVAL_SECONDS, defaults.skipIntervalSeconds),
         playbackSpeed = getFloat(PREF_PLAYBACK_SPEED, defaults.playbackSpeed),
-        resumeBehavior = getString(PREF_RESUME_BEHAVIOR, defaults.resumeBehavior) ?: defaults.resumeBehavior,
         themeMode = getString(PREF_THEME_MODE, defaults.themeMode) ?: defaults.themeMode,
         listDensity = getString(PREF_LIST_DENSITY, defaults.listDensity) ?: defaults.listDensity,
         artworkSize = getString(PREF_ARTWORK_SIZE, defaults.artworkSize) ?: defaults.artworkSize,
@@ -225,7 +222,6 @@ private fun SharedPreferences.saveAudixaUserPreferences(preferences: AudixaUserP
     edit()
         .putInt(PREF_SKIP_INTERVAL_SECONDS, preferences.skipIntervalSeconds)
         .putFloat(PREF_PLAYBACK_SPEED, preferences.playbackSpeed)
-        .putString(PREF_RESUME_BEHAVIOR, preferences.resumeBehavior)
         .putString(PREF_THEME_MODE, preferences.themeMode)
         .putString(PREF_LIST_DENSITY, preferences.listDensity)
         .putString(PREF_ARTWORK_SIZE, preferences.artworkSize)
@@ -457,8 +453,8 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         observePlayerFavoriteState()
     }
 
-    fun playTrackFile(file: File, track: TrackEntity, resumeAtMs: Long) {
-        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), resumeAtMs.coerceAtLeast(0))
+    fun playTrackFile(file: File, track: TrackEntity, startAtMs: Long) {
+        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), startAtMs.coerceAtLeast(0))
         player.prepare()
         player.play()
     }
@@ -1375,10 +1371,6 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         updateUserPreferences(status = "再生速度: ${"%.2f".format(speed)}×") { it.copy(playbackSpeed = speed) }
     }
 
-    fun setResumeBehavior(value: String) {
-        updateUserPreferences(status = "再開方法: ${resumeBehaviorStatusLabel(value)}") { it.copy(resumeBehavior = value) }
-    }
-
     fun setThemeMode(value: String) {
         updateUserPreferences(status = "テーマ: ${themeModeStatusLabel(value)}") { it.copy(themeMode = value) }
     }
@@ -1442,11 +1434,11 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun startPlayback(track: TrackEntity, playFile: (File, TrackEntity, Long) -> Unit) {
         updateAppAndPlayer { it.copy(isPreparingPlayback = true, status = "再生準備中") }
         try {
-            val resumeAt = repository.getPlaybackState(track.id)?.positionMs ?: 0
+            val startAt = 0L
             val file = repository.downloadAsset(track.audioAssetId)
-            repository.markPlaybackStarted(track, resumeAt)
+            repository.markPlaybackStarted(track, startAt)
             val playbackState = repository.getPlaybackState(track.id)
-            playFile(file, track, resumeAt)
+            playFile(file, track, startAt)
             updateAppAndPlayer {
                 it.copy(
                     isPreparingPlayback = false,
@@ -1548,14 +1540,6 @@ private fun metadataSearchErrorMessage(error: Throwable): String {
         "メタデータ検索に失敗しました ($type): $detail"
     }
 }
-
-private fun resumeBehaviorStatusLabel(value: String): String =
-    when (value) {
-        "Ask" -> "確認"
-        "Always resume" -> "常に再開"
-        "Start from beginning" -> "最初から再生"
-        else -> value
-    }
 
 private fun themeModeStatusLabel(value: String): String =
     when (value) {

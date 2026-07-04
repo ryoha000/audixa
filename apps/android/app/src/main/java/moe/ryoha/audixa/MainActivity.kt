@@ -242,7 +242,6 @@ private enum class ActiveDialog {
     SkipInterval,
     PlaybackSpeed,
     SleepTimer,
-    ResumeBehavior,
     Theme,
     ListDensity,
     ArtworkSize,
@@ -318,7 +317,6 @@ fun AudixaHome(
                 onSetPlaybackSpeed(speed)
                 viewModel.setPlaybackSpeed(speed)
             },
-            onSetResumeBehavior = viewModel::setResumeBehavior,
             onSetThemeMode = viewModel::setThemeMode,
             onSetListDensity = viewModel::setListDensity,
             onSetArtworkSize = viewModel::setArtworkSize,
@@ -383,7 +381,6 @@ private fun AudixaHomeContent(
     onSetLibraryLayoutPreset: (LibraryLayoutPreset) -> Unit,
     onSetSkipInterval: (Int) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
-    onSetResumeBehavior: (String) -> Unit,
     onSetThemeMode: (String) -> Unit,
     onSetListDensity: (String) -> Unit,
     onSetArtworkSize: (String) -> Unit,
@@ -415,7 +412,7 @@ private fun AudixaHomeContent(
     var playerCoverBounds by remember { mutableStateOf<Rect?>(null) }
     var coverArtTransition by remember { mutableStateOf<CoverArtTransition?>(null) }
     var pendingCoverTransitionToPlayer by remember { mutableStateOf(false) }
-    val activeDialog = ActiveDialog.valueOf(activeDialogName)
+    val activeDialog = runCatching { ActiveDialog.valueOf(activeDialogName) }.getOrDefault(ActiveDialog.None)
     val actionWork = actionWorkId?.let { id -> state.workRows.firstOrNull { it.work.id == id }?.work }
     val actionTrack = actionTrackId?.let { id -> state.tracks.map { it.track }.plus(state.trackQueue).firstOrNull { it.id == id } }
     val closeDialog = {
@@ -487,7 +484,6 @@ private fun AudixaHomeContent(
         onSleepTimer = onSleepTimer,
         onSetSkipInterval = onSetSkipInterval,
         onSetPlaybackSpeed = onSetPlaybackSpeed,
-        onSetResumeBehavior = onSetResumeBehavior,
         onSetThemeMode = onSetThemeMode,
         onSetListDensity = onSetListDensity,
         onSetArtworkSize = onSetArtworkSize
@@ -803,7 +799,6 @@ private fun AudixaDialogs(
     onSleepTimer: (Int?) -> Unit,
     onSetSkipInterval: (Int) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
-    onSetResumeBehavior: (String) -> Unit,
     onSetThemeMode: (String) -> Unit,
     onSetListDensity: (String) -> Unit,
     onSetArtworkSize: (String) -> Unit
@@ -867,14 +862,6 @@ private fun AudixaDialogs(
             suffix = " 分",
             zeroLabel = "オフ",
             onSelect = { minutes -> onSleepTimer(minutes.takeIf { it > 0 }) },
-            onClose = onClose
-        )
-        ActiveDialog.ResumeBehavior -> TextChoiceDialog(
-            title = "再開方法",
-            options = listOf("Ask", "Always resume", "Start from beginning"),
-            current = state.preferences.resumeBehavior,
-            optionLabel = ::resumeBehaviorLabel,
-            onSelect = onSetResumeBehavior,
             onClose = onClose
         )
         ActiveDialog.Theme -> TextChoiceDialog(
@@ -3534,7 +3521,6 @@ private fun SettingsScreen(
                 SettingsLine("スキップ", "${state.preferences.skipIntervalSeconds} 秒", onClick = { onOpenDialog(ActiveDialog.SkipInterval) })
                 SettingsLine("速度", "%.2f×".format(state.preferences.playbackSpeed), onClick = { onOpenDialog(ActiveDialog.PlaybackSpeed) })
                 SettingsLine("スリープ", state.sleepTimerMinutes?.let { "$it 分" } ?: "オフ", onClick = { onOpenDialog(ActiveDialog.SleepTimer) })
-                SettingsLine("再開", resumeBehaviorLabel(state.preferences.resumeBehavior), onClick = { onOpenDialog(ActiveDialog.ResumeBehavior) })
             }
         }
         item {
@@ -5597,14 +5583,6 @@ private fun AudixaUiState.syncLabel(): String =
     syncState?.lastSyncFinishedAt?.let { "最終同期 ${formatClockTime(it)}" }
         ?: status.ifBlank { "未同期" }
 
-private fun resumeBehaviorLabel(value: String): String =
-    when (value) {
-        "Ask" -> "確認"
-        "Always resume" -> "常に再開"
-        "Start from beginning" -> "最初から再生"
-        else -> value
-    }
-
 private fun themeModeLabel(value: String): String =
     when (value) {
         "System" -> "システム"
@@ -5862,7 +5840,6 @@ fun AudixaHomePreview() {
             onSetLibraryLayoutPreset = {},
             onSetSkipInterval = {},
             onSetPlaybackSpeed = {},
-            onSetResumeBehavior = {},
             onSetThemeMode = {},
             onSetListDensity = {},
             onSetArtworkSize = {},
