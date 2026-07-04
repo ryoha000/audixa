@@ -475,6 +475,48 @@ private fun AudixaHomeContent(
         }
         showPlayer = true
     }
+    val openPlayerForUserPlayback = {
+        if (!showPlayer) {
+            pendingCoverTransitionToPlayer = false
+            showPlayer = true
+        }
+    }
+    val playAndOpenPlayer: (TrackEntity) -> Unit = { track ->
+        onPlay(track)
+        openPlayerForUserPlayback()
+    }
+    val playLibraryTrackAndOpenPlayer: (TrackEntity) -> Unit = { track ->
+        onPlayLibraryTrack(track)
+        openPlayerForUserPlayback()
+    }
+    val playSelectedAndOpenPlayer = {
+        onPlaySelected()
+        openPlayerForUserPlayback()
+    }
+    val resumePlaybackAndOpenPlayer = {
+        onResumePlayback()
+        openPlayerForUserPlayback()
+    }
+    val playNextAndOpenPlayer = {
+        onPlayNext()
+        openPlayerForUserPlayback()
+    }
+    val previousOrRestartAndOpenPlayer = {
+        onPreviousOrRestart()
+        openPlayerForUserPlayback()
+    }
+    val playWorkAndOpenPlayer: (String) -> Unit = { workId ->
+        onPlayWork(workId)
+        openPlayerForUserPlayback()
+    }
+    val playWorkFromTrackAndOpenPlayer: (String, String) -> Unit = { workId, trackId ->
+        onPlayWorkFromTrack(workId, trackId)
+        openPlayerForUserPlayback()
+    }
+    val playCreatorFromTrackAndOpenPlayer: (String, String) -> Unit = { creatorId, trackId ->
+        onPlayCreatorFromTrack(creatorId, trackId)
+        openPlayerForUserPlayback()
+    }
 
     AudixaDialogs(
         activeDialog = activeDialog,
@@ -488,8 +530,8 @@ private fun AudixaHomeContent(
         onSelectWork = onSelectWork,
         onQueueWork = onQueueWork,
         onQueueTrack = onQueueTrack,
-        onPlay = onPlay,
-        onPlaySelected = onPlaySelected,
+        onPlay = playAndOpenPlayer,
+        onPlaySelected = playSelectedAndOpenPlayer,
         onFavorite = onFavorite,
         onQueueSelectedWork = onQueueSelectedWork,
         onSavePosition = onSavePosition,
@@ -519,7 +561,7 @@ private fun AudixaHomeContent(
                             state = playerState,
                             onOpenPlayer = openPlayerFromMini,
                             onPauseSave = onPauseSave,
-                            onResumePlayback = onResumePlayback,
+                            onResumePlayback = resumePlaybackAndOpenPlayer,
                             onCoverBoundsChanged = { miniPlayerCoverBounds = it },
                             hideCover = coverArtTransition != null
                         )
@@ -604,7 +646,7 @@ private fun AudixaHomeContent(
                             state = playerState,
                             onOpenPlayer = openPlayerFromMini,
                             onPauseSave = onPauseSave,
-                            onResumePlayback = onResumePlayback,
+                            onResumePlayback = resumePlaybackAndOpenPlayer,
                             onCoverBoundsChanged = { miniPlayerCoverBounds = it },
                             hideCover = coverArtTransition != null
                         )
@@ -619,9 +661,9 @@ private fun AudixaHomeContent(
                 onBack = { detailWorkId = null },
                 onSelectWork = onSelectWork,
                 onEditWork = onOpenWorkEditor,
-                onPlayWork = onPlayWork,
+                onPlayWork = playWorkAndOpenPlayer,
                 onPauseSave = onPauseSave,
-                onPlayTrack = { track -> onPlayWorkFromTrack(track.workId, track.id) },
+                onPlayTrack = { track -> playWorkFromTrackAndOpenPlayer(track.workId, track.id) },
                 onOpenCreatorDetail = { creatorId ->
                     detailWorkId = null
                     detailCreatorId = creatorId
@@ -648,7 +690,7 @@ private fun AudixaHomeContent(
                             state = playerState,
                             onOpenPlayer = openPlayerFromMini,
                             onPauseSave = onPauseSave,
-                            onResumePlayback = onResumePlayback,
+                            onResumePlayback = resumePlaybackAndOpenPlayer,
                             onCoverBoundsChanged = { miniPlayerCoverBounds = it },
                             hideCover = coverArtTransition != null
                         )
@@ -662,7 +704,7 @@ private fun AudixaHomeContent(
                 creatorId = detailCreatorId,
                 onBack = { detailCreatorId = null },
                 onSelectCreator = onSelectCreator,
-                onPlayTrack = { track -> onPlayCreatorFromTrack(detailCreatorId.orEmpty(), track.id) },
+                onPlayTrack = { track -> playCreatorFromTrackAndOpenPlayer(detailCreatorId.orEmpty(), track.id) },
                 onOpenWorkDetail = { workId ->
                     onSelectWork(workId)
                     detailWorkId = workId
@@ -686,7 +728,7 @@ private fun AudixaHomeContent(
                         state = playerState,
                         onOpenPlayer = openPlayerFromMini,
                         onPauseSave = onPauseSave,
-                        onResumePlayback = onResumePlayback,
+                        onResumePlayback = resumePlaybackAndOpenPlayer,
                         onCoverBoundsChanged = { miniPlayerCoverBounds = it },
                         hideCover = coverArtTransition != null
                     )
@@ -704,7 +746,7 @@ private fun AudixaHomeContent(
                 onSetLibraryDisplayUnit = onSetLibraryDisplayUnit,
                 onSetLibrarySortMode = onSetLibrarySortMode,
                 onSetLibraryLayoutPreset = onSetLibraryLayoutPreset,
-                onPlayLibraryTrack = onPlayLibraryTrack,
+                onPlayLibraryTrack = playLibraryTrackAndOpenPlayer,
                 onOpenSettings = { showSettings = true },
                 onOpenWorkDetail = { workId ->
                     onSelectWork(workId)
@@ -756,7 +798,7 @@ private fun AudixaHomeContent(
                 pendingCoverTransitionToPlayer = false
                 showPlayer = false
             },
-            onPlay = onPlay,
+            onPlay = playAndOpenPlayer,
             onFavorite = onFavorite,
             onOpenActions = { activeDialogName = ActiveDialog.PlayerActions.name },
             onQueueSelectedWork = onQueueSelectedWork,
@@ -764,9 +806,9 @@ private fun AudixaHomeContent(
             onSavePosition = onSavePosition,
             onSeekRelative = onSeekRelative,
             onSeekToPosition = onSeekToPosition,
-            onPlayNext = onPlayNext,
-            onResumePlayback = onResumePlayback,
-            onPreviousOrRestart = onPreviousOrRestart,
+            onPlayNext = playNextAndOpenPlayer,
+            onResumePlayback = resumePlaybackAndOpenPlayer,
+            onPreviousOrRestart = previousOrRestartAndOpenPlayer,
             onMoveQueueTrack = onMoveQueueTrack,
             onCoverBoundsChanged = {
                 playerCoverBounds = it
