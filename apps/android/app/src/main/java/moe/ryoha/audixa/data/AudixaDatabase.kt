@@ -801,6 +801,7 @@ suspend fun AudixaDatabase.replaceWork(work: Work) {
             )
         })
         val existingAssets = catalogDao().getAssets(work.id).associateBy { it.id }
+        val nextAssetIds = work.assets.map { it.id }.toSet()
         catalogDao().upsertAssets(work.assets.map {
             val existing = existingAssets[it.id]
             AssetEntity(
@@ -816,6 +817,9 @@ suspend fun AudixaDatabase.replaceWork(work: Work) {
                 lastAccessedAt = existing?.lastAccessedAt ?: existing?.cachedAt ?: now.takeIf { _ -> existing?.localPath != null }
             )
         })
+        (existingAssets.keys - nextAssetIds).forEach { assetId ->
+            catalogDao().deleteAsset(assetId)
+        }
         catalogDao().upsertSearchIndex(listOf(work.toSearchIndex()))
     }
 }

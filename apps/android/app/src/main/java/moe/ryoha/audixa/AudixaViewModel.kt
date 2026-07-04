@@ -1274,7 +1274,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     coverImageUri = draft.coverImageUri,
                     trackTitles = draft.tracks.associate { it.id to it.title }
                 )
-                _uiState.update { it.copy(isSavingEdit = false, status = "ワークを保存しました") }
+                _uiState.update { it.copy(isSavingEdit = false, coverRefreshKey = it.coverRefreshKey + 1, status = "ワークを保存しました") }
             } catch (error: Exception) {
                 _uiState.update { it.copy(isSavingEdit = false, status = error.message ?: "ワークを保存できませんでした") }
             }

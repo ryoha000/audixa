@@ -1,12 +1,14 @@
 package moe.ryoha.audixa.data
 
 import android.content.Context
+import android.net.Uri
 import androidx.core.content.edit
 import androidx.room.withTransaction
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import java.io.File
 import java.io.IOException
+import java.net.URLEncoder
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CancellationException
@@ -50,6 +52,7 @@ class CatalogRepository(
 ) {
     private val prefs = context.getSharedPreferences("audixa_device", Context.MODE_PRIVATE)
     private val dao = database.catalogDao()
+    private val supportedCoverExtensions = setOf("jpg", "png", "webp")
 
     suspend fun sync(onProgress: (CatalogSyncProgress) -> Unit = {}): SyncStateEntity {
         val startedAt = System.currentTimeMillis()
@@ -156,6 +159,13 @@ class CatalogRepository(
     ) {
         val current = buildWorkContract(workId)
         val now = java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).toString()
+        val preparedCover = coverImageUri?.takeIf { it.isNotBlank() }?.let {
+            prepareCoverAsset(
+                workId = workId,
+                title = title.trim().ifBlank { current.title },
+                coverImageUri = it
+            )
+        }
         val next = current.copy(
             title = title.trim(),
             kind = kind,
@@ -164,11 +174,273 @@ class CatalogRepository(
             tracks = current.tracks.map { track ->
                 track.copy(title = trackTitles[track.id]?.trim()?.takeIf { it.isNotBlank() } ?: track.title)
             },
-            assets = current.assets,
+            assets = preparedCover?.let { cover ->
+                current.assets.filter { it.kind != "cover_image" } + cover.asset
+            } ?: current.assets,
             updatedAt = now
         )
-        put("/v1/works/$workId", serializeWork(next))
-        database.replaceWork(next)
+        try {
+            put("/v1/works/$workId", serializeWork(next))
+            database.replaceWork(next)
+            preparedCover?.let { cover ->
+                installPreparedCover(workId, cover)
+            }
+        } finally {
+            preparedCover?.temporaryFile?.delete()
+        }
+    }
+
+    private data class PreparedCoverAsset(
+        val asset: Asset,
+        val temporaryFile: File
+    )
+
+    private suspend fun prepareCoverAsset(
+        workId: String,
+        title: String,
+        coverImageUri: String
+    ): PreparedCoverAsset {
+        val accessToken = getGoogleDriveAccessToken()
+        return withContext(Dispatchers.IO) {
+            val coverEditDirectory = File(context.cacheDir, "cover-edit").also { it.mkdirs() }
+            val temporaryRawFile = File(coverEditDirectory, "$workId-${System.nanoTime()}.tmp")
+            val detectedContentType = copyCoverSourceToFile(coverImageUri, temporaryRawFile)
+            val extension = coverExtension(coverImageUri, detectedContentType)
+            val fileName = "front.$extension"
+            val temporaryFile = File(coverEditDirectory, "${temporaryRawFile.nameWithoutExtension}.$extension")
+            if (temporaryRawFile != temporaryFile) {
+                temporaryRawFile.copyTo(temporaryFile, overwrite = true)
+                temporaryRawFile.delete()
+            }
+            if (temporaryFile.length() <= 0L) {
+                temporaryFile.delete()
+                error("カバー画像を読み込めませんでした。")
+            }
+
+            val driveFileId = uploadCoverToDrive(
+                accessToken = accessToken,
+                workId = workId,
+                title = title,
+                fileName = fileName,
+                contentType = coverContentType(extension),
+                file = temporaryFile
+            )
+            PreparedCoverAsset(
+                asset = Asset(
+                    id = "asset_${normalizeId("${workId}_cover_image_${System.nanoTime()}")}",
+                    workId = workId,
+                    trackId = null,
+                    kind = "cover_image",
+                    driveFileId = driveFileId,
+                    fileName = fileName,
+                    byteLength = temporaryFile.length()
+                ),
+                temporaryFile = temporaryFile
+            )
+        }
+    }
+
+    private suspend fun installPreparedCover(workId: String, cover: PreparedCoverAsset) = withContext(Dispatchers.IO) {
+        val fileName = cover.asset.fileName ?: "front.jpg"
+        val targetDirectory = File(context.filesDir, "assets/covers/$workId").also { it.mkdirs() }
+        val installTemporaryFile = File(targetDirectory, ".$fileName.${System.nanoTime()}.tmp")
+        val targetFile = File(targetDirectory, fileName)
+        cover.temporaryFile.copyTo(installTemporaryFile, overwrite = true)
+        workCoverFiles(workId).forEach { it.delete() }
+        if (!installTemporaryFile.renameTo(targetFile)) {
+            installTemporaryFile.copyTo(targetFile, overwrite = true)
+            installTemporaryFile.delete()
+        }
+        val now = System.currentTimeMillis()
+        dao.markAssetCached(cover.asset.id, targetFile.absolutePath, now, now)
+    }
+
+    private fun copyCoverSourceToFile(coverImageUri: String, target: File): String? {
+        target.parentFile?.mkdirs()
+        val uri = Uri.parse(coverImageUri)
+        return when (uri.scheme?.lowercase()) {
+            "http", "https" -> copyHttpCoverToFile(coverImageUri, target)
+            "content" -> {
+                val contentType = context.contentResolver.getType(uri)
+                context.contentResolver.openInputStream(uri)
+                    ?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                    ?: error("カバー画像を開けませんでした。")
+                contentType
+            }
+            "file" -> {
+                val source = File(uri.path ?: error("カバー画像のパスが不正です。"))
+                source.inputStream().use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                coverContentType(source.extension.lowercase())
+            }
+            else -> {
+                val source = File(coverImageUri)
+                source.inputStream().use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                coverContentType(source.extension.lowercase())
+            }
+        }
+    }
+
+    private fun copyHttpCoverToFile(coverImageUri: String, target: File): String? {
+        val connection = URL(coverImageUri).openConnection() as HttpURLConnection
+        connection.requestMethod = "GET"
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 30_000
+        connection.setRequestProperty("Accept", "image/*")
+        try {
+            if (connection.responseCode !in 200..299) {
+                error("カバー画像の取得に失敗しました: HTTP ${connection.responseCode}")
+            }
+            connection.inputStream.use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+            return connection.contentType
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun uploadCoverToDrive(
+        accessToken: String,
+        workId: String,
+        title: String,
+        fileName: String,
+        contentType: String,
+        file: File
+    ): String {
+        val rootFolderId = getOrCreateDriveFolder(accessToken, "root", "Audixa")
+        val workFolderId = getOrCreateDriveFolder(accessToken, rootFolderId, "$workId - ${sanitizeDriveName(title)}")
+        val boundary = "AudixaBoundary${System.nanoTime()}"
+        val connection = URL("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size")
+            .openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 60_000
+            connection.doOutput = true
+            connection.setChunkedStreamingMode(0)
+            connection.setRequestProperty("Authorization", "Bearer $accessToken")
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
+            val metadata = JSONObject()
+                .put("name", fileName)
+                .put("parents", JSONArray(listOf(workFolderId)))
+                .toString()
+            connection.outputStream.use { output ->
+                output.write("--$boundary\r\n".toByteArray(Charsets.UTF_8))
+                output.write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray(Charsets.UTF_8))
+                output.write(metadata.toByteArray(Charsets.UTF_8))
+                output.write("\r\n--$boundary\r\n".toByteArray(Charsets.UTF_8))
+                output.write("Content-Type: $contentType\r\n\r\n".toByteArray(Charsets.UTF_8))
+                file.inputStream().use { input -> input.copyTo(output) }
+                output.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+            }
+            val response = connection.readTextOrThrow("Google Drive upload")
+            return JSONObject(response).getString("id")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun getOrCreateDriveFolder(accessToken: String, parentId: String, folderName: String): String {
+        findDriveFolder(accessToken, parentId, folderName)?.let { return it }
+        val connection = URL("https://www.googleapis.com/drive/v3/files?fields=id")
+            .openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.doOutput = true
+            connection.setRequestProperty("Authorization", "Bearer $accessToken")
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            val body = JSONObject()
+                .put("name", folderName)
+                .put("mimeType", "application/vnd.google-apps.folder")
+                .put("parents", JSONArray(listOf(parentId)))
+                .toString()
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            return JSONObject(connection.readTextOrThrow("Google Drive folder create")).getString("id")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun findDriveFolder(accessToken: String, parentId: String, folderName: String): String? {
+        val query = "mimeType = 'application/vnd.google-apps.folder' and name = '${escapeDriveQuery(folderName)}' and '${escapeDriveQuery(parentId)}' in parents and trashed = false"
+        val encodedQuery = URLEncoder.encode(query, Charsets.UTF_8.name())
+        val url = "https://www.googleapis.com/drive/v3/files?q=$encodedQuery&fields=files(id,name)&pageSize=1"
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.setRequestProperty("Authorization", "Bearer $accessToken")
+            connection.setRequestProperty("Accept", "application/json")
+            val files = JSONObject(connection.readTextOrThrow("Google Drive folder lookup")).getJSONArray("files")
+            return files.takeIf { it.length() > 0 }?.getJSONObject(0)?.getString("id")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun HttpURLConnection.readTextOrThrow(label: String): String {
+        val text = (if (responseCode in 200..299) inputStream else errorStream)
+            ?.bufferedReader()
+            ?.use { it.readText() }
+            .orEmpty()
+        if (responseCode !in 200..299) {
+            error("$label failed: HTTP $responseCode: $text")
+        }
+        return text
+    }
+
+    private fun workCoverFiles(workId: String): List<File> =
+        supportedCoverExtensions.map { extension -> File(context.filesDir, "assets/covers/$workId/front.$extension") }
+
+    private fun coverExtension(coverImageUri: String, contentType: String?): String {
+        extensionForContentType(contentType)?.let { return it }
+        val fromUri = Uri.parse(coverImageUri).lastPathSegment
+            ?.substringBefore('?')
+            ?.substringAfterLast('.', missingDelimiterValue = "")
+            ?.lowercase()
+        return fromUri?.takeIf { it in supportedCoverExtensions } ?: "jpg"
+    }
+
+    private fun extensionForContentType(contentType: String?): String? =
+        when (contentType?.substringBefore(';')?.trim()?.lowercase()) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            else -> null
+        }
+
+    private fun coverContentType(extension: String): String =
+        when (extension.lowercase()) {
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            else -> "image/jpeg"
+        }
+
+    private fun sanitizeDriveName(value: String): String {
+        val sanitized = value.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().take(120)
+        return sanitized.ifBlank { "Untitled work" }
+    }
+
+    private fun escapeDriveQuery(value: String): String =
+        value.replace("\\", "\\\\").replace("'", "\\'")
+
+    private fun normalizeId(value: String): String {
+        val normalized = buildString(value.length) {
+            value.lowercase().forEach { character ->
+                append(
+                    when (character) {
+                        in 'a'..'z', in '0'..'9' -> character
+                        else -> '_'
+                    }
+                )
+            }
+        }.trim('_').replace(Regex("_+"), "_")
+        return normalized.ifBlank { System.nanoTime().toString() }
     }
 
     suspend fun getPlaybackState(trackId: String): PlaybackStateEntity? = dao.getPlaybackState(trackId)
@@ -350,7 +622,7 @@ class CatalogRepository(
         val target = targetFileFor(asset).also {
             it.parentFile?.mkdirs()
         }
-        if (target.isCompleteCachedFile(asset)) {
+        if (target.isReusableCachedFile(asset)) {
             val now = System.currentTimeMillis()
             dao.markAssetCached(asset.id, target.absolutePath, asset.cachedAt ?: now, now)
             return target
@@ -466,11 +738,15 @@ class CatalogRepository(
             if (file.isCompleteCachedFile(asset)) return file
         }
         val target = targetFileFor(asset)
-        return target.takeIf { it.isCompleteCachedFile(asset) }
+        return target.takeIf { it.isReusableCachedFile(asset) }
     }
 
     private fun File.isCompleteCachedFile(asset: AssetEntity): Boolean =
         exists() && length() > 0L && (asset.byteLength <= 0L || length() >= asset.byteLength)
+
+    private fun File.isReusableCachedFile(asset: AssetEntity): Boolean =
+        isCompleteCachedFile(asset) &&
+            (asset.kind != "cover_image" || asset.localPath?.let { File(it).absolutePath == absolutePath } == true)
 
     private fun targetFileFor(asset: AssetEntity): File =
         if (asset.kind == "cover_image") {

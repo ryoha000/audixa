@@ -4530,7 +4530,18 @@ private fun CoverArt(
 ) {
     val context = LocalContext.current
     val coverRefreshKey = LocalCoverRefreshKey.current
-    val coverModel = remember(context, workId, coverRefreshKey) {
+    val localCoverStamp = remember(workId, coverRefreshKey) {
+        workId?.let { id ->
+            context.workCoverFiles(id).joinToString("|") { file ->
+                if (file.exists()) {
+                    "${file.name}:${file.length()}:${file.lastModified()}"
+                } else {
+                    "${file.name}:missing"
+                }
+            }
+        }.orEmpty()
+    }
+    val coverModel = remember(context, workId, coverRefreshKey, localCoverStamp) {
         context.workCoverModel(workId)
     }
     val palette = remember(title) { coverPalette(title) }
@@ -4541,11 +4552,15 @@ private fun CoverArt(
         contentAlignment = Alignment.Center
     ) {
         if (coverModel != null) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val imageRequest = remember(context, coverModel, workId, localCoverStamp, coverRefreshKey) {
+                ImageRequest.Builder(context)
                     .data(coverModel)
+                    .memoryCacheKey("cover:${workId.orEmpty()}:$localCoverStamp:$coverRefreshKey")
                     .crossfade(false)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = imageRequest,
                 contentDescription = title,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
