@@ -109,9 +109,15 @@ public sealed partial class MainPage : Page
             _works.Add(work);
         }
 
+        var updatedDurations = await BackfillLocalImportDurationsAsync(_works);
+        if (updatedDurations > 0)
+        {
+            await _libraryStore.SaveAsync(_works);
+        }
+
         ApplyLibraryFilters(selectFirstIfNeeded: true);
         UpdateLibrarySummary();
-        SetStatus("待機中");
+        SetStatus(updatedDurations > 0 ? "ローカルファイルの再生時間を更新しました" : "待機中");
     }
 
     private void RecentWorksView_ItemClick(object sender, ItemClickEventArgs e)
@@ -312,7 +318,7 @@ public sealed partial class MainPage : Page
                 return;
             }
 
-            var imported = CreateWorkFromLocalImportPlan(importPlan);
+            var imported = await CreateWorkFromLocalImportPlanAsync(importPlan);
             _works.Insert(0, imported);
             await _libraryStore.SaveAsync(_works);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
@@ -353,7 +359,7 @@ public sealed partial class MainPage : Page
         return new LocalFileImportPlan(sourcePath, sourceName, audioFiles, companionFiles);
     }
 
-    private LibraryWork CreateWorkFromLocalImportPlan(LocalFileImportPlan importPlan)
+    private async Task<LibraryWork> CreateWorkFromLocalImportPlanAsync(LocalFileImportPlan importPlan)
     {
         var workId = Guid.NewGuid().ToString("n");
         var workDirectory = _libraryStore.CreateWorkDirectory(workId);
@@ -373,13 +379,14 @@ public sealed partial class MainPage : Page
         foreach (var audioFile in importPlan.AudioFiles)
         {
             var destination = CopyImportAsset(audioFile.Path, workDirectory, "audio", trackIndex);
+            var durationSeconds = await AudioDurationReader.ReadDurationSecondsAsync(destination);
             work.Tracks.Add(new LibraryTrack
             {
                 DiscNumber = audioFile.DiscNumber,
                 TrackNumber = audioFile.TrackNumber,
                 Title = audioFile.Title,
                 CreatorName = work.CreatorName,
-                DurationSeconds = 0,
+                DurationSeconds = durationSeconds,
                 AssetPath = destination
             });
             trackIndex++;
@@ -401,6 +408,35 @@ public sealed partial class MainPage : Page
         }
 
         return work;
+    }
+
+    private static async Task<int> BackfillLocalImportDurationsAsync(IEnumerable<LibraryWork> works)
+    {
+        var updatedCount = 0;
+        foreach (var work in works.Where(work => work.SourceKind == "local_files"))
+        {
+            foreach (var track in work.Tracks.Where(ShouldBackfillDuration))
+            {
+                var durationSeconds = await AudioDurationReader.ReadDurationSecondsAsync(track.AssetPath);
+                if (durationSeconds <= 0)
+                {
+                    continue;
+                }
+
+                track.DurationSeconds = durationSeconds;
+                track.PlaybackPositionSeconds = Math.Min(track.PlaybackPositionSeconds, durationSeconds);
+                updatedCount++;
+            }
+        }
+
+        return updatedCount;
+    }
+
+    private static bool ShouldBackfillDuration(LibraryTrack track)
+    {
+        return track.DurationSeconds <= 0 &&
+            !string.IsNullOrWhiteSpace(track.AssetPath) &&
+            File.Exists(track.AssetPath);
     }
 
     private async Task<bool> ShowLocalFileImportPreviewAsync(LocalFileImportPlan importPlan)
