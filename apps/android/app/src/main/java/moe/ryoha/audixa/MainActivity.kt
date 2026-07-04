@@ -786,7 +786,7 @@ private fun AudixaHomeContent(
 
     ContentBehindPlayer()
 
-    if (showPlayer) {
+    if (showPlayer && playerState.nowPlayingTrack != null) {
         BackHandler {
             pendingCoverTransitionToPlayer = false
             showPlayer = false

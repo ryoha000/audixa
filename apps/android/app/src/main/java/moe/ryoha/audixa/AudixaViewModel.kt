@@ -1591,7 +1591,15 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }.filterValues { it.isNotBlank() }
 
     private suspend fun startPlayback(track: TrackEntity, playFile: (File, TrackEntity, Long) -> Unit) {
-        updateAppAndPlayer { it.copy(isPreparingPlayback = true, status = "再生準備中") }
+        val previousPlayerState = _playerUiState.value
+        updateAppAndPlayer { state ->
+            state.copy(
+                isPreparingPlayback = true,
+                nowPlayingTrackId = track.id,
+                nowPlayingPlaybackState = state.playbackStateFor(track),
+                status = "再生準備中"
+            )
+        }
         try {
             val startAt = 0L
             val file = repository.downloadAsset(track.audioAssetId)
@@ -1621,6 +1629,8 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             updateAppAndPlayer {
                 it.copy(
                     isPreparingPlayback = false,
+                    nowPlayingTrackId = previousPlayerState.nowPlayingTrackId,
+                    nowPlayingPlaybackState = previousPlayerState.nowPlayingPlaybackState,
                     isPlaying = false,
                     status = error.message ?: "再生できませんでした"
                 )
@@ -1641,6 +1651,10 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 }
+
+private fun AudixaUiState.playbackStateFor(track: TrackEntity): PlaybackStateEntity? =
+    nowPlayingPlaybackState?.takeIf { it.trackId == track.id }
+        ?: tracks.firstOrNull { it.track.id == track.id }?.state
 
 private fun AudixaUiState.playbackSequence(): List<TrackEntity> =
     trackQueue
