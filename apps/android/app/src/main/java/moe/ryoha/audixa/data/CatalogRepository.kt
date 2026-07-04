@@ -96,6 +96,8 @@ class CatalogRepository(
 
     suspend fun getWorks(): List<WorkEntity> = dao.getWorks()
 
+    suspend fun getWork(workId: String): WorkEntity? = dao.getWork(workId)
+
     fun observeSyncState(): Flow<SyncStateEntity?> = dao.observeSyncState()
 
     fun observeWorkSearchRows(): Flow<List<WorkSearchRow>> = dao.observeWorkSearchRows()

@@ -22,10 +22,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
 import moe.ryoha.audixa.data.BookmarkRow
 import moe.ryoha.audixa.data.CatalogRepository
 import moe.ryoha.audixa.data.CatalogSyncProgress
@@ -427,6 +431,49 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             true
         )
         .build()
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private val mediaSessionPlayer = object : ForwardingPlayer(player) {
+        override fun getAvailableCommands(): Player.Commands =
+            Player.Commands.Builder()
+                .addAll(super.getAvailableCommands())
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .build()
+
+        override fun isCommandAvailable(command: Int): Boolean =
+            command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ||
+                command == Player.COMMAND_SEEK_TO_PREVIOUS ||
+                command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
+                command == Player.COMMAND_SEEK_TO_NEXT ||
+                super.isCommandAvailable(command)
+
+        override fun hasPreviousMediaItem(): Boolean =
+            _playerUiState.value.previousPlaybackTrack() != null || super.hasPreviousMediaItem()
+
+        override fun seekToPreviousMediaItem() {
+            playPreviousOrRestart(currentPlaybackPosition(), ::seekPlaybackToStart, ::playTrackFile)
+        }
+
+        override fun seekToPrevious() {
+            playPreviousOrRestart(currentPlaybackPosition(), ::seekPlaybackToStart, ::playTrackFile)
+        }
+
+        override fun hasNextMediaItem(): Boolean =
+            _playerUiState.value.nextPlaybackTrack() != null || super.hasNextMediaItem()
+
+        override fun seekToNextMediaItem() {
+            playNext(currentPlaybackPosition(), ::playTrackFile)
+        }
+
+        override fun seekToNext() {
+            playNext(currentPlaybackPosition(), ::playTrackFile)
+        }
+    }
+    private val mediaSession = MediaSession.Builder(application, mediaSessionPlayer)
+        .setId("audixa_playback")
+        .build()
     private var syncJob: Job? = null
     private var sleepTimerJob: Job? = null
     private val previousTrackRestartThresholdMs = 3_000L
@@ -454,7 +501,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun playTrackFile(file: File, track: TrackEntity, startAtMs: Long) {
-        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), startAtMs.coerceAtLeast(0))
+        player.setMediaItem(playbackMediaItem(file, track), startAtMs.coerceAtLeast(0))
         player.prepare()
         player.play()
     }
@@ -490,8 +537,43 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        mediaSession.release()
         player.release()
         super.onCleared()
+    }
+
+    private fun playbackMediaItem(file: File, track: TrackEntity): MediaItem {
+        val work = workForTrack(track)
+        val creatorLabel = creatorLabelForWork(track.workId)
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setAlbumTitle(work?.title)
+            .setArtist(creatorLabel)
+            .apply {
+                localCoverFile(track.workId)?.let { setArtworkUri(Uri.fromFile(it)) }
+            }
+            .build()
+
+        return MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(Uri.fromFile(file))
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    private fun workForTrack(track: TrackEntity): WorkEntity? =
+        _playerUiState.value.workRows.firstOrNull { it.work.id == track.workId }?.work
+            ?: _uiState.value.workRows.firstOrNull { it.work.id == track.workId }?.work
+
+    private fun creatorLabelForWork(workId: String): String? =
+        _playerUiState.value.creatorLabelsByWorkId[workId]
+            ?: _uiState.value.creatorLabelsByWorkId[workId]
+
+    private fun localCoverFile(workId: String): File? {
+        val coverDirectory = File(getApplication<Application>().filesDir, "assets/covers/$workId")
+        return listOf("front.jpg", "front.png", "front.webp")
+            .map { fileName -> File(coverDirectory, fileName) }
+            .firstOrNull { it.exists() && it.length() > 0L }
     }
 
     private fun observeCatalogState() {
@@ -1436,8 +1518,18 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         try {
             val startAt = 0L
             val file = repository.downloadAsset(track.audioAssetId)
+            val work = repository.getWork(track.workId)
+            val labels = creatorLabelsFor(listOf(track.workId))
+            work?.coverAssetId?.let { coverAssetId ->
+                runCatching { repository.downloadAsset(coverAssetId) }
+            }
             repository.markPlaybackStarted(track, startAt)
             val playbackState = repository.getPlaybackState(track.id)
+            if (labels.isNotEmpty()) {
+                updateAppAndPlayer {
+                    it.copy(creatorLabelsByWorkId = it.creatorLabelsByWorkId + labels)
+                }
+            }
             playFile(file, track, startAt)
             updateAppAndPlayer {
                 it.copy(
