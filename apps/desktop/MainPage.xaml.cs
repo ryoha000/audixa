@@ -1508,6 +1508,44 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async Task<IReadOnlyList<DiscMetadataCandidate>> SearchExternalMetadataCandidatesForWorkAsync(
+        LibraryWork work,
+        string keyword,
+        IProgress<string>? progress = null)
+    {
+        try
+        {
+            SetStatus("外部メタデータ候補を検索中");
+            return await _externalMetadataSearchService.SearchAsync(keyword, CreateSyntheticTableOfContents(work), progress);
+        }
+        finally
+        {
+            SetStatus("待機中");
+        }
+    }
+
+    private static CdTableOfContents CreateSyntheticTableOfContents(LibraryWork work)
+    {
+        var tracks = work.Tracks
+            .OrderBy(track => track.DiscNumber)
+            .ThenBy(track => track.TrackNumber)
+            .ToList();
+        if (tracks.Count == 0)
+        {
+            return new CdTableOfContents(1, 1, 150, [150]);
+        }
+
+        var offsets = new List<int>();
+        var currentOffset = 150;
+        foreach (var track in tracks)
+        {
+            offsets.Add(currentOffset);
+            currentOffset += Math.Max(1, track.DurationSeconds) * 75;
+        }
+
+        return new CdTableOfContents(1, tracks.Count, currentOffset, offsets);
+    }
+
     private async Task<DiscMetadata?> ResolveSelectedMetadataDetailAsync(
         CompactDiscDrive drive,
         DiscMetadata? metadata)
@@ -1903,6 +1941,9 @@ public sealed partial class MainPage : Page
             EditWorkMetadataButton.IsEnabled = false;
             WorkShuffleButton.IsEnabled = false;
             ShufflePlaybackButton.IsEnabled = false;
+            EditCoverImageButton.IsEnabled = false;
+            EditCoverImageButton.Visibility = Visibility.Collapsed;
+            SelectedCoverHoverOverlay.Visibility = Visibility.Collapsed;
             SelectedCoverImage.Source = null;
             UpdateSelectedCoverFallback(null);
             UpdateIdleNowPlayingSummary();
@@ -1921,6 +1962,9 @@ public sealed partial class MainPage : Page
         EditWorkMetadataButton.IsEnabled = true;
         WorkShuffleButton.IsEnabled = work.Tracks.Count > 0;
         ShufflePlaybackButton.IsEnabled = work.Tracks.Count > 0;
+        EditCoverImageButton.IsEnabled = true;
+        EditCoverImageButton.Visibility = Visibility.Collapsed;
+        SelectedCoverHoverOverlay.Visibility = Visibility.Collapsed;
         SelectedCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
         UpdateSelectedCoverFallback(work);
 
@@ -1996,6 +2040,476 @@ public sealed partial class MainPage : Page
         SelectedCoverInitialText.Text = work is null ? "ワーク" : LibraryWork.FormatWorkKind(work.WorkKind);
         SelectedCoverInitialText.FontSize = hasCover ? 48 : 42;
         SelectedCoverKindText.Text = "カバーなし";
+    }
+
+    private void SelectedCoverFrame_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (_SelectedWork is not null && EditCoverImageButton.IsEnabled)
+        {
+            SelectedCoverHoverOverlay.Visibility = Visibility.Visible;
+            EditCoverImageButton.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void SelectedCoverFrame_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        SelectedCoverHoverOverlay.Visibility = Visibility.Collapsed;
+        EditCoverImageButton.Visibility = Visibility.Collapsed;
+    }
+
+    private async void EditCoverImageButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_SelectedWork is not { } work)
+        {
+            return;
+        }
+
+        if (sender is Control control)
+        {
+            control.IsEnabled = false;
+        }
+
+        try
+        {
+            await ChangeWorkCoverImageAsync(work);
+        }
+        finally
+        {
+            if (sender is Control clickedControl)
+            {
+                clickedControl.IsEnabled = true;
+            }
+        }
+    }
+
+    private async Task ChangeWorkCoverImageAsync(LibraryWork work)
+    {
+        CoverArtImage? selectedCoverArt = null;
+        DiscMetadata? selectedMetadata = null;
+        var metadataOptions = new ObservableCollection<MetadataOption>(CreateMetadataOptions([]));
+        var searchBox = new TextBox
+        {
+            Text = work.WorkTitle,
+            PlaceholderText = "ワーク名、品番、クリエイターで検索"
+        };
+        var searchButton = new Button
+        {
+            Content = "検索",
+            MinWidth = 88
+        };
+        var searchProgress = new ProgressBar
+        {
+            Height = 3,
+            IsIndeterminate = true,
+            Visibility = Visibility.Collapsed
+        };
+        var statusText = new TextBlock
+        {
+            FontSize = 12,
+            Text = "登録時と同じ候補検索からカバーを選べます。",
+            TextWrapping = TextWrapping.Wrap
+        };
+        var metadataList = new ListView
+        {
+            Header = "メタデータ候補",
+            ItemsSource = metadataOptions,
+            ItemTemplate = CreateMetadataOptionTemplate(),
+            SelectionMode = ListViewSelectionMode.Single,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        var coverBox = new ComboBox
+        {
+            Header = "カバー候補",
+            ItemsSource = CreateCoverOptions([]),
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var coverPreviewImage = new Image
+        {
+            Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill
+        };
+        var coverPreviewStatusText = new TextBlock
+        {
+            FontSize = 12,
+            Text = "カバー候補を選択してください",
+            TextWrapping = TextWrapping.Wrap
+        };
+        var applyMetadataCheckBox = new CheckBox
+        {
+            Content = "ワーク名とクリエイターもこの候補で更新",
+            IsChecked = true,
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+        ContentDialog? dialog = null;
+        var dialogIsOpen = false;
+        var suppressMetadataSelectionChanged = false;
+
+        void UpdateCoverPreview(CoverArtImage? coverArt)
+        {
+            selectedCoverArt = coverArt;
+            coverPreviewImage.Source = coverArt is null
+                ? null
+                : new BitmapImage(coverArt.PreferredDisplayUri);
+            coverPreviewStatusText.Text = coverArt is null
+                ? "カバー候補を選択してください"
+                : $"{string.Join(", ", coverArt.Types.DefaultIfEmpty("画像"))} · {coverArt.PreferredDisplayUri.Host}";
+            if (dialog is not null)
+            {
+                dialog.IsPrimaryButtonEnabled = coverArt is not null;
+            }
+        }
+
+        async Task ApplyMetadataOptionAsync(MetadataOption option)
+        {
+            selectedMetadata = option.Metadata;
+            UpdateCoverPreview(null);
+            if (option.Metadata is null)
+            {
+                applyMetadataCheckBox.IsEnabled = false;
+                applyMetadataCheckBox.IsChecked = false;
+                coverBox.ItemsSource = CreateCoverOptions([]);
+                coverBox.SelectedIndex = 0;
+                return;
+            }
+
+            applyMetadataCheckBox.IsEnabled = true;
+            applyMetadataCheckBox.IsChecked = true;
+            coverPreviewStatusText.Text = "カバー候補を取得中";
+            await RefreshCoverOptionsAsync(option.Metadata, coverBox, cover =>
+            {
+                if (dialogIsOpen)
+                {
+                    UpdateCoverPreview(cover);
+                }
+            }, () => dialogIsOpen);
+        }
+
+        async Task SearchAsync()
+        {
+            var keyword = searchBox.Text.Trim();
+            if (keyword.Length == 0)
+            {
+                statusText.Text = "検索キーワードを入力してください。";
+                return;
+            }
+
+            searchButton.IsEnabled = false;
+            metadataList.IsEnabled = false;
+            searchProgress.Visibility = Visibility.Visible;
+            statusText.Text = "候補を検索中";
+            try
+            {
+                var progress = new Progress<string>(phase => statusText.Text = phase);
+                var candidates = await SearchExternalMetadataCandidatesForWorkAsync(work, keyword, progress);
+                if (!dialogIsOpen)
+                {
+                    return;
+                }
+
+                metadataOptions.Clear();
+                foreach (var option in CreateMetadataOptions(candidates))
+                {
+                    metadataOptions.Add(option);
+                }
+
+                var selectedOption = SelectDefaultMetadataOption(metadataOptions);
+                try
+                {
+                    suppressMetadataSelectionChanged = true;
+                    metadataList.SelectedItem = selectedOption;
+                }
+                finally
+                {
+                    suppressMetadataSelectionChanged = false;
+                }
+
+                metadataList.ScrollIntoView(selectedOption);
+                await ApplyMetadataOptionAsync(selectedOption);
+                statusText.Text = candidates.Count == 0
+                    ? "候補は見つかりませんでした。キーワードを変えて検索できます。"
+                    : $"{candidates.Count} 件の候補を読み込みました。";
+            }
+            catch (Exception ex)
+            {
+                statusText.Text = $"検索に失敗しました: {ex.Message}";
+            }
+            finally
+            {
+                searchProgress.Visibility = Visibility.Collapsed;
+                searchButton.IsEnabled = true;
+                metadataList.IsEnabled = true;
+            }
+        }
+
+        metadataList.SelectionChanged += async (_, _) =>
+        {
+            if (suppressMetadataSelectionChanged)
+            {
+                return;
+            }
+
+            if (metadataList.SelectedItem is MetadataOption option)
+            {
+                await ApplyMetadataOptionAsync(option);
+            }
+        };
+        coverBox.SelectionChanged += (_, _) =>
+        {
+            UpdateCoverPreview(coverBox.SelectedItem is CoverOption option ? option.Image : null);
+        };
+        searchBox.KeyDown += async (_, args) =>
+        {
+            if (args.Key != Windows.System.VirtualKey.Enter)
+            {
+                return;
+            }
+
+            args.Handled = true;
+            await SearchAsync();
+        };
+        searchButton.Click += async (_, _) => await SearchAsync();
+
+        var availableWidth = ActualWidth > 0 ? ActualWidth : 1100;
+        var availableHeight = ActualHeight > 0 ? ActualHeight : 720;
+        var dialogWidth = Math.Min(Math.Max(availableWidth - 120, 720), 1040);
+        var dialogHeight = Math.Min(Math.Max(availableHeight - 120, 500), 780);
+        var contentWidth = Math.Max(640, dialogWidth - 48);
+        var contentHeight = Math.Max(390, dialogHeight - 132);
+
+        var content = new Grid
+        {
+            Width = contentWidth,
+            Height = contentHeight,
+            RowSpacing = 12
+        };
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var searchGrid = new Grid { ColumnSpacing = 8 };
+        searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        searchGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        searchGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        searchGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        searchGrid.Children.Add(searchBox);
+        Grid.SetColumn(searchButton, 1);
+        searchGrid.Children.Add(searchButton);
+        Grid.SetRow(searchProgress, 1);
+        Grid.SetColumnSpan(searchProgress, 2);
+        searchGrid.Children.Add(searchProgress);
+        Grid.SetRow(statusText, 2);
+        Grid.SetColumnSpan(statusText, 2);
+        searchGrid.Children.Add(statusText);
+        content.Children.Add(searchGrid);
+
+        var mainGrid = new Grid { ColumnSpacing = 18 };
+        Grid.SetRow(mainGrid, 1);
+        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
+        mainGrid.Children.Add(metadataList);
+
+        var coverPanel = new Grid { RowSpacing = 8 };
+        coverPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        coverPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        coverPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var coverFrame = new Border
+        {
+            Width = 260,
+            Height = 260,
+            Background = new SolidColorBrush(Color.FromArgb(255, 35, 43, 46)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 82, 89, 92)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Child = new Grid
+            {
+                Children =
+                {
+                    new FontIcon
+                    {
+                        FontSize = 96,
+                        Glyph = "\uE8D6",
+                        Foreground = new SolidColorBrush(Color.FromArgb(160, 255, 255, 255))
+                    },
+                    coverPreviewImage
+                }
+            }
+        };
+        coverPanel.Children.Add(coverFrame);
+        Grid.SetRow(coverPreviewStatusText, 1);
+        coverPanel.Children.Add(coverPreviewStatusText);
+        Grid.SetRow(coverBox, 2);
+        coverPanel.Children.Add(coverBox);
+        Grid.SetRow(applyMetadataCheckBox, 3);
+        coverPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        coverPanel.Children.Add(applyMetadataCheckBox);
+        Grid.SetColumn(coverPanel, 1);
+        mainGrid.Children.Add(coverPanel);
+        content.Children.Add(mainGrid);
+
+        dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "カバー画像を変更",
+            Content = content,
+            PrimaryButtonText = "このカバーを設定",
+            SecondaryButtonText = "ローカル画像",
+            CloseButtonText = "キャンセル",
+            DefaultButton = ContentDialogButton.None,
+            IsPrimaryButtonEnabled = false,
+            MinWidth = dialogWidth,
+            MaxWidth = dialogWidth
+        };
+        dialog.Translation = new Vector3((float)Math.Max(0, (availableWidth - dialogWidth) / 2), 0, 0);
+        dialog.Resources["ContentDialogMinWidth"] = dialogWidth;
+        dialog.Resources["ContentDialogMaxWidth"] = dialogWidth;
+        dialog.Resources["ContentDialogMaxHeight"] = dialogHeight;
+        dialog.Opened += async (_, _) =>
+        {
+            dialogIsOpen = true;
+            await SearchAsync();
+        };
+        dialog.Closed += (_, _) =>
+        {
+            dialogIsOpen = false;
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.Secondary)
+        {
+            await ChangeWorkCoverImageFromLocalFileAsync(work);
+            return;
+        }
+
+        if (result == ContentDialogResult.Primary && selectedCoverArt is not null)
+        {
+            var metadataToApply = applyMetadataCheckBox.IsChecked == true ? selectedMetadata : null;
+            await ChangeWorkCoverImageFromCandidateAsync(work, selectedCoverArt, metadataToApply);
+        }
+    }
+
+    private async Task ChangeWorkCoverImageFromLocalFileAsync(LibraryWork work)
+    {
+        var picker = new FileOpenPicker
+        {
+            SuggestedStartLocation = PickerLocationId.PicturesLibrary
+        };
+        picker.FileTypeFilter.Add(".jpg");
+        picker.FileTypeFilter.Add(".jpeg");
+        picker.FileTypeFilter.Add(".png");
+        picker.FileTypeFilter.Add(".webp");
+        InitializePicker(picker);
+
+        var file = await picker.PickSingleFileAsync();
+        if (file is null)
+        {
+            return;
+        }
+
+        await SaveWorkCoverImageFromPathAsync(work, file.Path);
+    }
+
+    private async Task ChangeWorkCoverImageFromCandidateAsync(
+        LibraryWork work,
+        CoverArtImage coverArt,
+        DiscMetadata? metadataToApply)
+    {
+        string? tempDirectory = null;
+        try
+        {
+            SetStatus("カバー画像を取得中");
+            tempDirectory = Path.Combine(Path.GetTempPath(), "Audixa", "cover-edit", Guid.NewGuid().ToString("n"));
+            var downloadedPath = await _coverArtService.DownloadPreferredAsync(coverArt, tempDirectory);
+            await SaveWorkCoverImageFromPathAsync(work, downloadedPath, metadataToApply);
+        }
+        finally
+        {
+            if (tempDirectory is not null && Directory.Exists(tempDirectory))
+            {
+                Directory.Delete(tempDirectory, recursive: true);
+            }
+        }
+    }
+
+    private async Task SaveWorkCoverImageFromPathAsync(
+        LibraryWork work,
+        string sourcePath,
+        DiscMetadata? metadataToApply = null)
+    {
+        var originalCoverPath = work.CoverAssetPath;
+        var originalWorkTitle = work.WorkTitle;
+        var originalCreatorName = work.CreatorName;
+        var originalCreators = work.Creators
+            .Select(creator => new LibraryCreator
+            {
+                Id = creator.Id,
+                Name = creator.Name
+            })
+            .ToList();
+        LibraryAsset? addedAsset = null;
+        string? copiedCoverPath = null;
+
+        try
+        {
+            var workDirectory = _libraryStore.CreateWorkDirectory(work.Id);
+            var nextCoverIndex = work.Assets.Count(asset => asset.Kind == "cover_image") + 1;
+            copiedCoverPath = CopyImportAsset(sourcePath, workDirectory, "cover_image", nextCoverIndex);
+            addedAsset = LocalAssetFactory.Create(work, copiedCoverPath, "cover_image", nextCoverIndex);
+            work.Assets.Add(addedAsset);
+            work.CoverAssetPath = copiedCoverPath;
+            if (metadataToApply is not null)
+            {
+                ApplyCoverMetadata(work, metadataToApply);
+            }
+
+            await _libraryStore.SaveAsync(_works);
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
+            RefreshRecentWorkBindings();
+            SelectWork(work);
+            if (ReferenceEquals(_NowPlayingWork, work))
+            {
+                NowPlayingCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
+            }
+
+            SetStatus("カバー画像を変更しました");
+        }
+        catch (Exception ex)
+        {
+            work.CoverAssetPath = originalCoverPath;
+            work.WorkTitle = originalWorkTitle;
+            work.CreatorName = originalCreatorName;
+            work.Creators = new ObservableCollection<LibraryCreator>(originalCreators);
+            if (addedAsset is not null)
+            {
+                work.Assets.Remove(addedAsset);
+            }
+
+            if (!string.IsNullOrWhiteSpace(copiedCoverPath) && File.Exists(copiedCoverPath))
+            {
+                File.Delete(copiedCoverPath);
+            }
+
+            SelectWork(work);
+            await ShowErrorAsync("カバー画像を変更できませんでした", ex.Message);
+        }
+    }
+
+    private static void ApplyCoverMetadata(LibraryWork work, DiscMetadata metadata)
+    {
+        if (!string.IsNullOrWhiteSpace(metadata.WorkTitle))
+        {
+            work.WorkTitle = metadata.WorkTitle.Trim();
+        }
+
+        var creatorName = metadata.CreatorName.Trim();
+        if (!string.IsNullOrWhiteSpace(creatorName))
+        {
+            work.CreatorName = creatorName;
+            work.Creators = new ObservableCollection<LibraryCreator>(
+                creatorName.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(name => new LibraryCreator { Name = name })
+                    .DefaultIfEmpty(new LibraryCreator { Name = creatorName }));
+        }
     }
 
     private async void EditWorkMetadataButton_Click(object sender, RoutedEventArgs e)
