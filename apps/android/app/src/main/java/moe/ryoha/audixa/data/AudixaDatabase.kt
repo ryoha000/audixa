@@ -516,7 +516,7 @@ interface CatalogDao {
     @Query("SELECT * FROM assets WHERE id = :assetId")
     suspend fun getAsset(assetId: String): AssetEntity?
 
-    @Query("SELECT * FROM assets ORDER BY workId, kind, id")
+    @Query("SELECT * FROM assets ORDER BY CASE WHEN kind = 'cover_image' THEN 0 ELSE 1 END, workId, id")
     suspend fun getAllAssets(): List<AssetEntity>
 
     @Query("SELECT * FROM assets WHERE localPath IS NOT NULL ORDER BY lastAccessedAt ASC")

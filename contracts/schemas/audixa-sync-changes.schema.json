@@ -7,6 +7,7 @@
   "required": ["latestSeq", "changes", "entities"],
   "properties": {
     "latestSeq": {
+      "description": "Cursor sequence for this returned page. Clients should pass this value as the next since value until no changes are returned.",
       "type": "integer",
       "minimum": 0
     },

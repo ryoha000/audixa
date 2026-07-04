@@ -74,6 +74,7 @@ const jsonHeaders = {
 };
 
 const tokenLifetimeSeconds = 60 * 60 * 24 * 90;
+const selectByIdsChunkSize = 90;
 const workKindValues = new Set(["music", "spoken_word", "drama", "asmr", "audiobook", "sound_effect", "other"]);
 const sourceKindValues = new Set(["cd", "local_files", "dlsite", "dmm", "other"]);
 
@@ -170,7 +171,7 @@ async function getSyncChanges(url: URL, env: Env): Promise<Response> {
   ).bind(since).all<SyncChangeRow>();
 
   const rows = changes.results ?? [];
-  const latestSeq = await getLatestSeq(env);
+  const latestSeq = rows.length === 0 ? await getLatestSeq(env) : rows[rows.length - 1].seq;
   const ids = collectUpsertIds(rows);
   const entities = {
     works: await selectByIds(env, "works", "id", ids.works),
@@ -505,9 +506,14 @@ function collectUpsertIds(changes: SyncChangeRow[]) {
 async function selectByIds(env: Env, tableName: string, columnName: string, ids: Set<string>): Promise<Record<string, unknown>[]> {
   if (ids.size === 0) return [];
   const values = Array.from(ids);
-  const placeholders = values.map(() => "?").join(", ");
-  const result = await env.AUDIXA_DB.prepare(`SELECT * FROM ${tableName} WHERE ${columnName} IN (${placeholders})`).bind(...values).all();
-  return (result.results ?? []).map(toCamel);
+  const rows: Record<string, unknown>[] = [];
+  for (let index = 0; index < values.length; index += selectByIdsChunkSize) {
+    const chunk = values.slice(index, index + selectByIdsChunkSize);
+    const placeholders = chunk.map(() => "?").join(", ");
+    const result = await env.AUDIXA_DB.prepare(`SELECT * FROM ${tableName} WHERE ${columnName} IN (${placeholders})`).bind(...chunk).all();
+    rows.push(...(result.results ?? []).map(toCamel));
+  }
+  return rows;
 }
 
 async function selectWorkCreators(env: Env, ids: Set<string>): Promise<Record<string, unknown>[]> {

@@ -17,6 +17,33 @@ import moe.ryoha.audixa.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class CatalogSyncWorkProgress(
+    val workId: String,
+    val title: String,
+    val totalTracks: Int,
+    val completedTracks: Int,
+    val totalBytes: Long,
+    val completedBytes: Long,
+    val progress: Float
+)
+
+data class CatalogSyncProgress(
+    val completedAssets: Int,
+    val totalAssets: Int,
+    val completedBytes: Long,
+    val totalBytes: Long,
+    val works: List<CatalogSyncWorkProgress>
+) {
+    val progress: Float =
+        if (totalBytes > 0L) {
+            (completedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        } else if (totalAssets > 0) {
+            (completedAssets.toFloat() / totalAssets.toFloat()).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+}
+
 class CatalogRepository(
     private val context: Context,
     private val database: AudixaDatabase = AudixaDatabase.get(context)
@@ -24,7 +51,7 @@ class CatalogRepository(
     private val prefs = context.getSharedPreferences("audixa_device", Context.MODE_PRIVATE)
     private val dao = database.catalogDao()
 
-    suspend fun sync(): SyncStateEntity {
+    suspend fun sync(onProgress: (CatalogSyncProgress) -> Unit = {}): SyncStateEntity {
         val startedAt = System.currentTimeMillis()
         dao.upsertSyncState(
             (dao.getSyncState() ?: SyncStateEntity()).copy(
@@ -35,10 +62,16 @@ class CatalogRepository(
 
         return try {
             ensureDeviceToken()
-            val lastSeq = dao.getSyncState()?.lastSeq ?: 0
-            val response = CatalogJson.parseSyncChanges(get("/v1/sync/changes?since=$lastSeq"))
-            database.applySyncChanges(response, startedAt)
-            downloadAllAssets()
+            var lastSeq = dao.getSyncState()?.lastSeq ?: 0
+            while (true) {
+                val response = CatalogJson.parseSyncChanges(get("/v1/sync/changes?since=$lastSeq"))
+                if (response.changes.isEmpty() || response.latestSeq <= lastSeq) {
+                    break
+                }
+                database.applySyncChanges(response, startedAt)
+                lastSeq = response.latestSeq
+            }
+            downloadAllAssets(onProgress)
             val completed = (dao.getSyncState() ?: SyncStateEntity()).copy(
                 lastSyncFinishedAt = System.currentTimeMillis(),
                 lastError = null
@@ -305,7 +338,7 @@ class CatalogRepository(
         return downloadAsset(asset, getGoogleDriveAccessToken())
     }
 
-    private suspend fun downloadAsset(asset: AssetEntity, accessToken: String): File {
+    private suspend fun downloadAsset(asset: AssetEntity, accessToken: String, onBytesDownloaded: (Long) -> Unit = {}): File {
         asset.localPath?.let { path ->
             val cached = File(path)
             if (cached.exists()) {
@@ -316,6 +349,11 @@ class CatalogRepository(
 
         val target = targetFileFor(asset).also {
             it.parentFile?.mkdirs()
+        }
+        if (target.isCompleteCachedFile(asset)) {
+            val now = System.currentTimeMillis()
+            dao.markAssetCached(asset.id, target.absolutePath, asset.cachedAt ?: now, now)
+            return target
         }
         withContext(Dispatchers.IO) {
             val encodedFileId = java.net.URLEncoder.encode(asset.driveFileId, Charsets.UTF_8.name())
@@ -329,7 +367,15 @@ class CatalogRepository(
                     error("Asset download failed: HTTP ${connection.responseCode}")
                 }
                 connection.inputStream.use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(512 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            onBytesDownloaded(read.toLong())
+                        }
+                    }
                 }
             } finally {
                 connection.disconnect()
@@ -341,13 +387,90 @@ class CatalogRepository(
         return target
     }
 
-    private suspend fun downloadAllAssets() {
+    private suspend fun downloadAllAssets(onProgress: (CatalogSyncProgress) -> Unit) {
         ensureDeviceToken()
         val accessToken = getGoogleDriveAccessToken()
-        for (asset in dao.getAllAssets()) {
-            downloadAsset(asset, accessToken)
+        val assets = dao.getAllAssets()
+        val works = dao.getWorks().associateBy { it.id }
+        val progressByAsset = assets.associate { asset ->
+            val cached = resolvedCachedFile(asset)
+            asset.id to (cached?.length()?.takeIf { it > 0L } ?: 0L)
+        }.toMutableMap()
+
+        fun report() {
+            val completedBytes = progressByAsset.values.sum()
+            val completedAssets = assets.count { asset ->
+                val completed = progressByAsset[asset.id] ?: 0L
+                completed >= asset.byteLength.coerceAtLeast(1L)
+            }
+            val workProgress = assets
+                .groupBy { it.workId }
+                .mapNotNull { (workId, workAssets) ->
+                    val work = works[workId] ?: return@mapNotNull null
+                    val audioAssets = workAssets.filter { it.kind == "audio" }
+                    val totalTracks = audioAssets.size.coerceAtLeast(work.trackCount).coerceAtLeast(1)
+                    val completedTracks = audioAssets.count { asset ->
+                        val completed = progressByAsset[asset.id] ?: 0L
+                        completed >= asset.byteLength.coerceAtLeast(1L)
+                    }.coerceIn(0, totalTracks)
+                    val totalBytes = workAssets.sumOf { it.byteLength.coerceAtLeast(0L) }.coerceAtLeast(1L)
+                    val completedWorkBytes = workAssets.sumOf { asset -> (progressByAsset[asset.id] ?: 0L).coerceAtMost(asset.byteLength.coerceAtLeast(0L)) }
+                    CatalogSyncWorkProgress(
+                        workId = workId,
+                        title = work.title,
+                        totalTracks = totalTracks,
+                        completedTracks = completedTracks,
+                        totalBytes = totalBytes,
+                        completedBytes = completedWorkBytes,
+                        progress = (completedWorkBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+                    )
+                }
+                .sortedWith(compareBy<CatalogSyncWorkProgress> { it.progress >= 1f }.thenByDescending { it.totalBytes })
+
+            onProgress(
+                CatalogSyncProgress(
+                    completedAssets = completedAssets,
+                    totalAssets = assets.size,
+                    completedBytes = completedBytes,
+                    totalBytes = assets.sumOf { it.byteLength.coerceAtLeast(0L) },
+                    works = workProgress
+                )
+            )
+        }
+
+        report()
+        for (asset in assets) {
+            val cached = resolvedCachedFile(asset)
+            if (cached != null) {
+                val now = System.currentTimeMillis()
+                dao.markAssetCached(asset.id, cached.absolutePath, asset.cachedAt ?: now, now)
+                progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(cached.length())
+                report()
+                continue
+            }
+
+            var downloadedBytes = 0L
+            downloadAsset(asset, accessToken) { bytes ->
+                downloadedBytes += bytes
+                progressByAsset[asset.id] = downloadedBytes.coerceAtMost(asset.byteLength.coerceAtLeast(downloadedBytes))
+                report()
+            }
+            progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(downloadedBytes)
+            report()
         }
     }
+
+    private fun resolvedCachedFile(asset: AssetEntity): File? {
+        asset.localPath?.let { path ->
+            val file = File(path)
+            if (file.isCompleteCachedFile(asset)) return file
+        }
+        val target = targetFileFor(asset)
+        return target.takeIf { it.isCompleteCachedFile(asset) }
+    }
+
+    private fun File.isCompleteCachedFile(asset: AssetEntity): Boolean =
+        exists() && length() > 0L && (asset.byteLength <= 0L || length() >= asset.byteLength)
 
     private fun targetFileFor(asset: AssetEntity): File =
         if (asset.kind == "cover_image") {

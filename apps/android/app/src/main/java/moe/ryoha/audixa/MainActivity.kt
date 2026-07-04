@@ -109,6 +109,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -118,6 +119,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -241,12 +243,21 @@ class MainActivity : ComponentActivity() {
                             viewModel.reportPlaybackError("Google Drive接続に失敗しました: ${error.message ?: error.javaClass.simpleName}")
                         }
                 }
-                val connectDrive = {
-                    val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                val driveSignInOptions = remember {
+                    GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
                         .requestEmail()
                         .requestScopes(Scope("https://www.googleapis.com/auth/drive.file"))
                         .build()
-                    driveSignInLauncher.launch(GoogleSignIn.getClient(context, options).signInIntent)
+                }
+                val driveSignInClient = remember(context, driveSignInOptions) {
+                    GoogleSignIn.getClient(context, driveSignInOptions)
+                }
+                val connectDrive = {
+                    driveAccountEmail = null
+                    driveSignInClient.signOut().addOnCompleteListener {
+                        driveSignInLauncher.launch(driveSignInClient.signInIntent)
+                    }
+                    Unit
                 }
                 AudixaHome(
                     viewModel = viewModel,
@@ -281,6 +292,8 @@ private enum class ButtonTone {
     Secondary,
     Ghost
 }
+
+private val LocalCoverRefreshKey = staticCompositionLocalOf { 0L }
 
 private enum class ActiveDialog {
     None,
@@ -319,74 +332,76 @@ fun AudixaHome(
             delay(500)
         }
     }
-    AudixaHomeContent(
-        modifier = modifier,
-        state = uiState,
-        playerState = playerUiState,
-        onSync = viewModel::sync,
-        onPreviewSyncUi = viewModel::previewSyncUi,
-        onPauseSync = viewModel::pauseSync,
-        onResumeSync = viewModel::resumeSync,
-        onRetrySync = viewModel::retrySync,
-        driveAccountEmail = driveAccountEmail,
-        onConnectDrive = onConnectDrive,
-        onSetQuery = viewModel::setQuery,
-        onToggleFilter = viewModel::toggleFilter,
-        onSelectSmartCollection = viewModel::selectSmartCollection,
-        onSelectWork = viewModel::selectWork,
-        onSelectCreator = viewModel::selectCreator,
-        onQueueFilteredWorks = viewModel::queueFilteredWorks,
-        onQueueSelectedWork = viewModel::queueSelectedWork,
-        onMoveQueueTrack = viewModel::moveQueueTrack,
-        onPlay = { track -> viewModel.playTrack(track, onPlayTrack) },
-        onPlayLibraryTrack = { track -> viewModel.playLibraryTrack(track, onPlayTrack) },
-        onPlaySelected = { viewModel.playSelected(onPlayTrack) },
-        onFavorite = viewModel::toggleFavorite,
-        onQueueWork = viewModel::queueWork,
-        onQueueTrack = viewModel::queueTrack,
-        onPauseSave = { viewModel.pauseCurrent(onCurrentPosition(), onPause) },
-        onSavePosition = { viewModel.saveCurrentPosition(onCurrentPosition()) },
-        onSeekRelative = { deltaMs ->
-            onSeekRelative(deltaMs)
-            viewModel.saveCurrentPosition(onCurrentPosition())
-        },
-        onPlayNext = { viewModel.playNext(onCurrentPosition(), onPlayTrack) },
-        onSleepTimer = { minutes -> viewModel.setSleepTimer(minutes, onPause) },
-        onResumePlayback = { viewModel.resumeCurrent(onResumePlayback, onPlayTrack) },
-        onPreviousOrRestart = { viewModel.playPreviousOrRestart(onCurrentPosition(), onSeekToStart, onPlayTrack) },
-        onPlayWork = { workId -> viewModel.playWork(workId, onPlayTrack) },
-        onPlayWorkFromTrack = { workId, trackId -> viewModel.playWorkFromTrack(workId, trackId, onPlayTrack) },
-        onPlayCreatorFromTrack = { creatorId, trackId -> viewModel.playCreatorFromTrack(creatorId, trackId, onPlayTrack) },
-        onSetLibraryDisplayUnit = viewModel::setLibraryDisplayUnit,
-        onSetLibrarySortMode = viewModel::setLibrarySortMode,
-        onSetLibraryLayoutPreset = viewModel::setLibraryLayoutPreset,
-        onSetSkipInterval = viewModel::setSkipIntervalSeconds,
-        onSetPlaybackSpeed = { speed ->
-            onSetPlaybackSpeed(speed)
-            viewModel.setPlaybackSpeed(speed)
-        },
-        onSetResumeBehavior = viewModel::setResumeBehavior,
-        onSetThemeMode = viewModel::setThemeMode,
-        onSetListDensity = viewModel::setListDensity,
-        onSetArtworkSize = viewModel::setArtworkSize,
-        onSetExplicitContent = viewModel::setExplicitContent,
-        onSetAutoUpdateMetadata = viewModel::setAutoUpdateMetadata,
-        onClearCachedAssets = viewModel::clearCachedAssets,
-        onOpenWorkEditor = viewModel::openWorkEditor,
-        onCloseWorkEditor = viewModel::closeWorkEditor,
-        onSetEditTitle = viewModel::setEditTitle,
-        onSetEditKind = viewModel::setEditKind,
-        onSetEditTags = viewModel::setEditTags,
-        onSetEditSearchKeyword = viewModel::setEditSearchKeyword,
-        onSetEditCoverImageUri = viewModel::setEditCoverImageUri,
-        onSetEditCreatorName = viewModel::setEditCreatorName,
-        onAddEditCreator = viewModel::addEditCreator,
-        onRemoveEditCreator = viewModel::removeEditCreator,
-        onSetEditTrackTitle = viewModel::setEditTrackTitle,
-        onSearchEditMetadata = viewModel::searchEditMetadata,
-        onApplyMetadataCandidate = viewModel::applyMetadataCandidate,
-        onSaveWorkEdit = viewModel::saveWorkEdit
-    )
+    CompositionLocalProvider(LocalCoverRefreshKey provides uiState.coverRefreshKey) {
+        AudixaHomeContent(
+            modifier = modifier,
+            state = uiState,
+            playerState = playerUiState,
+            onSync = viewModel::sync,
+            onPreviewSyncUi = viewModel::previewSyncUi,
+            onPauseSync = viewModel::pauseSync,
+            onResumeSync = viewModel::resumeSync,
+            onRetrySync = viewModel::retrySync,
+            driveAccountEmail = driveAccountEmail,
+            onConnectDrive = onConnectDrive,
+            onSetQuery = viewModel::setQuery,
+            onToggleFilter = viewModel::toggleFilter,
+            onSelectSmartCollection = viewModel::selectSmartCollection,
+            onSelectWork = viewModel::selectWork,
+            onSelectCreator = viewModel::selectCreator,
+            onQueueFilteredWorks = viewModel::queueFilteredWorks,
+            onQueueSelectedWork = viewModel::queueSelectedWork,
+            onMoveQueueTrack = viewModel::moveQueueTrack,
+            onPlay = { track -> viewModel.playTrack(track, onPlayTrack) },
+            onPlayLibraryTrack = { track -> viewModel.playLibraryTrack(track, onPlayTrack) },
+            onPlaySelected = { viewModel.playSelected(onPlayTrack) },
+            onFavorite = viewModel::toggleFavorite,
+            onQueueWork = viewModel::queueWork,
+            onQueueTrack = viewModel::queueTrack,
+            onPauseSave = { viewModel.pauseCurrent(onCurrentPosition(), onPause) },
+            onSavePosition = { viewModel.saveCurrentPosition(onCurrentPosition()) },
+            onSeekRelative = { deltaMs ->
+                onSeekRelative(deltaMs)
+                viewModel.saveCurrentPosition(onCurrentPosition())
+            },
+            onPlayNext = { viewModel.playNext(onCurrentPosition(), onPlayTrack) },
+            onSleepTimer = { minutes -> viewModel.setSleepTimer(minutes, onPause) },
+            onResumePlayback = { viewModel.resumeCurrent(onResumePlayback, onPlayTrack) },
+            onPreviousOrRestart = { viewModel.playPreviousOrRestart(onCurrentPosition(), onSeekToStart, onPlayTrack) },
+            onPlayWork = { workId -> viewModel.playWork(workId, onPlayTrack) },
+            onPlayWorkFromTrack = { workId, trackId -> viewModel.playWorkFromTrack(workId, trackId, onPlayTrack) },
+            onPlayCreatorFromTrack = { creatorId, trackId -> viewModel.playCreatorFromTrack(creatorId, trackId, onPlayTrack) },
+            onSetLibraryDisplayUnit = viewModel::setLibraryDisplayUnit,
+            onSetLibrarySortMode = viewModel::setLibrarySortMode,
+            onSetLibraryLayoutPreset = viewModel::setLibraryLayoutPreset,
+            onSetSkipInterval = viewModel::setSkipIntervalSeconds,
+            onSetPlaybackSpeed = { speed ->
+                onSetPlaybackSpeed(speed)
+                viewModel.setPlaybackSpeed(speed)
+            },
+            onSetResumeBehavior = viewModel::setResumeBehavior,
+            onSetThemeMode = viewModel::setThemeMode,
+            onSetListDensity = viewModel::setListDensity,
+            onSetArtworkSize = viewModel::setArtworkSize,
+            onSetExplicitContent = viewModel::setExplicitContent,
+            onSetAutoUpdateMetadata = viewModel::setAutoUpdateMetadata,
+            onClearCachedAssets = viewModel::clearCachedAssets,
+            onOpenWorkEditor = viewModel::openWorkEditor,
+            onCloseWorkEditor = viewModel::closeWorkEditor,
+            onSetEditTitle = viewModel::setEditTitle,
+            onSetEditKind = viewModel::setEditKind,
+            onSetEditTags = viewModel::setEditTags,
+            onSetEditSearchKeyword = viewModel::setEditSearchKeyword,
+            onSetEditCoverImageUri = viewModel::setEditCoverImageUri,
+            onSetEditCreatorName = viewModel::setEditCreatorName,
+            onAddEditCreator = viewModel::addEditCreator,
+            onRemoveEditCreator = viewModel::removeEditCreator,
+            onSetEditTrackTitle = viewModel::setEditTrackTitle,
+            onSearchEditMetadata = viewModel::searchEditMetadata,
+            onApplyMetadataCandidate = viewModel::applyMetadataCandidate,
+            onSaveWorkEdit = viewModel::saveWorkEdit
+        )
+    }
 }
 
 @Composable
@@ -4032,7 +4047,7 @@ private fun SyncStatusPanel(
     onOpenWork: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val data = remember(state.workRows, state.syncState, state.isSyncing, state.isSyncPaused, state.syncProgress) {
+    val data = remember(state.workRows, state.syncState, state.isSyncing, state.isSyncPaused, state.syncProgress, state.syncTransferProgress) {
         state.syncPanelData()
     }
     var downloadingExpanded by rememberSaveable { mutableStateOf(true) }
@@ -4213,11 +4228,13 @@ private fun SyncAccordionSection(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                if (expanded) "⌄" else "›",
+                "›",
                 color = AudixaMuted,
                 style = MaterialTheme.typography.titleLarge,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.width(22.dp)
+                modifier = Modifier
+                    .width(22.dp)
+                    .graphicsLayer(rotationZ = if (expanded) 90f else 0f)
             )
         }
         if (expanded) {
@@ -4323,11 +4340,24 @@ private fun SyncDivider() {
 }
 
 private fun AudixaUiState.syncPanelData(): SyncPanelData {
-    val progress = syncProgress ?: when {
-        isSyncPaused -> 0.42f
-        isSyncing -> 0.42f
-        else -> 1f
+    syncTransferProgress?.let { transfer ->
+        val activeRows = transfer.works.filter { it.progress < 1f }
+        val downloadingRows = activeRows.filter { it.completedBytes > 0L }.take(3)
+            .ifEmpty { activeRows.take(3) }
+        val activeIds = downloadingRows.map { it.workId }.toSet()
+        val queuedRows = activeRows.filterNot { it.workId in activeIds }.take(3)
+        return SyncPanelData(
+            progress = transfer.progress,
+            completedItems = transfer.completedAssets,
+            totalItems = transfer.totalAssets.coerceAtLeast(1),
+            downloading = downloadingRows.map { it.toSyncTransferWork() },
+            uploading = emptyList(),
+            queued = queuedRows.map { it.toSyncTransferWork() },
+            issue = syncState?.lastError?.let { SyncIssueWork(null, "同期リクエスト", "失敗しました。タップで再試行") }
+        )
     }
+
+    val progress = syncProgress ?: if (isSyncing || isSyncPaused) 0f else 1f
     val totalWorks = workRows.size.coerceAtLeast(1)
     val totalTracks = workRows.sumOf { it.work.trackCount.coerceAtLeast(1) }.coerceAtLeast(totalWorks)
     val totalItems = (totalWorks + totalTracks).coerceAtLeast(1)
@@ -4353,18 +4383,6 @@ private fun AudixaUiState.syncPanelData(): SyncPanelData {
         )
     }
 
-    val downloadingRows = workRows.take(2)
-    val uploadingRows = workRows
-        .filterNot { row -> downloadingRows.any { it.work.id == row.work.id } }
-        .filter { it.inProgress || it.favorite }
-        .take(1)
-        .ifEmpty {
-            workRows
-                .filterNot { row -> downloadingRows.any { it.work.id == row.work.id } }
-                .take(1)
-        }
-    val activeIds = (downloadingRows + uploadingRows).map { it.work.id }.toSet()
-    val queuedRows = workRows.filterNot { it.work.id in activeIds }.take(3)
     val issueRow = syncState?.lastError?.let {
         val row = workRows.firstOrNull()
         SyncIssueWork(
@@ -4378,10 +4396,23 @@ private fun AudixaUiState.syncPanelData(): SyncPanelData {
         progress = progress,
         completedItems = completedItems,
         totalItems = totalItems,
-        downloading = downloadingRows.mapIndexed { index, row -> row.toSyncTransferWork((progress + index * 0.12f).coerceIn(0.18f, 0.86f)) },
-        uploading = uploadingRows.mapIndexed { index, row -> row.toSyncTransferWork((progress - 0.10f + index * 0.08f).coerceIn(0.16f, 0.72f)) },
-        queued = queuedRows.map { row -> row.toSyncTransferWork(0f) },
+        downloading = emptyList(),
+        uploading = emptyList(),
+        queued = emptyList(),
         issue = issueRow
+    )
+}
+
+private fun moe.ryoha.audixa.data.CatalogSyncWorkProgress.toSyncTransferWork(): SyncTransferWork {
+    val totalMegabytes = totalBytes.toMegabytes().coerceAtLeast(1)
+    return SyncTransferWork(
+        workId = workId,
+        title = title,
+        trackCount = totalTracks.coerceAtLeast(1),
+        completedTracks = completedTracks.coerceIn(0, totalTracks.coerceAtLeast(1)),
+        totalMegabytes = totalMegabytes,
+        completedMegabytes = completedBytes.toMegabytes().coerceIn(0, totalMegabytes),
+        progress = progress
     )
 }
 
@@ -4400,6 +4431,9 @@ private fun WorkSearchRow.toSyncTransferWork(progress: Float): SyncTransferWork 
         progress = progress
     )
 }
+
+private fun Long.toMegabytes(): Int =
+    (this / (1024L * 1024L)).toInt()
 
 private fun SyncPanelData.syncDetailLabel(paused: Boolean): String {
     val percent = (progress * 100).roundToInt().coerceIn(0, 100)
@@ -4441,6 +4475,7 @@ private fun CoverArt(
     fallbackText: String? = null
 ) {
     val context = LocalContext.current
+    val coverRefreshKey = LocalCoverRefreshKey.current
     val localCoverFiles = remember(workId) {
         workId?.let(context::workCoverFiles) ?: emptyList()
     }
@@ -4451,7 +4486,7 @@ private fun CoverArt(
             "${file.absolutePath}:missing"
         }
     }
-    val coverBitmap = remember(workId, localCoverStamp) {
+    val coverBitmap = remember(workId, localCoverStamp, coverRefreshKey) {
         workId?.let {
             runCatching {
                 context.assets.open("covers/$it/front.jpg").use { input ->

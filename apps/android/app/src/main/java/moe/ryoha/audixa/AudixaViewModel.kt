@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import moe.ryoha.audixa.data.BookmarkRow
 import moe.ryoha.audixa.data.CatalogRepository
+import moe.ryoha.audixa.data.CatalogSyncProgress
 import moe.ryoha.audixa.data.Creator
 import moe.ryoha.audixa.data.CreatorEntity
 import moe.ryoha.audixa.data.CreatorLibraryRow
@@ -273,6 +274,8 @@ data class AudixaUiState(
     val isSyncing: Boolean = false,
     val isSyncPaused: Boolean = false,
     val syncProgress: Float? = null,
+    val syncTransferProgress: CatalogSyncProgress? = null,
+    val coverRefreshKey: Long = 0,
     val isPreparingPlayback: Boolean = false,
     val status: String = "未同期",
     val syncState: SyncStateEntity? = null,
@@ -601,20 +604,31 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     fun sync() {
         if (syncJob?.isActive == true) return
         syncJob = viewModelScope.launch {
-            updateAppAndPlayer { it.copy(isSyncing = true, isSyncPaused = false, syncProgress = null, status = "同期中") }
+            updateAppAndPlayer { it.copy(isSyncing = true, isSyncPaused = false, syncProgress = null, syncTransferProgress = null, status = "同期中") }
             try {
-                val state = repository.sync()
+                val state = repository.sync { progress ->
+                    updateAppAndPlayer {
+                        it.copy(
+                            syncProgress = progress.progress,
+                            syncTransferProgress = progress,
+                            coverRefreshKey = progress.completedAssets.toLong(),
+                            status = "同期中 ${((progress.progress * 100).roundToInt()).coerceIn(0, 100)}%"
+                        )
+                    }
+                }
                 updateAppAndPlayer {
                     it.copy(
                         isSyncing = false,
                         isSyncPaused = false,
                         syncProgress = null,
+                        syncTransferProgress = null,
+                        coverRefreshKey = it.coverRefreshKey + 1,
                         syncState = state,
                         status = state.lastError ?: "同期完了"
                     )
                 }
             } catch (_: CancellationException) {
-                updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, status = "同期を一時停止") }
+                updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, syncTransferProgress = null, status = "同期を一時停止") }
             }
         }
     }
@@ -664,10 +678,10 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun pauseSync() {
         if (syncJob?.isActive == true) {
-            updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, status = "同期を一時停止") }
+            updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, syncTransferProgress = null, status = "同期を一時停止") }
             syncJob?.cancel()
         } else if (_uiState.value.isSyncing) {
-            updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, status = "同期を一時停止") }
+            updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, syncTransferProgress = null, status = "同期を一時停止") }
         }
     }
 
