@@ -301,7 +301,10 @@ public sealed class LibraryTrack
     public ObservableCollection<LibraryBookmark> Bookmarks { get; set; } = [];
 
     [JsonIgnore]
-    public string DiscTrackNumberText => $"DISC{DiscNumber}-{TrackNumber:00}";
+    public bool ShowDiscNumber { get; set; }
+
+    [JsonIgnore]
+    public string DiscTrackNumberText => ShowDiscNumber ? $"DISC{DiscNumber}-{TrackNumber:00}" : TrackNumber.ToString("00");
 
     public string DurationText
     {

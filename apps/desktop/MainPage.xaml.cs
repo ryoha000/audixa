@@ -377,17 +377,16 @@ public sealed partial class MainPage : Page
 
     private async Task<bool> ShowLocalFileImportPreviewAsync(LocalFileImportPlan importPlan)
     {
-        var previews = importPlan.AudioFiles
-            .Select(track => new LocalImportTrackPreview(
-                track.DiscNumber,
-                track.TrackNumber,
-                track.Title,
-                Path.GetFileName(track.Path)))
-            .ToList();
         var discCount = importPlan.AudioFiles
             .Select(track => track.DiscNumber)
             .Distinct()
             .Count();
+        var previews = importPlan.AudioFiles
+            .Select(track => new LocalImportTrackPreview(
+                track.TrackNumber,
+                track.Title,
+                Path.GetFileNameWithoutExtension(track.Path)))
+            .ToList();
 
         var availableWidth = ActualWidth > 0 ? ActualWidth : 1100;
         var availableHeight = ActualHeight > 0 ? ActualHeight : 720;
@@ -450,6 +449,7 @@ public sealed partial class MainPage : Page
             MinWidth = dialogWidth,
             MaxWidth = dialogWidth
         };
+        dialog.Translation = new Vector3((float)Math.Max(0, (availableWidth - dialogWidth) / 2), 0, 0);
         dialog.Resources["ContentDialogMinWidth"] = dialogWidth;
         dialog.Resources["ContentDialogMaxWidth"] = dialogWidth;
         dialog.Resources["ContentDialogMaxHeight"] = dialogHeight;
@@ -1867,6 +1867,15 @@ public sealed partial class MainPage : Page
         return string.Join(" · ", parts);
     }
 
+    private static bool HasMultipleDiscs(IEnumerable<LibraryTrack> tracks)
+    {
+        return tracks
+            .Select(track => track.DiscNumber)
+            .Distinct()
+            .Skip(1)
+            .Any();
+    }
+
     private void SelectWork(LibraryWork? work)
     {
         _SelectedWork = work;
@@ -1914,6 +1923,12 @@ public sealed partial class MainPage : Page
         ShufflePlaybackButton.IsEnabled = work.Tracks.Count > 0;
         SelectedCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
         UpdateSelectedCoverFallback(work);
+
+        var showDiscNumber = HasMultipleDiscs(work.Tracks);
+        foreach (var track in work.Tracks)
+        {
+            track.ShowDiscNumber = showDiscNumber;
+        }
 
         var splitIndex = (int)Math.Ceiling(work.Tracks.Count / 2.0);
         foreach (var track in work.Tracks.Take(splitIndex))
@@ -3601,37 +3616,30 @@ public sealed partial class MainPage : Page
     {
         const string xaml = """
             <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-                <Grid Height="40" ColumnSpacing="10">
+                <Grid Height="44" ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="58" />
-                        <ColumnDefinition Width="38" />
+                        <ColumnDefinition Width="40" />
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="220" />
+                        <ColumnDefinition Width="150" />
                     </Grid.ColumnDefinitions>
                     <TextBlock
                         Grid.Column="0"
                         VerticalAlignment="Center"
                         FontSize="12"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="{Binding DiscText}" />
+                        Text="{Binding NumberText}" />
                     <TextBlock
                         Grid.Column="1"
                         VerticalAlignment="Center"
-                        FontSize="12"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="{Binding TrackNumberText}" />
+                        FontSize="13"
+                        Text="{Binding SourceTitle}"
+                        TextTrimming="CharacterEllipsis" />
                     <TextBlock
                         Grid.Column="2"
                         VerticalAlignment="Center"
-                        FontSize="13"
-                        Text="{Binding Title}"
-                        TextTrimming="CharacterEllipsis" />
-                    <TextBlock
-                        Grid.Column="3"
-                        VerticalAlignment="Center"
                         FontSize="12"
                         Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Text="{Binding FileName}"
+                        Text="{Binding ImportTitle}"
                         TextTrimming="CharacterEllipsis" />
                 </Grid>
             </DataTemplate>
@@ -3746,13 +3754,11 @@ public sealed partial class MainPage : Page
         IReadOnlyList<string> CompanionFiles);
 
     private sealed record LocalImportTrackPreview(
-        int DiscNumber,
         int TrackNumber,
-        string Title,
-        string FileName)
+        string ImportTitle,
+        string SourceTitle)
     {
-        public string DiscText => $"DISC{DiscNumber}";
-        public string TrackNumberText => TrackNumber.ToString("00");
+        public string NumberText => TrackNumber.ToString("00");
     }
 
     private sealed record PendingDeletedWork(LibraryWork Work, int Index);
