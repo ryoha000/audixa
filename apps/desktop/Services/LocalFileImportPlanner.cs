@@ -4,7 +4,8 @@ public sealed record LocalFileImportTrack(
     string Path,
     int DiscNumber,
     int TrackNumber,
-    string Title);
+    string Title,
+    string ImportTitle);
 
 public static partial class LocalFileImportPlanner
 {
@@ -26,6 +27,7 @@ public static partial class LocalFileImportPlanner
                     path,
                     1,
                     index + 1,
+                    Path.GetFileNameWithoutExtension(path),
                     $"{folderName}_{folderIndex:00}");
             })
             .ToList();

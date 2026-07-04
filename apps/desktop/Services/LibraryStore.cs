@@ -131,6 +131,10 @@ public sealed class LibraryStore
         foreach (var track in work.Tracks)
         {
             NormalizeTrack(track);
+            if (work.SourceKind == "local_files")
+            {
+                RestoreLocalImportSourceTitle(track);
+            }
         }
 
         return work;
@@ -157,6 +161,46 @@ public sealed class LibraryStore
             NormalizePlaybackEvents(track.PlaybackHistory ?? [], [track]));
         track.Bookmarks = new ObservableCollection<LibraryBookmark>(
             NormalizeBookmarks(track.Bookmarks ?? [], [track]));
+    }
+
+    private static void RestoreLocalImportSourceTitle(LibraryTrack track)
+    {
+        if (!LooksLikeFolderIndexedImportTitle(track.Title))
+        {
+            return;
+        }
+
+        var importedFileName = Path.GetFileNameWithoutExtension(track.AssetPath);
+        if (string.IsNullOrWhiteSpace(importedFileName) || importedFileName.Length <= 4)
+        {
+            return;
+        }
+
+        if (!char.IsAsciiDigit(importedFileName[0]) ||
+            !char.IsAsciiDigit(importedFileName[1]) ||
+            !char.IsAsciiDigit(importedFileName[2]) ||
+            importedFileName[3] != '-')
+        {
+            return;
+        }
+
+        var sourceTitle = importedFileName[4..].Trim();
+        if (!string.IsNullOrWhiteSpace(sourceTitle))
+        {
+            track.Title = sourceTitle;
+        }
+    }
+
+    private static bool LooksLikeFolderIndexedImportTitle(string title)
+    {
+        var separatorIndex = title.LastIndexOf('_');
+        if (separatorIndex <= 0 || separatorIndex == title.Length - 1)
+        {
+            return false;
+        }
+
+        var indexPart = title[(separatorIndex + 1)..];
+        return indexPart.Length is >= 2 and <= 4 && indexPart.All(char.IsAsciiDigit);
     }
 
     private static string NormalizeAssetKind(string kind)

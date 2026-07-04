@@ -16,7 +16,7 @@ var tests = new (string Name, Func<Task> Body)[]
     ("Cover Art Archive parser prefers front 500px thumbnails", () => RunSync(CoverArtParserPrefersFrontThumbnail)),
     ("Cover Art Archive service returns release and release group candidates", CoverArtServiceReturnsCoverCandidates),
     ("Cover Art Archive service downloads preferred cover bytes", CoverArtServiceDownloadsPreferredCoverBytes),
-    ("Local file import generates folder indexed track titles", () => RunSync(LocalFileImportGeneratesFolderIndexedTrackTitles)),
+    ("Local file import keeps source titles and folder indexed import labels", () => RunSync(LocalFileImportKeepsSourceTitlesAndFolderIndexedImportLabels)),
     ("Local file import uses source folder for root files", () => RunSync(LocalFileImportUsesSourceFolderForRootFiles))
 };
 
@@ -599,7 +599,7 @@ static async Task CoverArtServiceReturnsCoverCandidates()
     AssertEqual(false, candidates.Skip(1).Any(candidate => candidate.IsDefault));
 }
 
-static void LocalFileImportGeneratesFolderIndexedTrackTitles()
+static void LocalFileImportKeepsSourceTitlesAndFolderIndexedImportLabels()
 {
     var root = Path.Combine("C:", "source", "Whirlpool Complete Collection");
     var plan = LocalFileImportPlanner.CreateTrackPlan(
@@ -614,16 +614,20 @@ static void LocalFileImportGeneratesFolderIndexedTrackTitles()
     AssertEqual(4, plan.Count);
     AssertEqual(1, plan[0].DiscNumber);
     AssertEqual(1, plan[0].TrackNumber);
-    AssertEqual("DISC1_01", plan[0].Title);
+    AssertEqual("01_theme", plan[0].Title);
+    AssertEqual("DISC1_01", plan[0].ImportTitle);
     AssertEqual(1, plan[1].DiscNumber);
     AssertEqual(2, plan[1].TrackNumber);
-    AssertEqual("DISC1_02", plan[1].Title);
+    AssertEqual("02_opening", plan[1].Title);
+    AssertEqual("DISC1_02", plan[1].ImportTitle);
     AssertEqual(1, plan[2].DiscNumber);
     AssertEqual(3, plan[2].TrackNumber);
-    AssertEqual("DISC2_01", plan[2].Title);
+    AssertEqual("01_first", plan[2].Title);
+    AssertEqual("DISC2_01", plan[2].ImportTitle);
     AssertEqual(1, plan[3].DiscNumber);
     AssertEqual(4, plan[3].TrackNumber);
-    AssertEqual("DISC2_02", plan[3].Title);
+    AssertEqual("02_second", plan[3].Title);
+    AssertEqual("DISC2_02", plan[3].ImportTitle);
 }
 
 static void LocalFileImportUsesSourceFolderForRootFiles()
@@ -639,10 +643,12 @@ static void LocalFileImportUsesSourceFolderForRootFiles()
     AssertEqual(2, plan.Count);
     AssertEqual(1, plan[0].DiscNumber);
     AssertEqual(1, plan[0].TrackNumber);
-    AssertEqual("Single Work_01", plan[0].Title);
+    AssertEqual("01_first", plan[0].Title);
+    AssertEqual("Single Work_01", plan[0].ImportTitle);
     AssertEqual(1, plan[1].DiscNumber);
     AssertEqual(2, plan[1].TrackNumber);
-    AssertEqual("Single Work_02", plan[1].Title);
+    AssertEqual("02_second", plan[1].Title);
+    AssertEqual("Single Work_02", plan[1].ImportTitle);
 }
 
 static Task RunSync(Action action)

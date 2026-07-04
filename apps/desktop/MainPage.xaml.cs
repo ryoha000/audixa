@@ -384,8 +384,8 @@ public sealed partial class MainPage : Page
         var previews = importPlan.AudioFiles
             .Select(track => new LocalImportTrackPreview(
                 track.TrackNumber,
-                track.Title,
-                Path.GetFileNameWithoutExtension(track.Path)))
+                track.ImportTitle,
+                track.Title))
             .ToList();
 
         var availableWidth = ActualWidth > 0 ? ActualWidth : 1100;
