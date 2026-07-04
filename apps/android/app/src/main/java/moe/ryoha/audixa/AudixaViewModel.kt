@@ -3,9 +3,12 @@ package moe.ryoha.audixa
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -208,6 +211,9 @@ private const val PREF_LIST_DENSITY = "listDensity"
 private const val PREF_ARTWORK_SIZE = "artworkSize"
 private const val PREF_EXPLICIT_CONTENT = "explicitContent"
 private const val PREF_AUTO_UPDATE_METADATA = "autoUpdateMetadata"
+private const val MEDIA_METADATA_ARTWORK_MAX_BYTES = 512 * 1024
+private const val MEDIA_METADATA_ARTWORK_MAX_SIDE_PX = 512
+private const val MEDIA_METADATA_ARTWORK_JPEG_QUALITY = 85
 
 private fun SharedPreferences.loadAudixaUserPreferences(): AudixaUserPreferences {
     val defaults = AudixaUserPreferences()
@@ -569,7 +575,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             .setAlbumTitle(work?.title)
             .setArtist(creatorLabel)
             .apply {
-                localCoverFile(track.workId)?.let { setArtworkUri(Uri.fromFile(it)) }
+                localCoverArtworkData(track.workId)?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
             }
             .build()
 
@@ -593,6 +599,58 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         return listOf("front.jpg", "front.png", "front.webp")
             .map { fileName -> File(coverDirectory, fileName) }
             .firstOrNull { it.exists() && it.length() > 0L }
+    }
+
+    private fun localCoverArtworkData(workId: String): ByteArray? =
+        localCoverFile(workId)?.let { cover ->
+            runCatching {
+                if (cover.length() in 1..MEDIA_METADATA_ARTWORK_MAX_BYTES.toLong()) {
+                    cover.readBytes()
+                } else {
+                    resizedCoverArtworkData(cover)
+                }
+            }.getOrNull()
+        }
+
+    private fun resizedCoverArtworkData(cover: File): ByteArray? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(cover.absolutePath, bounds)
+        val sourceWidth = bounds.outWidth
+        val sourceHeight = bounds.outHeight
+        if (sourceWidth <= 0 || sourceHeight <= 0) return null
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = artworkSampleSize(sourceWidth, sourceHeight)
+        }
+        val decoded = BitmapFactory.decodeFile(cover.absolutePath, decodeOptions) ?: return null
+        val output = resizedBitmap(decoded)
+        return try {
+            ByteArrayOutputStream().use { stream ->
+                if (!output.compress(Bitmap.CompressFormat.JPEG, MEDIA_METADATA_ARTWORK_JPEG_QUALITY, stream)) return null
+                stream.toByteArray()
+            }
+        } finally {
+            if (output !== decoded) output.recycle()
+            decoded.recycle()
+        }
+    }
+
+    private fun artworkSampleSize(width: Int, height: Int): Int {
+        var sampleSize = 1
+        val maxDecodeSide = MEDIA_METADATA_ARTWORK_MAX_SIDE_PX * 2
+        while (width / sampleSize > maxDecodeSide || height / sampleSize > maxDecodeSide) {
+            sampleSize *= 2
+        }
+        return sampleSize
+    }
+
+    private fun resizedBitmap(bitmap: Bitmap): Bitmap {
+        val maxSide = bitmap.width.coerceAtLeast(bitmap.height)
+        if (maxSide <= MEDIA_METADATA_ARTWORK_MAX_SIDE_PX) return bitmap
+        val scale = MEDIA_METADATA_ARTWORK_MAX_SIDE_PX.toFloat() / maxSide.toFloat()
+        val width = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+        val height = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, width, height, true)
     }
 
     private fun observeCatalogState() {
