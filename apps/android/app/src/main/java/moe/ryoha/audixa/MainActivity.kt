@@ -1356,7 +1356,6 @@ private fun DashboardStat(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, AudixaLine, RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
@@ -2964,7 +2963,6 @@ private fun CreatorDetailScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(AudixaSurface)
-                        .border(1.dp, AudixaLine, RoundedCornerShape(18.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -3256,7 +3254,6 @@ private fun WorkDetailScreen(
                     .padding(horizontal = 24.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(AudixaSurface)
-                    .border(1.dp, AudixaLine, RoundedCornerShape(18.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -3421,8 +3418,7 @@ private fun NowPlayingCard(
             .fillMaxWidth()
             .clickable(onClick = onClick),
         color = Color.Transparent,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, AudixaLine)
+        shape = RoundedCornerShape(18.dp)
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -4773,7 +4769,6 @@ private fun SettingsCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .border(1.dp, AudixaLine, RoundedCornerShape(16.dp))
             .padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 10.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
         content = content
@@ -5535,7 +5530,6 @@ private fun EmptyState(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .border(1.dp, AudixaLine, RoundedCornerShape(16.dp))
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -5840,5 +5834,321 @@ fun AudixaHomePreview() {
             onApplyMetadataCandidate = {},
             onSaveWorkEdit = {}
         )
+    }
+}
+
+private fun previewWork(
+    id: String = "preview_work",
+    title: String = "深夜の朗読アーカイブ",
+    kind: String = "spoken_word",
+    trackCount: Int = 8
+): WorkEntity =
+    WorkEntity(
+        id = id,
+        title = title,
+        originalTitle = null,
+        kind = kind,
+        sourceKind = "preview",
+        releaseYear = 2026,
+        tags = "preview, review",
+        importedAt = "2026-07-05T00:00:00Z",
+        updatedAt = "2026-07-05T00:00:00Z",
+        trackCount = trackCount,
+        coverAssetId = null
+    )
+
+private fun previewTrack(
+    work: WorkEntity,
+    id: String = "preview_track",
+    title: String = "第1章 雨音とプロローグ",
+    index: Int = 1
+): TrackEntity =
+    TrackEntity(
+        id = id,
+        workId = work.id,
+        discNumber = 1,
+        trackIndex = index,
+        title = title,
+        durationMs = 1_842_000,
+        audioAssetId = "preview_asset_$index"
+    )
+
+private fun previewState(): AudixaUiState {
+    val work = previewWork()
+    val secondWork = previewWork(
+        id = "preview_music",
+        title = "水面に反射する午後",
+        kind = "music",
+        trackCount = 4
+    )
+    val thirdWork = previewWork(
+        id = "preview_asmr",
+        title = "Sleep Field Recording",
+        kind = "asmr",
+        trackCount = 12
+    )
+    val track = previewTrack(work)
+    val secondTrack = previewTrack(work, id = "preview_track_2", title = "第2章 まだ眠らない街", index = 2)
+    val playbackState = PlaybackStateEntity(
+        trackId = track.id,
+        workId = work.id,
+        positionMs = 642_000,
+        durationMs = track.durationMs,
+        playCount = 4,
+        lastPlayedAt = 1_783_200_000_000,
+        completedAt = null,
+        favorite = true,
+        skippedCount = 0,
+        lastSkippedAt = null
+    )
+    val rows = listOf(
+        WorkSearchRow(work, "深夜 朗読 アーカイブ", 4, 1_783_200_000_000, true, true),
+        WorkSearchRow(secondWork, "水面 午後 music", 1, 1_783_120_000_000, false, false),
+        WorkSearchRow(thirdWork, "sleep field recording asmr", 0, null, false, false)
+    )
+    return AudixaUiState(
+        workRows = rows,
+        tracks = listOf(
+            TrackPlaybackUi(track, playbackState),
+            TrackPlaybackUi(secondTrack, null)
+        ),
+        selectedWorkId = work.id,
+        selectedWorkCreators = listOf(CreatorEntity("preview_creator", "Audixa Preview")),
+        creatorLabelsByWorkId = mapOf(work.id to "Audixa Preview"),
+        nowPlayingTrackId = track.id,
+        nowPlayingPlaybackState = playbackState,
+        isPlaying = true,
+        isSyncing = true,
+        syncProgress = 0.48f,
+        status = "同期中",
+        trackQueue = listOf(track, secondTrack),
+        preferences = AudixaUserPreferences(skipIntervalSeconds = 30)
+    )
+}
+
+@Composable
+private fun PreviewReviewSection(
+    title: String,
+    guidance: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(title, color = AudixaInk, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black)
+        Text(guidance, color = AudixaMuted, style = MaterialTheme.typography.bodySmall)
+        content()
+    }
+}
+
+@Preview(name = "Card Review - Information Surfaces", showBackground = true, widthDp = 390, heightDp = 1180)
+@Composable
+private fun AudixaRoundedBorderInformationPreview() {
+    val state = previewState()
+    AudixaTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PreviewReviewSection(
+                title = "SettingsCard",
+                guidance = "候補: 設定/概要カード。枠線を消す優先度が高い。"
+            ) {
+                SettingsCard {
+                    SettingsHeaderRow(Icons.Filled.CloudDone, "同期", "最終同期 今日 10:42") {
+                        Capsule(text = "最新", filled = true)
+                    }
+                    TonalButton(text = "同期", icon = Icons.Filled.CloudDone, tone = ButtonTone.Secondary, onClick = {})
+                }
+            }
+
+            PreviewReviewSection(
+                title = "DashboardStat",
+                guidance = "候補: 小さい統計カード。数字だけのメトリクス化を検討。"
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DashboardStat("ワーク", "128", Modifier.weight(1f))
+                    DashboardStat("トラック", "1,284", Modifier.weight(1f))
+                }
+            }
+
+            PreviewReviewSection(
+                title = "NowPlayingCard",
+                guidance = "候補: 再生中カード。枠なしセクション化を検討。"
+            ) {
+                NowPlayingCard(state = state, onClick = {})
+            }
+
+            PreviewReviewSection(
+                title = "Detail Header Surfaces",
+                guidance = "候補: クリエイター/ワーク詳細の概要行。ヘッダー統合を検討。"
+            ) {
+                PreviewInlineHeaderSurface("クリエイター", "Audixa Preview", "12 ワーク  •  148 トラック")
+                PreviewInlineHeaderSurface("ワーク", "深夜の朗読アーカイブ", "朗読  •  8 トラック")
+            }
+
+            PreviewReviewSection(
+                title = "EmptyState",
+                guidance = "候補: 空状態カード。枠なしの空状態へ。"
+            ) {
+                EmptyState(
+                    title = "ワークがありません",
+                    body = "デスクトップで登録したワークを同期すると表示されます。"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewInlineHeaderSurface(
+    label: String,
+    title: String,
+    detail: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(AudixaSurface)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CoverArt(title = title, workId = null, modifier = Modifier.size(62.dp), large = true, fallbackText = label.take(1))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = AudixaInk, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, maxLines = 2)
+            Text(detail, color = AudixaMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+        }
+    }
+}
+
+@Preview(name = "Card Review - Controls", showBackground = true, widthDp = 390, heightDp = 1180)
+@Composable
+private fun AudixaRoundedBorderControlsPreview() {
+    AudixaTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PreviewReviewSection(
+                title = "OutlinedTextField",
+                guidance = "検索欄/編集欄。操作性維持のためカード排除とは別判断。"
+            ) {
+                SearchBlock(query = "朗読", onSetQuery = {})
+                WorkEditSearchField(value = "深夜の朗読アーカイブ", onValueChange = {}, enabled = true)
+                EditTextField(value = "深夜の朗読アーカイブ", onValueChange = {}, label = "ワーク名")
+            }
+
+            PreviewReviewSection(
+                title = "Buttons",
+                guidance = "Secondary/Ghost の枠線を減らす候補。Primary は操作の主役として維持候補。"
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TonalButton(text = "保存", icon = Icons.Filled.Check, modifier = Modifier.weight(1f), onClick = {})
+                    TonalButton(text = "同期", icon = Icons.Filled.CloudDone, tone = ButtonTone.Secondary, modifier = Modifier.weight(1f), onClick = {})
+                    TonalIconButton(icon = Icons.Filled.Search, contentDescription = "検索", tone = ButtonTone.Secondary, modifier = Modifier.width(58.dp), onClick = {})
+                    WorkEditSearchButton(enabled = true, onClick = {})
+                }
+            }
+
+            PreviewReviewSection(
+                title = "Chips and Capsules",
+                guidance = "未選択/通常状態の枠線を消す候補。選択状態は背景で表現可能。"
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChipButton("フィルター", Icons.Filled.FilterList, selected = false, onClick = {}, modifier = Modifier.weight(1f))
+                    FilterChipButton("最近追加", Icons.Filled.Check, selected = true, onClick = {}, modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Capsule("進行中")
+                    Capsule("同期中", filled = true)
+                    Capsule("お気に入り")
+                }
+                DropdownChipButton(
+                    label = "ワーク",
+                    icon = Icons.Filled.ArrowDropDown,
+                    selected = true,
+                    modifier = Modifier.fillMaxWidth()
+                ) {}
+            }
+
+            PreviewReviewSection(
+                title = "PlayerToolButton",
+                guidance = "プレイヤー内のボタン風カード。アイコン/テキストボタン化候補。"
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PlayerToolButton("保存", null, Icons.Filled.Bookmark, Modifier.weight(1f), onClick = {})
+                    PlayerToolButton("30秒", "戻す", Icons.Filled.Replay30, Modifier.weight(1f), onClick = {})
+                    PlayerToolButton("キュー", null, Icons.Filled.PlaylistPlay, Modifier.weight(1f), onClick = {})
+                }
+            }
+        }
+    }
+}
+
+@Preview(name = "Card Review - Sync Panel", showBackground = true, widthDp = 390, heightDp = 520)
+@Composable
+private fun AudixaRoundedBorderSyncPanelPreview() {
+    AudixaTheme {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            SyncStatusPanel(
+                state = previewState(),
+                onPauseSync = {},
+                onResumeSync = {},
+                onRetrySync = {},
+                onOpenWork = {}
+            )
+        }
+    }
+}
+
+@Preview(name = "Card Review - Dialog", showBackground = true, widthDp = 390, heightDp = 420)
+@Composable
+private fun AudixaRoundedBorderDialogPreview() {
+    AudixaTheme {
+        ActionDialog(title = "検索オプション", onClose = {}) {
+            DialogAction(text = "表示中をキューに追加", icon = Icons.Filled.PlaylistPlay, onClick = {})
+            DialogAction(text = "同期を開始", icon = Icons.Filled.CloudDone, onClick = {})
+        }
+    }
+}
+
+@Preview(name = "Card Review - Asset Preview", showBackground = true, widthDp = 390, heightDp = 260)
+@Composable
+private fun AudixaRoundedBorderAssetPreview() {
+    AudixaTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("WorkEditCoverPreview", color = AudixaInk, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black)
+            WorkEditCoverPreview(
+                title = "深夜の朗読アーカイブ",
+                workId = null,
+                coverImageUri = "preview://missing-cover",
+                fallbackText = "朗",
+                modifier = Modifier.size(132.dp)
+            )
+        }
     }
 }
