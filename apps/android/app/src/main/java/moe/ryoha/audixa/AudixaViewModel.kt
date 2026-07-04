@@ -528,6 +528,25 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         player.seekTo((player.currentPosition + deltaMs).coerceIn(0L, maxPosition))
     }
 
+    fun seekPlaybackTo(positionMs: Long) {
+        val track = _playerUiState.value.nowPlayingTrack
+        val trackDuration = track?.durationMs ?: 0L
+        val playerDuration = player.duration.takeIf { it > 0L } ?: 0L
+        val maxPosition = when {
+            trackDuration > 0L -> trackDuration
+            playerDuration > 0L -> playerDuration
+            else -> Long.MAX_VALUE
+        }
+        val clampedPosition = positionMs.coerceIn(0L, maxPosition)
+        player.seekTo(clampedPosition)
+        updateCurrentPlaybackPosition(clampedPosition)
+        if (track != null) {
+            viewModelScope.launch {
+                repository.savePlaybackPosition(track, clampedPosition)
+            }
+        }
+    }
+
     fun seekPlaybackToStart() {
         player.seekTo(0)
     }

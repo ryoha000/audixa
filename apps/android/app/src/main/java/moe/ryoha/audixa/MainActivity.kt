@@ -130,6 +130,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -161,6 +162,7 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.Scope
 import coil.request.ImageRequest
 import java.io.File
+import kotlin.math.roundToLong
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import moe.ryoha.audixa.data.BookmarkEntity
@@ -225,6 +227,7 @@ class MainActivity : ComponentActivity() {
                     onPause = viewModel::pausePlayback,
                     onResumePlayback = viewModel::resumePlayback,
                     onSeekRelative = viewModel::seekPlaybackRelative,
+                    onSeekToPosition = viewModel::seekPlaybackTo,
                     onSeekToStart = viewModel::seekPlaybackToStart,
                     onSetPlaybackSpeed = viewModel::setPlayerPlaybackSpeed
                 )
@@ -265,6 +268,7 @@ fun AudixaHome(
     onPause: () -> Unit = {},
     onResumePlayback: () -> Boolean = { false },
     onSeekRelative: (Long) -> Unit = {},
+    onSeekToPosition: (Long) -> Unit = {},
     onSeekToStart: () -> Unit = {},
     onSetPlaybackSpeed: (Float) -> Unit = {}
 ) {
@@ -308,6 +312,7 @@ fun AudixaHome(
                 onSeekRelative(deltaMs)
                 viewModel.saveCurrentPosition(onCurrentPosition())
             },
+            onSeekToPosition = onSeekToPosition,
             onPlayNext = { viewModel.playNext(onCurrentPosition(), onPlayTrack) },
             onSleepTimer = { minutes -> viewModel.setSleepTimer(minutes, onPause) },
             onResumePlayback = { viewModel.resumeCurrent(onResumePlayback, onPlayTrack) },
@@ -375,6 +380,7 @@ private fun AudixaHomeContent(
     onPauseSave: () -> Unit,
     onSavePosition: () -> Unit,
     onSeekRelative: (Long) -> Unit,
+    onSeekToPosition: (Long) -> Unit,
     onPlayNext: () -> Unit,
     onSleepTimer: (Int?) -> Unit,
     onResumePlayback: () -> Unit,
@@ -757,6 +763,7 @@ private fun AudixaHomeContent(
             onPauseSave = onPauseSave,
             onSavePosition = onSavePosition,
             onSeekRelative = onSeekRelative,
+            onSeekToPosition = onSeekToPosition,
             onPlayNext = onPlayNext,
             onResumePlayback = onResumePlayback,
             onPreviousOrRestart = onPreviousOrRestart,
@@ -3657,6 +3664,7 @@ private fun NowPlayingScreen(
     onPauseSave: () -> Unit,
     onSavePosition: () -> Unit,
     onSeekRelative: (Long) -> Unit,
+    onSeekToPosition: (Long) -> Unit,
     onPlayNext: () -> Unit,
     onResumePlayback: () -> Unit,
     onPreviousOrRestart: () -> Unit,
@@ -3838,8 +3846,11 @@ private fun NowPlayingScreen(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProgressLine(
-                        progress = playbackProgress(playbackState?.positionMs ?: 0, track?.durationMs ?: 0),
+                    PlaybackSeekBar(
+                        positionMs = playbackState?.positionMs ?: 0,
+                        durationMs = track?.durationMs ?: 0,
+                        enabled = track != null,
+                        onSeekTo = onSeekToPosition,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row {
@@ -4867,6 +4878,34 @@ private fun ProgressLine(
             )
         }
     }
+}
+
+@Composable
+private fun PlaybackSeekBar(
+    positionMs: Long,
+    durationMs: Long,
+    enabled: Boolean,
+    onSeekTo: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val safeDuration = durationMs.coerceAtLeast(0L)
+    val progress = playbackProgress(positionMs, safeDuration)
+    val seekModifier = if (enabled && safeDuration > 0L) {
+        modifier.pointerInput(safeDuration) {
+            detectTapGestures { offset ->
+                val width = size.width.toFloat().coerceAtLeast(1f)
+                val ratio = (offset.x / width).coerceIn(0f, 1f)
+                onSeekTo((ratio * safeDuration).roundToLong().coerceIn(0L, safeDuration))
+            }
+        }
+    } else {
+        modifier
+    }
+
+    ProgressLine(
+        progress = progress,
+        modifier = seekModifier
+    )
 }
 
 @Composable
@@ -5923,6 +5962,7 @@ fun AudixaHomePreview() {
             onPauseSave = {},
             onSavePosition = {},
             onSeekRelative = {},
+            onSeekToPosition = {},
             onPlayNext = {},
             onSleepTimer = {},
             onResumePlayback = {},
