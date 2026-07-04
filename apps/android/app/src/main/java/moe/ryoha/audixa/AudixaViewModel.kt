@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -274,6 +275,7 @@ data class AudixaUiState(
     val activeFilters: Set<LibraryFilter> = emptySet(),
     val isSyncing: Boolean = false,
     val isSyncPaused: Boolean = false,
+    val syncProgress: Float? = null,
     val isPreparingPlayback: Boolean = false,
     val status: String = "未同期",
     val syncState: SyncStateEntity? = null,
@@ -602,15 +604,59 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     fun sync() {
         if (syncJob?.isActive == true) return
         syncJob = viewModelScope.launch {
-            updateAppAndPlayer { it.copy(isSyncing = true, isSyncPaused = false, status = "同期中") }
+            updateAppAndPlayer { it.copy(isSyncing = true, isSyncPaused = false, syncProgress = null, status = "同期中") }
             try {
                 val state = repository.sync()
                 updateAppAndPlayer {
                     it.copy(
                         isSyncing = false,
                         isSyncPaused = false,
+                        syncProgress = null,
                         syncState = state,
                         status = state.lastError ?: "同期完了"
+                    )
+                }
+            } catch (_: CancellationException) {
+                updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, status = "同期を一時停止") }
+            }
+        }
+    }
+
+    fun previewSyncUi() {
+        if (syncJob?.isActive == true) return
+        syncJob = viewModelScope.launch {
+            val startedAt = System.currentTimeMillis()
+            updateAppAndPlayer {
+                it.copy(
+                    isSyncing = true,
+                    isSyncPaused = false,
+                    syncProgress = 0f,
+                    status = "同期UIをプレビュー"
+                )
+            }
+            try {
+                repeat(100) { index ->
+                    delay(100)
+                    val progress = (index + 1) / 100f
+                    updateAppAndPlayer {
+                        it.copy(
+                            syncProgress = progress,
+                            status = "同期UIをプレビュー ${((progress * 100).roundToInt()).coerceIn(0, 100)}%"
+                        )
+                    }
+                }
+                val completed = (_uiState.value.syncState ?: SyncStateEntity()).copy(
+                    lastSyncStartedAt = startedAt,
+                    lastSyncFinishedAt = System.currentTimeMillis(),
+                    lastError = null
+                )
+                updateAppAndPlayer {
+                    it.copy(
+                        isSyncing = false,
+                        isSyncPaused = false,
+                        syncProgress = null,
+                        syncState = completed,
+                        status = "モック同期完了"
                     )
                 }
             } catch (_: CancellationException) {
