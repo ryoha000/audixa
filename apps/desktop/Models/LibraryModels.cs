@@ -300,6 +300,9 @@ public sealed class LibraryTrack
     public ObservableCollection<LibraryPlaybackEvent> PlaybackHistory { get; set; } = [];
     public ObservableCollection<LibraryBookmark> Bookmarks { get; set; } = [];
 
+    [JsonIgnore]
+    public string DiscTrackNumberText => $"DISC{DiscNumber}-{TrackNumber:00}";
+
     public string DurationText
     {
         get

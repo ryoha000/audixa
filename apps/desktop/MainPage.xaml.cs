@@ -277,7 +277,14 @@ public sealed partial class MainPage : Page
 
         try
         {
-            var imported = await CreateWorkFromLocalPathAsync(sourcePath, sourceName);
+            var importPlan = CreateLocalFileImportPlan(sourcePath, sourceName);
+            if (choice == ContentDialogResult.Primary && !await ShowLocalFileImportPreviewAsync(importPlan))
+            {
+                SetStatus("ローカルファイル取り込みをキャンセルしました");
+                return;
+            }
+
+            var imported = CreateWorkFromLocalImportPlan(importPlan);
             _works.Insert(0, imported);
             await _libraryStore.SaveAsync(_works);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
@@ -298,23 +305,34 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private async Task<LibraryWork> CreateWorkFromLocalPathAsync(string sourcePath, string sourceName)
+    private static LocalFileImportPlan CreateLocalFileImportPlan(string sourcePath, string sourceName)
     {
         var files = Directory.EnumerateFiles(sourcePath, "*", SearchOption.AllDirectories)
             .OrderBy(path => path, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
-        var audioFiles = files.Where(IsImportableAudioFile).ToList();
+        var audioFiles = LocalFileImportPlanner.CreateTrackPlan(sourcePath, files.Where(IsImportableAudioFile));
         if (audioFiles.Count == 0)
         {
             throw new InvalidOperationException("取り込み可能な音声ファイルが見つかりませんでした。");
         }
 
+        var audioFilePaths = audioFiles.Select(file => file.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var companionFiles = files
+            .Where(file => !audioFilePaths.Contains(file))
+            .Where(IsImportableCompanionAsset)
+            .ToList();
+
+        return new LocalFileImportPlan(sourcePath, sourceName, audioFiles, companionFiles);
+    }
+
+    private LibraryWork CreateWorkFromLocalImportPlan(LocalFileImportPlan importPlan)
+    {
         var workId = Guid.NewGuid().ToString("n");
         var workDirectory = _libraryStore.CreateWorkDirectory(workId);
         var work = new LibraryWork
         {
             Id = workId,
-            WorkTitle = sourceName,
+            WorkTitle = importPlan.SourceName,
             WorkKind = "other",
             CreatorName = "不明なクリエイター",
             Creators = [new LibraryCreator { Name = "不明なクリエイター" }],
@@ -324,14 +342,14 @@ public sealed partial class MainPage : Page
         };
 
         var trackIndex = 1;
-        foreach (var audioFile in audioFiles)
+        foreach (var audioFile in importPlan.AudioFiles)
         {
-            var destination = CopyImportAsset(audioFile, workDirectory, "audio", trackIndex);
+            var destination = CopyImportAsset(audioFile.Path, workDirectory, "audio", trackIndex);
             work.Tracks.Add(new LibraryTrack
             {
-                DiscNumber = 1,
-                TrackNumber = trackIndex,
-                Title = Path.GetFileNameWithoutExtension(audioFile),
+                DiscNumber = audioFile.DiscNumber,
+                TrackNumber = audioFile.TrackNumber,
+                Title = audioFile.Title,
                 CreatorName = work.CreatorName,
                 DurationSeconds = 0,
                 AssetPath = destination
@@ -340,7 +358,7 @@ public sealed partial class MainPage : Page
         }
 
         var extraIndex = 1;
-        foreach (var assetFile in files.Except(audioFiles, StringComparer.OrdinalIgnoreCase).Where(IsImportableCompanionAsset))
+        foreach (var assetFile in importPlan.CompanionFiles)
         {
             var kind = GetCompanionAssetKind(assetFile);
             var destination = CopyImportAsset(assetFile, workDirectory, kind, extraIndex);
@@ -355,6 +373,89 @@ public sealed partial class MainPage : Page
         }
 
         return work;
+    }
+
+    private async Task<bool> ShowLocalFileImportPreviewAsync(LocalFileImportPlan importPlan)
+    {
+        var previews = importPlan.AudioFiles
+            .Select(track => new LocalImportTrackPreview(
+                track.DiscNumber,
+                track.TrackNumber,
+                track.Title,
+                Path.GetFileName(track.Path)))
+            .ToList();
+        var discCount = importPlan.AudioFiles
+            .Select(track => track.DiscNumber)
+            .Distinct()
+            .Count();
+
+        var availableWidth = ActualWidth > 0 ? ActualWidth : 1100;
+        var availableHeight = ActualHeight > 0 ? ActualHeight : 720;
+        var dialogWidth = Math.Min(Math.Max(availableWidth - 120, 680), 980);
+        var dialogHeight = Math.Min(Math.Max(availableHeight - 120, 520), 760);
+        var contentWidth = Math.Max(600, dialogWidth - 48);
+        var contentHeight = Math.Max(380, dialogHeight - 132);
+
+        var content = new Grid
+        {
+            Width = contentWidth,
+            Height = contentHeight,
+            RowSpacing = 12
+        };
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var summary = new StackPanel { Spacing = 4 };
+        summary.Children.Add(new TextBlock
+        {
+            Text = importPlan.SourceName,
+            FontSize = 18,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        summary.Children.Add(new TextBlock
+        {
+            Text = $"{previews.Count} トラック / {discCount} ディスク / {importPlan.CompanionFiles.Count} 画像",
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        summary.Children.Add(new TextBlock
+        {
+            Text = importPlan.SourcePath,
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        content.Children.Add(summary);
+
+        var trackList = new ListView
+        {
+            Header = "トラック",
+            ItemsSource = previews,
+            ItemTemplate = CreateLocalImportTrackTemplate(),
+            SelectionMode = ListViewSelectionMode.None,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        Grid.SetRow(trackList, 1);
+        content.Children.Add(trackList);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "フォルダ取り込みの確認",
+            Content = content,
+            PrimaryButtonText = "取り込む",
+            CloseButtonText = "キャンセル",
+            DefaultButton = ContentDialogButton.Primary,
+            MinWidth = dialogWidth,
+            MaxWidth = dialogWidth
+        };
+        dialog.Resources["ContentDialogMinWidth"] = dialogWidth;
+        dialog.Resources["ContentDialogMaxWidth"] = dialogWidth;
+        dialog.Resources["ContentDialogMaxHeight"] = dialogHeight;
+
+        var result = await dialog.ShowAsync();
+        return result == ContentDialogResult.Primary;
     }
 
     private static string CopyImportAsset(string sourcePath, string workDirectory, string kind, int index)
@@ -2736,7 +2837,7 @@ public sealed partial class MainPage : Page
 
         PlayerElement.MediaPlayer.Play();
 
-        NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
+        NowPlayingTitleText.Text = $"{track.DiscTrackNumberText}. {track.Title}";
         NowPlayingWorkText.Text = work is null
             ? "ローカルライブラリ"
             : $"{work.WorkTitle} · {work.CreatorLine}";
@@ -3496,6 +3597,48 @@ public sealed partial class MainPage : Page
         return (DataTemplate)XamlReader.Load(xaml);
     }
 
+    private static DataTemplate CreateLocalImportTrackTemplate()
+    {
+        const string xaml = """
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <Grid Height="40" ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="38" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="220" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock
+                        Grid.Column="0"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{Binding DiscText}" />
+                    <TextBlock
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{Binding TrackNumberText}" />
+                    <TextBlock
+                        Grid.Column="2"
+                        VerticalAlignment="Center"
+                        FontSize="13"
+                        Text="{Binding Title}"
+                        TextTrimming="CharacterEllipsis" />
+                    <TextBlock
+                        Grid.Column="3"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        Text="{Binding FileName}"
+                        TextTrimming="CharacterEllipsis" />
+                </Grid>
+            </DataTemplate>
+            """;
+        return (DataTemplate)XamlReader.Load(xaml);
+    }
+
     private sealed record MetadataOption(
         string Label,
         DiscMetadata? Metadata,
@@ -3594,6 +3737,22 @@ public sealed partial class MainPage : Page
                 return $"{duration.Minutes}:{duration.Seconds:00}";
             }
         }
+    }
+
+    private sealed record LocalFileImportPlan(
+        string SourcePath,
+        string SourceName,
+        IReadOnlyList<LocalFileImportTrack> AudioFiles,
+        IReadOnlyList<string> CompanionFiles);
+
+    private sealed record LocalImportTrackPreview(
+        int DiscNumber,
+        int TrackNumber,
+        string Title,
+        string FileName)
+    {
+        public string DiscText => $"DISC{DiscNumber}";
+        public string TrackNumberText => TrackNumber.ToString("00");
     }
 
     private sealed record PendingDeletedWork(LibraryWork Work, int Index);

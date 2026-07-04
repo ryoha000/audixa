@@ -15,7 +15,9 @@ var tests = new (string Name, Func<Task> Body)[]
     ("External metadata search maps VGMdb album results", ExternalMetadataSearchMapsVgmdbAlbumResults),
     ("Cover Art Archive parser prefers front 500px thumbnails", () => RunSync(CoverArtParserPrefersFrontThumbnail)),
     ("Cover Art Archive service returns release and release group candidates", CoverArtServiceReturnsCoverCandidates),
-    ("Cover Art Archive service downloads preferred cover bytes", CoverArtServiceDownloadsPreferredCoverBytes)
+    ("Cover Art Archive service downloads preferred cover bytes", CoverArtServiceDownloadsPreferredCoverBytes),
+    ("Local file import maps DISC folder track order", () => RunSync(LocalFileImportMapsDiscFolderTrackOrder)),
+    ("Local file import preserves plain folder titles", () => RunSync(LocalFileImportPreservesPlainFolderTitles))
 };
 
 foreach (var test in tests)
@@ -595,6 +597,52 @@ static async Task CoverArtServiceReturnsCoverCandidates()
     AssertEqual(new Uri("https://cdn.example.test/release-front.jpg"), candidates[0].Image.ImageUri);
     AssertEqual(true, candidates[0].IsDefault);
     AssertEqual(false, candidates.Skip(1).Any(candidate => candidate.IsDefault));
+}
+
+static void LocalFileImportMapsDiscFolderTrackOrder()
+{
+    var root = Path.Combine("C:", "source", "Whirlpool Complete Collection");
+    var plan = LocalFileImportPlanner.CreateTrackPlan(
+        root,
+        [
+            Path.Combine(root, "DISC2", "02_second.wav"),
+            Path.Combine(root, "DISC1", "02_opening.wav"),
+            Path.Combine(root, "DISC1", "01_theme.wav"),
+            Path.Combine(root, "DISC2", "01_first.wav")
+        ]);
+
+    AssertEqual(4, plan.Count);
+    AssertEqual(1, plan[0].DiscNumber);
+    AssertEqual(1, plan[0].TrackNumber);
+    AssertEqual("01_theme", plan[0].Title);
+    AssertEqual(1, plan[1].DiscNumber);
+    AssertEqual(2, plan[1].TrackNumber);
+    AssertEqual("02_opening", plan[1].Title);
+    AssertEqual(2, plan[2].DiscNumber);
+    AssertEqual(1, plan[2].TrackNumber);
+    AssertEqual("01_first", plan[2].Title);
+    AssertEqual(2, plan[3].DiscNumber);
+    AssertEqual(2, plan[3].TrackNumber);
+    AssertEqual("02_second", plan[3].Title);
+}
+
+static void LocalFileImportPreservesPlainFolderTitles()
+{
+    var root = Path.Combine("C:", "source", "Single Work");
+    var plan = LocalFileImportPlanner.CreateTrackPlan(
+        root,
+        [
+            Path.Combine(root, "02_second.wav"),
+            Path.Combine(root, "01_first.wav")
+        ]);
+
+    AssertEqual(2, plan.Count);
+    AssertEqual(1, plan[0].DiscNumber);
+    AssertEqual(1, plan[0].TrackNumber);
+    AssertEqual("01_first", plan[0].Title);
+    AssertEqual(1, plan[1].DiscNumber);
+    AssertEqual(2, plan[1].TrackNumber);
+    AssertEqual("02_second", plan[1].Title);
 }
 
 static Task RunSync(Action action)

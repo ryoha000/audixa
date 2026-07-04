@@ -10,5 +10,6 @@
     <Compile Include="..\desktop\Services\CoverArtService.cs" Link="Services\CoverArtService.cs" />
     <Compile Include="..\desktop\Services\DiscMetadataService.cs" Link="Services\DiscMetadataService.cs" />
     <Compile Include="..\desktop\Services\ExternalMetadataSearchService.cs" Link="Services\ExternalMetadataSearchService.cs" />
+    <Compile Include="..\desktop\Services\LocalFileImportPlanner.cs" Link="Services\LocalFileImportPlanner.cs" />
   </ItemGroup>
 </Project>

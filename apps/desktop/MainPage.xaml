@@ -182,7 +182,7 @@
                     </MenuFlyout>
                 </Grid.ContextFlyout>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="36" />
+                    <ColumnDefinition Width="74" />
                     <ColumnDefinition Width="36" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="34" />
@@ -194,7 +194,7 @@
                     VerticalAlignment="Center"
                     FontSize="12"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="{Binding TrackNumber}" />
+                    Text="{Binding DiscTrackNumberText}" />
                 <Button
                     Grid.Column="1"
                     Width="28"
