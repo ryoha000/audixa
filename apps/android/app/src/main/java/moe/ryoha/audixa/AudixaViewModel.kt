@@ -1055,7 +1055,6 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
-        _uiState.update(updatePosition)
         _playerUiState.update(updatePosition)
     }
 

@@ -1,6 +1,5 @@
 package moe.ryoha.audixa
 
-import android.graphics.BitmapFactory
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -19,7 +18,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -127,8 +125,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1430,7 +1426,17 @@ private fun LibraryScreen(
     onOpenWorkDetail: (String) -> Unit,
     onOpenCreatorDetail: (String) -> Unit
 ) {
-    val libraryItems = state.filteredLibraryItems
+    val libraryItems = remember(
+        state.libraryDisplayUnit,
+        state.workRows,
+        state.trackRows,
+        state.creatorRows,
+        state.query,
+        state.activeFilters,
+        state.librarySortMode
+    ) {
+        state.filteredLibraryItems
+    }
     val trackPreviewRows = remember(state.query, state.activeFilters, state.trackRows) {
         if (state.query.isBlank()) {
             state.trackRows
@@ -1452,6 +1458,9 @@ private fun LibraryScreen(
         )
     val showOnlyTrackMatches = libraryItems.isEmpty() && showTrackPreview
     val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val libraryGridRows = remember(libraryItems, state.libraryLayoutPreset.columns) {
+        libraryItems.chunked(state.libraryLayoutPreset.columns)
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1527,7 +1536,7 @@ private fun LibraryScreen(
             }
         } else if (state.libraryLayoutPreset.isGrid) {
             val columns = state.libraryLayoutPreset.columns
-            items(libraryItems.chunked(columns), key = { row -> row.joinToString("|") { it.id } }) { row ->
+            items(libraryGridRows, key = { row -> row.joinToString("|") { it.id } }) { row ->
                 Row(
                     modifier = Modifier.padding(horizontal = 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -4464,6 +4473,16 @@ private fun Context.hasWorkCoverAsset(workId: String?): Boolean {
     }.getOrDefault(false)
 }
 
+private fun Context.workCoverModel(workId: String?): Any? {
+    if (workId.isNullOrBlank()) return null
+    workCoverFiles(workId).firstOrNull(File::exists)?.let { return it }
+
+    return runCatching {
+        assets.open("covers/$workId/front.jpg").close()
+        "file:///android_asset/covers/$workId/front.jpg"
+    }.getOrNull()
+}
+
 @Composable
 private fun CoverArt(
     title: String,
@@ -4476,31 +4495,8 @@ private fun CoverArt(
 ) {
     val context = LocalContext.current
     val coverRefreshKey = LocalCoverRefreshKey.current
-    val localCoverFiles = remember(workId) {
-        workId?.let(context::workCoverFiles) ?: emptyList()
-    }
-    val localCoverStamp = localCoverFiles.joinToString("|") { file ->
-        if (file.exists()) {
-            "${file.absolutePath}:${file.length()}:${file.lastModified()}"
-        } else {
-            "${file.absolutePath}:missing"
-        }
-    }
-    val coverBitmap = remember(workId, localCoverStamp, coverRefreshKey) {
-        workId?.let {
-            runCatching {
-                context.assets.open("covers/$it/front.jpg").use { input ->
-                    BitmapFactory.decodeStream(input)?.asImageBitmap()
-                }
-            }.getOrNull() ?: localCoverFiles.firstNotNullOfOrNull { file ->
-                runCatching {
-                    file
-                    .takeIf(File::exists)
-                    ?.inputStream()
-                    ?.use { input -> BitmapFactory.decodeStream(input)?.asImageBitmap() }
-                }.getOrNull()
-            }
-        }
+    val coverModel = remember(context, workId, coverRefreshKey) {
+        context.workCoverModel(workId)
     }
     val palette = remember(title) { coverPalette(title) }
     Box(
@@ -4509,9 +4505,12 @@ private fun CoverArt(
             .background(Brush.linearGradient(palette)),
         contentAlignment = Alignment.Center
     ) {
-        if (coverBitmap != null) {
-            Image(
-                bitmap = coverBitmap,
+        if (coverModel != null) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(coverModel)
+                    .crossfade(false)
+                    .build(),
                 contentDescription = title,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
