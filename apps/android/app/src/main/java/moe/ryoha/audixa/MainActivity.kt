@@ -2,7 +2,6 @@ package moe.ryoha.audixa
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.os.StatFs
 import androidx.activity.compose.BackHandler
@@ -150,12 +149,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
@@ -190,44 +183,6 @@ class MainActivity : ComponentActivity() {
         setContent {
             AudixaTheme {
                 val viewModel: AudixaViewModel = viewModel()
-                val player = remember {
-                    ExoPlayer.Builder(this@MainActivity)
-                        .setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(C.USAGE_MEDIA)
-                                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                                .build(),
-                            true
-                        )
-                        .build()
-                }
-                val playTrackFile: (File, TrackEntity, Long) -> Unit = { file, _, resumeAtMs ->
-                    player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), resumeAtMs.coerceAtLeast(0))
-                    player.prepare()
-                    player.play()
-                }
-                DisposableEffect(player, viewModel) {
-                    val listener = object : Player.Listener {
-                        override fun onPlaybackStateChanged(playbackState: Int) {
-                            if (playbackState == Player.STATE_ENDED) {
-                                viewModel.playNext(player.duration.coerceAtLeast(player.currentPosition), playTrackFile)
-                            }
-                        }
-
-                        override fun onIsPlayingChanged(isPlaying: Boolean) {
-                            viewModel.setPlayerIsPlaying(isPlaying)
-                        }
-
-                        override fun onPlayerError(error: PlaybackException) {
-                            viewModel.reportPlaybackError("再生エラー: ${error.errorCodeName}")
-                        }
-                    }
-                    player.addListener(listener)
-                    onDispose {
-                        player.removeListener(listener)
-                        player.release()
-                    }
-                }
                 val context = LocalContext.current
                 var driveAccountEmail by remember {
                     mutableStateOf(GoogleSignIn.getLastSignedInAccount(context)?.email)
@@ -259,24 +214,13 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     driveAccountEmail = driveAccountEmail,
                     onConnectDrive = connectDrive,
-                    onPlayTrack = playTrackFile,
-                    onCurrentPosition = { player.currentPosition.coerceAtLeast(0) },
-                    onPause = { player.pause() },
-                    onResumePlayback = {
-                        if (player.mediaItemCount == 0) {
-                            false
-                        } else {
-                            player.play()
-                            true
-                        }
-                    },
-                    onSeekRelative = { deltaMs ->
-                        val duration = player.duration
-                        val maxPosition = if (duration > 0) duration else Long.MAX_VALUE
-                        player.seekTo((player.currentPosition + deltaMs).coerceIn(0L, maxPosition))
-                    },
-                    onSeekToStart = { player.seekTo(0) },
-                    onSetPlaybackSpeed = { speed -> player.setPlaybackSpeed(speed) }
+                    onPlayTrack = viewModel::playTrackFile,
+                    onCurrentPosition = viewModel::currentPlaybackPosition,
+                    onPause = viewModel::pausePlayback,
+                    onResumePlayback = viewModel::resumePlayback,
+                    onSeekRelative = viewModel::seekPlaybackRelative,
+                    onSeekToStart = viewModel::seekPlaybackToStart,
+                    onSetPlaybackSpeed = viewModel::setPlayerPlaybackSpeed
                 )
             }
         }

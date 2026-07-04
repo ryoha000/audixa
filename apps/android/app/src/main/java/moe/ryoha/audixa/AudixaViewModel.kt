@@ -3,6 +3,7 @@ package moe.ryoha.audixa
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
@@ -19,6 +20,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import moe.ryoha.audixa.data.BookmarkRow
 import moe.ryoha.audixa.data.CatalogRepository
 import moe.ryoha.audixa.data.CatalogSyncProgress
@@ -415,15 +422,80 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<AudixaUiState> = _uiState
     private val _playerUiState = MutableStateFlow(AudixaUiState(preferences = initialPreferences))
     val playerUiState: StateFlow<AudixaUiState> = _playerUiState
+    private val player = ExoPlayer.Builder(application)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build(),
+            true
+        )
+        .build()
     private var syncJob: Job? = null
     private var sleepTimerJob: Job? = null
     private val previousTrackRestartThresholdMs = 3_000L
 
     init {
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    playNext(player.duration.coerceAtLeast(player.currentPosition), ::playTrackFile)
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                setPlayerIsPlaying(isPlaying)
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                reportPlaybackError("再生エラー: ${error.errorCodeName}")
+            }
+        })
         observeCatalogState()
         observeSelectedWorkState()
         observeSelectedCreatorState()
         observePlayerFavoriteState()
+    }
+
+    fun playTrackFile(file: File, track: TrackEntity, resumeAtMs: Long) {
+        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), resumeAtMs.coerceAtLeast(0))
+        player.prepare()
+        player.play()
+    }
+
+    fun currentPlaybackPosition(): Long =
+        player.currentPosition.coerceAtLeast(0)
+
+    fun pausePlayback() {
+        player.pause()
+    }
+
+    fun resumePlayback(): Boolean {
+        return if (player.mediaItemCount == 0) {
+            false
+        } else {
+            player.play()
+            true
+        }
+    }
+
+    fun seekPlaybackRelative(deltaMs: Long) {
+        val duration = player.duration
+        val maxPosition = if (duration > 0) duration else Long.MAX_VALUE
+        player.seekTo((player.currentPosition + deltaMs).coerceIn(0L, maxPosition))
+    }
+
+    fun seekPlaybackToStart() {
+        player.seekTo(0)
+    }
+
+    fun setPlayerPlaybackSpeed(speed: Float) {
+        player.setPlaybackSpeed(speed)
+    }
+
+    override fun onCleared() {
+        player.release()
+        super.onCleared()
     }
 
     private fun observeCatalogState() {
