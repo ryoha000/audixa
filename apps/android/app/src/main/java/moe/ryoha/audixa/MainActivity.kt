@@ -4,12 +4,14 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.StatFs
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -21,6 +23,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -85,11 +88,13 @@ import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Replay30
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewList
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -176,6 +181,7 @@ import moe.ryoha.audixa.data.TrackEntity
 import moe.ryoha.audixa.data.TrackLibraryRow
 import moe.ryoha.audixa.data.WorkEntity
 import moe.ryoha.audixa.data.WorkSearchRow
+import moe.ryoha.audixa.sonos.SonosDevice
 import moe.ryoha.audixa.ui.theme.AudixaInk
 import moe.ryoha.audixa.ui.theme.AudixaLine
 import moe.ryoha.audixa.ui.theme.AudixaMuted
@@ -185,12 +191,14 @@ import moe.ryoha.audixa.ui.theme.AudixaTealSoft
 import moe.ryoha.audixa.ui.theme.AudixaTheme
 
 class MainActivity : ComponentActivity() {
+    private val audixaViewModel: AudixaViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             AudixaTheme {
-                val viewModel: AudixaViewModel = viewModel()
+                val viewModel = audixaViewModel
                 val context = LocalContext.current
                 var driveAccountEmail by remember {
                     mutableStateOf(GoogleSignIn.getLastSignedInAccount(context)?.email)
@@ -229,10 +237,32 @@ class MainActivity : ComponentActivity() {
                     onSeekRelative = viewModel::seekPlaybackRelative,
                     onSeekToPosition = viewModel::seekPlaybackTo,
                     onSeekToStart = viewModel::seekPlaybackToStart,
+                    onSetPlaybackVolume = viewModel::setPlaybackVolume,
                     onSetPlaybackSpeed = viewModel::setPlayerPlaybackSpeed
                 )
             }
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isVolumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (isVolumeKey && audixaViewModel.routesHardwareVolumeToSonos()) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val delta = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                    HARDWARE_SONOS_VOLUME_STEP_PERCENT
+                } else {
+                    -HARDWARE_SONOS_VOLUME_STEP_PERCENT
+                }
+                audixaViewModel.adjustSonosPlaybackVolume(delta)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private companion object {
+        const val HARDWARE_SONOS_VOLUME_STEP_PERCENT = 2
     }
 }
 
@@ -254,7 +284,8 @@ private enum class ActiveDialog {
     Theme,
     ListDensity,
     ArtworkSize,
-    PlayerActions
+    PlayerActions,
+    SonosOutput
 }
 
 @Composable
@@ -270,6 +301,7 @@ fun AudixaHome(
     onSeekRelative: (Long) -> Unit = {},
     onSeekToPosition: (Long) -> Unit = {},
     onSeekToStart: () -> Unit = {},
+    onSetPlaybackVolume: (Int) -> Unit = {},
     onSetPlaybackSpeed: (Float) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -313,6 +345,7 @@ fun AudixaHome(
                 viewModel.saveCurrentPosition(onCurrentPosition())
             },
             onSeekToPosition = onSeekToPosition,
+            onSetPlaybackVolume = onSetPlaybackVolume,
             onPlayNext = { viewModel.playNext(onCurrentPosition(), onPlayTrack) },
             onSleepTimer = { minutes -> viewModel.setSleepTimer(minutes, onPause) },
             onResumePlayback = { viewModel.resumeCurrent(onResumePlayback, onPlayTrack) },
@@ -328,6 +361,9 @@ fun AudixaHome(
                 onSetPlaybackSpeed(speed)
                 viewModel.setPlaybackSpeed(speed)
             },
+            onDiscoverSonosDevices = viewModel::discoverSonosDevices,
+            onSelectSonosDevice = viewModel::selectSonosDevice,
+            onSetPlaybackOutput = viewModel::setPlaybackOutput,
             onSetThemeMode = viewModel::setThemeMode,
             onSetListDensity = viewModel::setListDensity,
             onSetArtworkSize = viewModel::setArtworkSize,
@@ -381,6 +417,7 @@ private fun AudixaHomeContent(
     onSavePosition: () -> Unit,
     onSeekRelative: (Long) -> Unit,
     onSeekToPosition: (Long) -> Unit,
+    onSetPlaybackVolume: (Int) -> Unit,
     onPlayNext: () -> Unit,
     onSleepTimer: (Int?) -> Unit,
     onResumePlayback: () -> Unit,
@@ -393,6 +430,9 @@ private fun AudixaHomeContent(
     onSetLibraryLayoutPreset: (LibraryLayoutPreset) -> Unit,
     onSetSkipInterval: (Int) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
+    onDiscoverSonosDevices: () -> Unit,
+    onSelectSonosDevice: (SonosDevice) -> Unit,
+    onSetPlaybackOutput: (PlaybackOutput) -> Unit,
     onSetThemeMode: (String) -> Unit,
     onSetListDensity: (String) -> Unit,
     onSetArtworkSize: (String) -> Unit,
@@ -538,6 +578,9 @@ private fun AudixaHomeContent(
         onSleepTimer = onSleepTimer,
         onSetSkipInterval = onSetSkipInterval,
         onSetPlaybackSpeed = onSetPlaybackSpeed,
+        onDiscoverSonosDevices = onDiscoverSonosDevices,
+        onSelectSonosDevice = onSelectSonosDevice,
+        onSetPlaybackOutput = onSetPlaybackOutput,
         onSetThemeMode = onSetThemeMode,
         onSetListDensity = onSetListDensity,
         onSetArtworkSize = onSetArtworkSize
@@ -579,6 +622,8 @@ private fun AudixaHomeContent(
                     driveAccountEmail = driveAccountEmail,
                     onConnectDrive = onConnectDrive,
                     onOpenDialog = { activeDialogName = it.name },
+                    onDiscoverSonosDevices = onDiscoverSonosDevices,
+                    onSetPlaybackOutput = onSetPlaybackOutput,
                     onSetExplicitContent = onSetExplicitContent,
                     onSetAutoUpdateMetadata = onSetAutoUpdateMetadata
                 )
@@ -806,6 +851,7 @@ private fun AudixaHomeContent(
             onSavePosition = onSavePosition,
             onSeekRelative = onSeekRelative,
             onSeekToPosition = onSeekToPosition,
+            onSetPlaybackVolume = onSetPlaybackVolume,
             onPlayNext = playNextAndOpenPlayer,
             onResumePlayback = resumePlaybackAndOpenPlayer,
             onPreviousOrRestart = previousOrRestartAndOpenPlayer,
@@ -854,6 +900,9 @@ private fun AudixaDialogs(
     onSleepTimer: (Int?) -> Unit,
     onSetSkipInterval: (Int) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
+    onDiscoverSonosDevices: () -> Unit,
+    onSelectSonosDevice: (SonosDevice) -> Unit,
+    onSetPlaybackOutput: (PlaybackOutput) -> Unit,
     onSetThemeMode: (String) -> Unit,
     onSetListDensity: (String) -> Unit,
     onSetArtworkSize: (String) -> Unit
@@ -943,6 +992,27 @@ private fun AudixaDialogs(
             onSelect = onSetArtworkSize,
             onClose = onClose
         )
+        ActiveDialog.SonosOutput -> ActionDialog("Sonos", onClose) {
+            DialogAction("再探索", enabled = !state.isSonosDiscovering) {
+                onDiscoverSonosDevices()
+            }
+            DialogAction("この端末", enabled = state.playbackOutput != PlaybackOutput.Device) {
+                onSetPlaybackOutput(PlaybackOutput.Device)
+                onClose()
+            }
+            if (state.sonosDevices.isEmpty()) {
+                DialogAction(if (state.isSonosDiscovering) "探索中" else "見つかりません", enabled = false) {}
+            } else {
+                state.sonosDevices.forEach { device ->
+                    DialogAction(
+                        text = if (state.selectedSonosDevice?.host == device.host) "✓ ${device.displayName}" else device.displayName
+                    ) {
+                        onSelectSonosDevice(device)
+                        onClose()
+                    }
+                }
+            }
+        }
         ActiveDialog.PlayerActions -> ActionDialog(
             when {
                 actionWork != null -> "ワーク操作"
@@ -3597,6 +3667,8 @@ private fun SettingsScreen(
     driveAccountEmail: String?,
     onConnectDrive: () -> Unit,
     onOpenDialog: (ActiveDialog) -> Unit,
+    onDiscoverSonosDevices: () -> Unit,
+    onSetPlaybackOutput: (PlaybackOutput) -> Unit,
     onSetExplicitContent: (Boolean) -> Unit,
     onSetAutoUpdateMetadata: (Boolean) -> Unit
 ) {
@@ -3669,6 +3741,31 @@ private fun SettingsScreen(
         }
         item {
             SettingsCard(compact = true) {
+                SettingsHeaderRow(
+                    icon = Icons.Filled.Speaker,
+                    title = "Sonos",
+                    detail = state.selectedSonosDevice?.displayName ?: if (state.isSonosDiscovering) "探索中" else "未選択"
+                )
+                SettingsSwitchLine(
+                    "Sonosで再生",
+                    state.playbackOutput == PlaybackOutput.Sonos,
+                    onCheckedChange = { enabled ->
+                        onSetPlaybackOutput(if (enabled) PlaybackOutput.Sonos else PlaybackOutput.Device)
+                        if (enabled) onDiscoverSonosDevices()
+                    }
+                )
+                SettingsLine(
+                    "再生先",
+                    state.selectedSonosDevice?.displayName ?: if (state.isSonosDiscovering) "探索中" else "探索",
+                    onClick = {
+                        onDiscoverSonosDevices()
+                        onOpenDialog(ActiveDialog.SonosOutput)
+                    }
+                )
+            }
+        }
+        item {
+            SettingsCard(compact = true) {
                 SettingsHeaderRow(icon = Icons.Filled.Palette, title = "表示")
                 SettingsLine("テーマ", themeModeLabel(state.preferences.themeMode), onClick = { onOpenDialog(ActiveDialog.Theme) })
                 SettingsLine("密度", listDensityLabel(state.preferences.listDensity), onClick = { onOpenDialog(ActiveDialog.ListDensity) })
@@ -3707,6 +3804,7 @@ private fun NowPlayingScreen(
     onSavePosition: () -> Unit,
     onSeekRelative: (Long) -> Unit,
     onSeekToPosition: (Long) -> Unit,
+    onSetPlaybackVolume: (Int) -> Unit,
     onPlayNext: () -> Unit,
     onResumePlayback: () -> Unit,
     onPreviousOrRestart: () -> Unit,
@@ -3899,6 +3997,14 @@ private fun NowPlayingScreen(
                         Text(formatDuration(playbackState?.positionMs ?: 0), color = AudixaMuted, style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.weight(1f))
                         Text(formatDuration(track?.durationMs ?: 0), color = AudixaMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (state.playbackOutput == PlaybackOutput.Sonos) {
+                        VolumeControlRow(
+                            volumePercent = state.playbackVolumePercent,
+                            enabled = track != null,
+                            onSetVolume = onSetPlaybackVolume,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
@@ -4932,21 +5038,131 @@ private fun PlaybackSeekBar(
 ) {
     val safeDuration = durationMs.coerceAtLeast(0L)
     val progress = playbackProgress(positionMs, safeDuration)
+    var dragProgress by remember(safeDuration) { mutableStateOf<Float?>(null) }
+    fun targetForX(x: Float, width: Int): Pair<Float, Long> {
+        val ratio = (x / width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+        return ratio to (ratio * safeDuration).roundToLong().coerceIn(0L, safeDuration)
+    }
     val seekModifier = if (enabled && safeDuration > 0L) {
-        modifier.pointerInput(safeDuration) {
-            detectTapGestures { offset ->
-                val width = size.width.toFloat().coerceAtLeast(1f)
-                val ratio = (offset.x / width).coerceIn(0f, 1f)
-                onSeekTo((ratio * safeDuration).roundToLong().coerceIn(0L, safeDuration))
+        modifier
+            .pointerInput(safeDuration) {
+                detectTapGestures { offset ->
+                    val (_, targetMs) = targetForX(offset.x, size.width)
+                    onSeekTo(targetMs)
+                }
             }
-        }
+            .pointerInput(safeDuration) {
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        val (ratio, _) = targetForX(offset.x, size.width)
+                        dragProgress = ratio
+                    },
+                    onDragEnd = {
+                        dragProgress?.let { ratio ->
+                            onSeekTo((ratio * safeDuration).roundToLong().coerceIn(0L, safeDuration))
+                        }
+                        dragProgress = null
+                    },
+                    onDragCancel = {
+                        dragProgress = null
+                    }
+                ) { change, _ ->
+                    val (ratio, _) = targetForX(change.position.x, size.width)
+                    dragProgress = ratio
+                }
+            }
     } else {
         modifier
     }
 
     ProgressLine(
-        progress = progress,
+        progress = dragProgress ?: progress,
         modifier = seekModifier
+    )
+}
+
+@Composable
+private fun VolumeControlRow(
+    volumePercent: Int,
+    enabled: Boolean,
+    onSetVolume: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val clamped = volumePercent.coerceIn(0, 100)
+    Row(
+        modifier = modifier.height(34.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            Icons.Filled.VolumeUp,
+            contentDescription = "音量",
+            tint = if (enabled) AudixaInk else AudixaMuted,
+            modifier = Modifier.size(20.dp)
+        )
+        VolumeSeekBar(
+            volumePercent = clamped,
+            enabled = enabled,
+            onSetVolume = onSetVolume,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            "$clamped%",
+            color = AudixaMuted,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(44.dp)
+        )
+    }
+}
+
+@Composable
+private fun VolumeSeekBar(
+    volumePercent: Int,
+    enabled: Boolean,
+    onSetVolume: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var dragVolumePercent by remember { mutableStateOf<Int?>(null) }
+    fun volumeForX(x: Float, width: Int): Int =
+        ((x / width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f) * 100f)
+            .roundToInt()
+            .coerceIn(0, 100)
+
+    fun applyVolumeFromX(x: Float, width: Int) {
+        val next = volumeForX(x, width)
+        if (next != dragVolumePercent && next != volumePercent) {
+            onSetVolume(next)
+        }
+        dragVolumePercent = next
+    }
+
+    val volumeModifier = if (enabled) {
+        modifier
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val next = volumeForX(offset.x, size.width)
+                    if (next != volumePercent) {
+                        onSetVolume(next)
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { offset -> applyVolumeFromX(offset.x, size.width) },
+                    onDragEnd = { dragVolumePercent = null },
+                    onDragCancel = { dragVolumePercent = null }
+                ) { change, _ ->
+                    applyVolumeFromX(change.position.x, size.width)
+                }
+            }
+    } else {
+        modifier
+    }
+
+    ProgressLine(
+        progress = (dragVolumePercent ?: volumePercent).coerceIn(0, 100) / 100f,
+        modifier = volumeModifier
     )
 }
 
@@ -6017,6 +6233,10 @@ fun AudixaHomePreview() {
             onSetLibraryLayoutPreset = {},
             onSetSkipInterval = {},
             onSetPlaybackSpeed = {},
+            onSetPlaybackVolume = {},
+            onDiscoverSonosDevices = {},
+            onSelectSonosDevice = {},
+            onSetPlaybackOutput = {},
             onSetThemeMode = {},
             onSetListDensity = {},
             onSetArtworkSize = {},

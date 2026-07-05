@@ -7,6 +7,27 @@ import org.junit.Assert.*
 
 class ExampleUnitTest {
     @Test
+    fun playbackQueue_returnsNextTrackAfterCurrent() {
+        val queue = PlaybackQueue(tracks("current", "next", "later"), currentTrackId = "current")
+
+        assertEquals("next", queue.next()?.id)
+    }
+
+    @Test
+    fun playbackQueue_returnsFirstTrackWhenNothingIsCurrent() {
+        val queue = PlaybackQueue(tracks("first", "second"), currentTrackId = null)
+
+        assertEquals("first", queue.next()?.id)
+    }
+
+    @Test
+    fun playbackQueue_returnsPreviousTrackBeforeCurrent() {
+        val queue = PlaybackQueue(tracks("previous", "current", "next"), currentTrackId = "current")
+
+        assertEquals("previous", queue.previous()?.id)
+    }
+
+    @Test
     fun queueMove_canPlaceTrackAtTopOfUpNext() {
         val queue = tracks("current", "a", "b", "c")
 

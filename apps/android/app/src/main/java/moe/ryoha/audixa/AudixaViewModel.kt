@@ -6,12 +6,15 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
@@ -23,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
@@ -48,6 +52,12 @@ import moe.ryoha.audixa.data.TrackEntity
 import moe.ryoha.audixa.data.TrackLibraryRow
 import moe.ryoha.audixa.data.WorkEntity
 import moe.ryoha.audixa.data.WorkSearchRow
+import moe.ryoha.audixa.sonos.SonosController
+import moe.ryoha.audixa.sonos.SonosDevice
+import moe.ryoha.audixa.sonos.SonosDiscovery
+import moe.ryoha.audixa.sonos.SonosLocalMediaServer
+import moe.ryoha.audixa.sonos.SonosTrackMetadata
+import moe.ryoha.audixa.sonos.SonosTransportState
 
 enum class LibraryFilter(val label: String, val collectionId: String) {
     Recent("最近追加", "recent"),
@@ -60,6 +70,11 @@ enum class LibraryFilter(val label: String, val collectionId: String) {
 enum class QueueMode {
     Work,
     Track
+}
+
+enum class PlaybackOutput(val label: String) {
+    Device("この端末"),
+    Sonos("Sonos")
 }
 
 enum class LibraryDisplayUnit(val label: String) {
@@ -211,6 +226,13 @@ private const val PREF_LIST_DENSITY = "listDensity"
 private const val PREF_ARTWORK_SIZE = "artworkSize"
 private const val PREF_EXPLICIT_CONTENT = "explicitContent"
 private const val PREF_AUTO_UPDATE_METADATA = "autoUpdateMetadata"
+private const val PREF_PLAYBACK_OUTPUT = "playbackOutput"
+private const val PREF_SONOS_HOST = "sonosHost"
+private const val PREF_SONOS_PORT = "sonosPort"
+private const val PREF_SONOS_ROOM_NAME = "sonosRoomName"
+private const val PREF_SONOS_MODEL_NAME = "sonosModelName"
+private const val PREF_SONOS_UDN = "sonosUdn"
+private const val PREF_PLAYBACK_VOLUME_PERCENT = "playbackVolumePercent"
 private const val MEDIA_METADATA_ARTWORK_MAX_BYTES = 512 * 1024
 private const val MEDIA_METADATA_ARTWORK_MAX_SIDE_PX = 512
 private const val MEDIA_METADATA_ARTWORK_JPEG_QUALITY = 85
@@ -237,6 +259,44 @@ private fun SharedPreferences.saveAudixaUserPreferences(preferences: AudixaUserP
         .putString(PREF_ARTWORK_SIZE, preferences.artworkSize)
         .putBoolean(PREF_EXPLICIT_CONTENT, preferences.explicitContent)
         .putBoolean(PREF_AUTO_UPDATE_METADATA, preferences.autoUpdateMetadata)
+        .apply()
+}
+
+private fun SharedPreferences.loadPlaybackOutput(): PlaybackOutput =
+    getString(PREF_PLAYBACK_OUTPUT, PlaybackOutput.Device.name)
+        ?.let { value -> PlaybackOutput.entries.firstOrNull { it.name == value } }
+        ?: PlaybackOutput.Device
+
+private fun SharedPreferences.savePlaybackOutput(output: PlaybackOutput) {
+    edit().putString(PREF_PLAYBACK_OUTPUT, output.name).apply()
+}
+
+private fun SharedPreferences.loadPlaybackVolumePercent(): Int =
+    getInt(PREF_PLAYBACK_VOLUME_PERCENT, 50).coerceIn(0, 100)
+
+private fun SharedPreferences.savePlaybackVolumePercent(volumePercent: Int) {
+    edit().putInt(PREF_PLAYBACK_VOLUME_PERCENT, volumePercent.coerceIn(0, 100)).apply()
+}
+
+private fun SharedPreferences.loadSonosDevice(): SonosDevice? {
+    val host = getString(PREF_SONOS_HOST, null)?.takeIf { it.isNotBlank() } ?: return null
+    val roomName = getString(PREF_SONOS_ROOM_NAME, null)?.takeIf { it.isNotBlank() } ?: "Sonos $host"
+    return SonosDevice(
+        host = host,
+        port = getInt(PREF_SONOS_PORT, 1400),
+        roomName = roomName,
+        modelName = getString(PREF_SONOS_MODEL_NAME, null),
+        udn = getString(PREF_SONOS_UDN, null)
+    )
+}
+
+private fun SharedPreferences.saveSonosDevice(device: SonosDevice) {
+    edit()
+        .putString(PREF_SONOS_HOST, device.host)
+        .putInt(PREF_SONOS_PORT, device.port)
+        .putString(PREF_SONOS_ROOM_NAME, device.roomName)
+        .putString(PREF_SONOS_MODEL_NAME, device.modelName)
+        .putString(PREF_SONOS_UDN, device.udn)
         .apply()
 }
 
@@ -306,7 +366,12 @@ data class AudixaUiState(
     val librarySortMode: LibrarySortMode = LibrarySortMode.RecentlyPlayed,
     val libraryLayoutPreset: LibraryLayoutPreset = LibraryLayoutPreset.ListComfortable,
     val preferences: AudixaUserPreferences = AudixaUserPreferences(),
-    val trackQueue: List<TrackEntity> = emptyList()
+    val trackQueue: List<TrackEntity> = emptyList(),
+    val playbackOutput: PlaybackOutput = PlaybackOutput.Device,
+    val sonosDevices: List<SonosDevice> = emptyList(),
+    val selectedSonosDevice: SonosDevice? = null,
+    val isSonosDiscovering: Boolean = false,
+    val playbackVolumePercent: Int = 50
 ) {
     val filteredLibraryItems: List<LibraryItemUi>
         get() {
@@ -419,14 +484,41 @@ private data class SelectedCreatorSnapshot(
     val tracks: List<TrackLibraryRow>
 )
 
+private enum class PlaybackCompletionOrigin {
+    Device,
+    Sonos
+}
+
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AudixaViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = CatalogRepository(application)
+    private val sonosDiscovery = SonosDiscovery(application)
+    private val sonosController = SonosController()
+    private val sonosMediaServer = SonosLocalMediaServer(application, viewModelScope)
     private val userPreferencesStore = application.getSharedPreferences(USER_PREFS_NAME, Context.MODE_PRIVATE)
     private val initialPreferences = userPreferencesStore.loadAudixaUserPreferences()
-    private val _uiState = MutableStateFlow(AudixaUiState(preferences = initialPreferences))
+    private val initialSonosDevice = userPreferencesStore.loadSonosDevice()
+    private val initialPlaybackOutput = userPreferencesStore.loadPlaybackOutput()
+    private val initialPlaybackVolumePercent = userPreferencesStore.loadPlaybackVolumePercent()
+    private val _uiState = MutableStateFlow(
+        AudixaUiState(
+            preferences = initialPreferences,
+            playbackOutput = initialPlaybackOutput,
+            sonosDevices = listOfNotNull(initialSonosDevice),
+            selectedSonosDevice = initialSonosDevice,
+            playbackVolumePercent = initialPlaybackVolumePercent
+        )
+    )
     val uiState: StateFlow<AudixaUiState> = _uiState
-    private val _playerUiState = MutableStateFlow(AudixaUiState(preferences = initialPreferences))
+    private val _playerUiState = MutableStateFlow(
+        AudixaUiState(
+            preferences = initialPreferences,
+            playbackOutput = initialPlaybackOutput,
+            sonosDevices = listOfNotNull(initialSonosDevice),
+            selectedSonosDevice = initialSonosDevice,
+            playbackVolumePercent = initialPlaybackVolumePercent
+        )
+    )
     val playerUiState: StateFlow<AudixaUiState> = _playerUiState
     private val player = ExoPlayer.Builder(application)
         .setAudioAttributes(
@@ -482,13 +574,24 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         .build()
     private var syncJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var sonosPlaybackJob: Job? = null
+    private var sonosActive = false
+    private var sonosIsPlaying = false
+    private var sonosControlDevice: SonosDevice? = null
+    private var sonosBasePositionMs = 0L
+    private var sonosBaseElapsedRealtimeMs = 0L
     private val previousTrackRestartThresholdMs = 3_000L
 
     init {
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
-                    playNext(player.duration.coerceAtLeast(player.currentPosition), ::playTrackFile)
+                    handlePlaybackCompleted(
+                        trackId = _playerUiState.value.nowPlayingTrackId,
+                        positionMs = player.duration.coerceAtLeast(player.currentPosition),
+                        playFile = ::playTrackFile,
+                        origin = PlaybackCompletionOrigin.Device
+                    )
                 }
             }
 
@@ -504,22 +607,35 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         observeSelectedWorkState()
         observeSelectedCreatorState()
         observePlayerFavoriteState()
+        player.volume = initialPlaybackVolumePercent.toFloat() / 100f
     }
 
     fun playTrackFile(file: File, track: TrackEntity, startAtMs: Long) {
+        sonosActive = false
+        sonosIsPlaying = false
+        sonosControlDevice = null
+        sonosPlaybackJob?.cancel()
         player.setMediaItem(playbackMediaItem(file, track), startAtMs.coerceAtLeast(0))
         player.prepare()
         player.play()
     }
 
     fun currentPlaybackPosition(): Long =
-        player.currentPosition.coerceAtLeast(0)
+        if (sonosActive) currentSonosPosition() else player.currentPosition.coerceAtLeast(0)
 
     fun pausePlayback() {
+        if (sonosActive) {
+            pauseSonosPlayback()
+            return
+        }
         player.pause()
     }
 
     fun resumePlayback(): Boolean {
+        if (sonosActive) {
+            resumeSonosPlayback()
+            return true
+        }
         return if (player.mediaItemCount == 0) {
             false
         } else {
@@ -529,12 +645,20 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun seekPlaybackRelative(deltaMs: Long) {
+        if (sonosActive) {
+            seekSonosRelative(deltaMs)
+            return
+        }
         val duration = player.duration
         val maxPosition = if (duration > 0) duration else Long.MAX_VALUE
         player.seekTo((player.currentPosition + deltaMs).coerceIn(0L, maxPosition))
     }
 
     fun seekPlaybackTo(positionMs: Long) {
+        if (sonosActive) {
+            seekSonosTo(positionMs)
+            return
+        }
         val track = _playerUiState.value.nowPlayingTrack
         val trackDuration = track?.durationMs ?: 0L
         val playerDuration = player.duration.takeIf { it > 0L } ?: 0L
@@ -554,6 +678,10 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun seekPlaybackToStart() {
+        if (sonosActive) {
+            seekSonosTo(0L)
+            return
+        }
         player.seekTo(0)
     }
 
@@ -561,7 +689,35 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         player.setPlaybackSpeed(speed)
     }
 
+    fun setPlaybackVolume(volumePercent: Int) {
+        val clamped = volumePercent.coerceIn(0, 100)
+        userPreferencesStore.savePlaybackVolumePercent(clamped)
+        player.volume = clamped.toFloat() / 100f
+        updateAppAndPlayer { it.copy(playbackVolumePercent = clamped, status = "音量: $clamped%") }
+        if (_uiState.value.playbackOutput == PlaybackOutput.Sonos || sonosActive) {
+            val device = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice ?: _uiState.value.selectedSonosDevice
+            if (device != null) {
+                viewModelScope.launch {
+                    runCatching { sonosController.setVolume(device, clamped) }
+                        .onFailure { Log.e("AudixaSonos", "Failed to set Sonos volume to $clamped", it) }
+                }
+            }
+        }
+    }
+
+    fun routesHardwareVolumeToSonos(): Boolean =
+        sonosActive
+
+    fun adjustSonosPlaybackVolume(deltaPercent: Int): Boolean {
+        if (!routesHardwareVolumeToSonos()) return false
+        val current = _playerUiState.value.playbackVolumePercent
+        setPlaybackVolume(current + deltaPercent)
+        return true
+    }
+
     override fun onCleared() {
+        sonosPlaybackJob?.cancel()
+        sonosMediaServer.close()
         mediaSession.release()
         player.release()
         super.onCleared()
@@ -951,6 +1107,61 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(queueMode = mode) }
     }
 
+    fun discoverSonosDevices() {
+        if (_uiState.value.isSonosDiscovering) return
+        viewModelScope.launch {
+            updateAppAndPlayer { it.copy(isSonosDiscovering = true, status = "Sonosを探索中") }
+            try {
+                val devices = sonosDiscovery.discover()
+                val selectedDevice = _uiState.value.selectedSonosDevice?.takeIf { selected ->
+                    devices.any { it.host == selected.host }
+                } ?: devices.firstOrNull()
+                selectedDevice?.let { userPreferencesStore.saveSonosDevice(it) }
+                updateAppAndPlayer { state ->
+                    state.copy(
+                        sonosDevices = devices,
+                        selectedSonosDevice = selectedDevice,
+                        isSonosDiscovering = false,
+                        status = if (devices.isEmpty()) "Sonosが見つかりません" else "Sonosを${devices.size}台検出"
+                    )
+                }
+            } catch (error: Exception) {
+                Log.e("AudixaSonos", "Sonos discovery failed", error)
+                updateAppAndPlayer {
+                    it.copy(
+                        isSonosDiscovering = false,
+                        status = error.message ?: "Sonos探索に失敗しました"
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectSonosDevice(device: SonosDevice) {
+        userPreferencesStore.saveSonosDevice(device)
+        userPreferencesStore.savePlaybackOutput(PlaybackOutput.Sonos)
+        updateAppAndPlayer {
+            it.copy(
+                selectedSonosDevice = device,
+                playbackOutput = PlaybackOutput.Sonos,
+                status = "Sonos出力: ${device.roomName}"
+            )
+        }
+    }
+
+    fun setPlaybackOutput(output: PlaybackOutput) {
+        userPreferencesStore.savePlaybackOutput(output)
+        updateAppAndPlayer {
+            it.copy(
+                playbackOutput = output,
+                status = "出力: ${output.label}"
+            )
+        }
+        if (output == PlaybackOutput.Sonos && _uiState.value.sonosDevices.isEmpty()) {
+            discoverSonosDevices()
+        }
+    }
+
     fun setLibraryDisplayUnit(unit: LibraryDisplayUnit) {
         _uiState.update { it.copy(libraryDisplayUnit = unit, status = "表示単位: ${unit.label}") }
     }
@@ -1191,17 +1402,41 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun playNext(positionMs: Long, playFile: (File, TrackEntity, Long) -> Unit) {
         viewModelScope.launch {
+            advanceToNextTrack(positionMs, currentEvent = "next", playFile = playFile)
+        }
+    }
+
+    private fun handlePlaybackCompleted(
+        trackId: String?,
+        positionMs: Long,
+        playFile: (File, TrackEntity, Long) -> Unit,
+        origin: PlaybackCompletionOrigin
+    ) {
+        viewModelScope.launch {
             val state = _playerUiState.value
-            val nextTrack = state.nextPlaybackTrack()
-            if (nextTrack == null) {
-                state.nowPlayingTrack?.let { repository.savePlaybackPosition(it, positionMs, event = "end") }
-                updateAppAndPlayer { it.copy(isPlaying = false, status = "次のトラックがありません") }
+            if (trackId == null || state.nowPlayingTrackId != trackId) {
                 return@launch
             }
-
-            state.nowPlayingTrack?.let { repository.savePlaybackPosition(it, positionMs, event = "next") }
-            startPlayback(nextTrack, playFile)
+            Log.i("AudixaPlayback", "Track completed via $origin track=$trackId positionMs=$positionMs")
+            advanceToNextTrack(positionMs, currentEvent = "end", playFile = playFile)
         }
+    }
+
+    private suspend fun advanceToNextTrack(
+        positionMs: Long,
+        currentEvent: String,
+        playFile: (File, TrackEntity, Long) -> Unit
+    ) {
+        val state = _playerUiState.value
+        val nextTrack = state.nextPlaybackTrack()
+        if (nextTrack == null) {
+            state.nowPlayingTrack?.let { repository.savePlaybackPosition(it, positionMs, event = "end") }
+            updateAppAndPlayer { it.copy(isPlaying = false, status = "次のトラックがありません") }
+            return
+        }
+
+        state.nowPlayingTrack?.let { repository.savePlaybackPosition(it, positionMs, event = currentEvent) }
+        startPlayback(nextTrack, playFile)
     }
 
     fun playPreviousOrRestart(
@@ -1615,17 +1850,22 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(creatorLabelsByWorkId = it.creatorLabelsByWorkId + labels)
                 }
             }
-            playFile(file, track, startAt)
+            if (_uiState.value.playbackOutput == PlaybackOutput.Sonos) {
+                playTrackOnSonos(file, track, startAt)
+            } else {
+                playFile(file, track, startAt)
+            }
             updateAppAndPlayer {
                 it.copy(
                     isPreparingPlayback = false,
                     nowPlayingTrackId = track.id,
                     nowPlayingPlaybackState = playbackState,
                     isPlaying = true,
-                    status = "再生中"
+                    status = if (_uiState.value.playbackOutput == PlaybackOutput.Sonos) "Sonosで再生中" else "再生中"
                 )
             }
         } catch (error: Exception) {
+            Log.e("AudixaSonos", "Playback failed for track=${track.id} output=${_uiState.value.playbackOutput}", error)
             updateAppAndPlayer {
                 it.copy(
                     isPreparingPlayback = false,
@@ -1635,6 +1875,165 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     status = error.message ?: "再生できませんでした"
                 )
             }
+        }
+    }
+
+    private suspend fun playTrackOnSonos(file: File, track: TrackEntity, startAtMs: Long) {
+        val device = selectedOrDiscoveredSonosDevice()
+        val coordinator = sonosController.resolveCoordinator(device)
+        val served = withContext(Dispatchers.IO) { sonosMediaServer.serve(file, coordinator.host) }
+        val work = repository.getWork(track.workId)
+        val metadata = SonosTrackMetadata(
+            id = track.id,
+            title = track.title,
+            workTitle = work?.title,
+            creatorLabel = creatorLabelForWork(track.workId),
+            contentType = served.contentType
+        )
+        player.pause()
+        Log.i("AudixaSonos", "Starting Sonos playback track=${track.id} room=${coordinator.roomName} host=${coordinator.host} url=${served.url}")
+        sonosController.playUri(coordinator, served.url, metadata)
+        runCatching { sonosController.getVolume(coordinator) }
+            .onSuccess { volume ->
+                userPreferencesStore.savePlaybackVolumePercent(volume)
+                updateAppAndPlayer { it.copy(playbackVolumePercent = volume) }
+            }
+            .onFailure { Log.w("AudixaSonos", "Could not read Sonos volume", it) }
+        if (startAtMs > 0L) {
+            runCatching { sonosController.seekTo(coordinator, startAtMs) }
+        }
+        sonosActive = true
+        sonosIsPlaying = true
+        sonosControlDevice = coordinator
+        sonosBasePositionMs = startAtMs.coerceAtLeast(0L)
+        sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        startSonosProgressLoop(track)
+    }
+
+    private suspend fun selectedOrDiscoveredSonosDevice(): SonosDevice {
+        _uiState.value.selectedSonosDevice?.let { return it }
+        val devices = sonosDiscovery.discover()
+        val selected = devices.firstOrNull() ?: error("Sonosが見つかりません")
+        userPreferencesStore.saveSonosDevice(selected)
+        updateAppAndPlayer {
+            it.copy(
+                sonosDevices = devices,
+                selectedSonosDevice = selected,
+                playbackOutput = PlaybackOutput.Sonos
+            )
+        }
+        return selected
+    }
+
+    private fun currentSonosPosition(): Long {
+        val elapsed = if (sonosIsPlaying) SystemClock.elapsedRealtime() - sonosBaseElapsedRealtimeMs else 0L
+        val duration = _playerUiState.value.nowPlayingTrack?.durationMs ?: Long.MAX_VALUE
+        return (sonosBasePositionMs + elapsed).coerceIn(0L, duration.coerceAtLeast(0L))
+    }
+
+    private fun pauseSonosPlayback() {
+        val device = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice ?: return
+        val position = currentSonosPosition()
+        sonosBasePositionMs = position
+        sonosIsPlaying = false
+        viewModelScope.launch {
+            runCatching { sonosController.pause(device) }
+            updateAppAndPlayer { it.copy(isPlaying = false, status = "Sonosを停止") }
+        }
+    }
+
+    private fun resumeSonosPlayback() {
+        val device = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice ?: return
+        sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        sonosIsPlaying = true
+        viewModelScope.launch {
+            runCatching { sonosController.play(device) }
+            updateAppAndPlayer { it.copy(isPlaying = true, status = "Sonosで再生中") }
+        }
+    }
+
+    private fun seekSonosTo(positionMs: Long) {
+        val device = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice ?: return
+        val track = _playerUiState.value.nowPlayingTrack
+        val clamped = positionMs.coerceIn(0L, track?.durationMs ?: Long.MAX_VALUE)
+        sonosBasePositionMs = clamped
+        sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        updateCurrentPlaybackPosition(clamped)
+        viewModelScope.launch {
+            runCatching { sonosController.seekTo(device, clamped) }
+            track?.let { repository.savePlaybackPosition(it, clamped) }
+        }
+    }
+
+    private fun seekSonosRelative(deltaMs: Long) {
+        val device = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice ?: return
+        val target = currentSonosPosition() + deltaMs
+        val track = _playerUiState.value.nowPlayingTrack
+        val clamped = target.coerceIn(0L, track?.durationMs ?: Long.MAX_VALUE)
+        sonosBasePositionMs = clamped
+        sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        updateCurrentPlaybackPosition(clamped)
+        viewModelScope.launch {
+            runCatching { sonosController.seekRelative(device, deltaMs) }
+            track?.let { repository.savePlaybackPosition(it, clamped) }
+        }
+    }
+
+    private fun startSonosProgressLoop(track: TrackEntity) {
+        sonosPlaybackJob?.cancel()
+        sonosPlaybackJob = viewModelScope.launch {
+            var hasObservedActiveTransport = false
+            while (sonosActive && _playerUiState.value.nowPlayingTrackId == track.id) {
+                delay(1_000)
+                val snapshot = sonosControlDevice?.let { device ->
+                    runCatching { sonosController.getPlaybackSnapshot(device) }
+                        .onFailure { Log.w("AudixaSonos", "Could not poll Sonos playback state", it) }
+                        .getOrNull()
+                }
+                if (snapshot?.transportState?.isActive == true) {
+                    hasObservedActiveTransport = true
+                }
+                if (snapshot != null) {
+                    applySonosPlaybackSnapshot(snapshot.transportState, snapshot.positionMs)
+                }
+                val position = snapshot?.positionMs ?: currentSonosPosition()
+                val duration = snapshot?.durationMs?.takeIf { it > 0L }
+                    ?: track.durationMs.takeIf { it > 0L }
+                updateCurrentPlaybackPosition(position)
+                val reachedEnd = duration != null && position >= duration - 1_000L
+                val stoppedAtEnd = snapshot?.transportState == SonosTransportState.Stopped &&
+                    hasObservedActiveTransport &&
+                    reachedEnd
+                if ((sonosIsPlaying && reachedEnd) || stoppedAtEnd) {
+                    handlePlaybackCompleted(
+                        trackId = track.id,
+                        positionMs = duration ?: position,
+                        playFile = ::playTrackFile,
+                        origin = PlaybackCompletionOrigin.Sonos
+                    )
+                    break
+                }
+            }
+        }
+    }
+
+    private fun applySonosPlaybackSnapshot(state: SonosTransportState, positionMs: Long?) {
+        positionMs?.let { position ->
+            sonosBasePositionMs = position.coerceAtLeast(0L)
+            sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
+        }
+        when (state) {
+            SonosTransportState.Playing,
+            SonosTransportState.Transitioning -> {
+                sonosIsPlaying = true
+                updateAppAndPlayer { it.copy(isPlaying = true) }
+            }
+            SonosTransportState.Paused,
+            SonosTransportState.Stopped -> {
+                sonosIsPlaying = false
+                updateAppAndPlayer { it.copy(isPlaying = false) }
+            }
+            SonosTransportState.Unknown -> Unit
         }
     }
 
@@ -1659,40 +2058,14 @@ private fun AudixaUiState.playbackStateFor(track: TrackEntity): PlaybackStateEnt
 private fun AudixaUiState.playbackSequence(): List<TrackEntity> =
     trackQueue
 
-internal fun reorderedQueueForTrackMove(
-    source: List<TrackEntity>,
-    nowPlayingTrackId: String?,
-    trackId: String,
-    direction: Int
-): List<TrackEntity> {
-    if (direction == 0) return source
-    val fromIndex = source.indexOfFirst { it.id == trackId }
-    if (fromIndex < 0) return source
-    val currentIndex = nowPlayingTrackId?.let { currentId -> source.indexOfFirst { it.id == currentId } } ?: -1
-    val minimumIndex = if (currentIndex >= 0 && source[fromIndex].id != nowPlayingTrackId) currentIndex + 1 else 0
-    val toIndex = (fromIndex + direction).coerceIn(minimumIndex, source.lastIndex)
-    if (fromIndex == toIndex) return source
-    val next = source.toMutableList()
-    val item = next.removeAt(fromIndex)
-    next.add(toIndex, item)
-    return next
-}
+private fun AudixaUiState.playbackQueue(): PlaybackQueue =
+    PlaybackQueue(playbackSequence(), nowPlayingTrackId)
 
-private fun AudixaUiState.nextPlaybackTrack(): TrackEntity? {
-    val source = playbackSequence()
-    if (source.isEmpty()) return null
-    val currentId = nowPlayingTrackId ?: return trackQueue.firstOrNull()
-    val index = source.indexOfFirst { it.id == currentId }
-    return source.getOrNull(index + 1)
-}
+private fun AudixaUiState.nextPlaybackTrack(): TrackEntity? =
+    playbackQueue().next()
 
-private fun AudixaUiState.previousPlaybackTrack(): TrackEntity? {
-    val source = playbackSequence()
-    if (source.isEmpty()) return null
-    val currentId = nowPlayingTrackId ?: return null
-    val index = source.indexOfFirst { it.id == currentId }
-    return source.getOrNull(index - 1)
-}
+private fun AudixaUiState.previousPlaybackTrack(): TrackEntity? =
+    playbackQueue().previous()
 
 private fun parseEditTags(value: String): List<String> =
     value.split(',', '\n')
