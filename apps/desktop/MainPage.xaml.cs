@@ -1700,9 +1700,9 @@ public sealed partial class MainPage : Page
 
     private void UpdateLibraryDensityLayout()
     {
-        LibraryTopRow.Height = GridLength.Auto;
-        SelectedPaneRow.Height = new GridLength(1, GridUnitType.Star);
-        LibraryItemsRow.Height = GridLength.Auto;
+        LibraryTopRow.Height = new GridLength(1, GridUnitType.Star);
+        SelectedPaneRow.Height = GridLength.Auto;
+        LibraryItemsRow.Height = new GridLength(1, GridUnitType.Star);
     }
 
     private static string GetSelectedComboTag(ComboBox comboBox, string fallback)

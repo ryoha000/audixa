@@ -352,8 +352,8 @@
 
         <Grid Grid.Row="0" Grid.Column="1">
             <Grid.RowDefinitions>
-                <RowDefinition x:Name="LibraryTopRow" Height="Auto" />
-                <RowDefinition x:Name="SelectedPaneRow" Height="*" />
+                <RowDefinition x:Name="LibraryTopRow" Height="*" />
+                <RowDefinition x:Name="SelectedPaneRow" Height="Auto" />
             </Grid.RowDefinitions>
 
             <Grid Padding="32,22,32,0">
@@ -577,7 +577,6 @@
                     Grid.Row="2"
                     Grid.ColumnSpan="2"
                     Margin="0,12,0,0"
-                    MaxHeight="198"
                     IsItemClickEnabled="True"
                     ContainerContentChanging="RecentWorksView_ContainerContentChanging"
                     ItemClick="RecentWorksView_ItemClick"
@@ -585,7 +584,7 @@
                     ItemTemplate="{StaticResource WorkTileTemplate}"
                     ScrollViewer.VerticalScrollBarVisibility="Auto"
                     SelectionChanged="RecentWorksView_SelectionChanged"
-                    VerticalAlignment="Top"
+                    VerticalAlignment="Stretch"
                     SelectionMode="Single" />
                 <Border
                     x:Name="EmptyLibraryPanel"
@@ -692,10 +691,13 @@
             <Border
                 x:Name="SelectedWorkPane"
                 Grid.Row="1"
-                MaxHeight="500"
+                MinHeight="420"
+                MaxHeight="460"
+                VerticalAlignment="Top"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                 BorderThickness="0">
                 <ScrollViewer
+                    MaxHeight="460"
                     HorizontalScrollBarVisibility="Disabled"
                     VerticalScrollBarVisibility="Auto">
                     <Grid Padding="32,6,32,18">
