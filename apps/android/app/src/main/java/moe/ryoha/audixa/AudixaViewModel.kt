@@ -530,6 +530,8 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 .build(),
             true
         )
+        .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_LOCAL)
         .build()
     @androidx.annotation.OptIn(UnstableApi::class)
     private val mediaSessionPlayer = object : ForwardingPlayer(player) {
@@ -602,6 +604,13 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 setPlayerIsPlaying(isPlaying)
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+                    saveCurrentPosition(player.currentPosition.coerceAtLeast(0L))
+                    updateAppAndPlayer { it.copy(isPlaying = false, status = "イヤホン切断で一時停止") }
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 reportPlaybackError("再生エラー: ${error.errorCodeName}")
             }
@@ -618,6 +627,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         sonosIsPlaying = false
         sonosControlDevice = null
         sonosPlaybackJob?.cancel()
+        startPlaybackForegroundService()
         player.setMediaItem(playbackMediaItem(file, track), startAtMs.coerceAtLeast(0))
         player.prepare()
         player.play()
@@ -632,6 +642,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         player.pause()
+        stopPlaybackForegroundService()
     }
 
     fun resumePlayback(): Boolean {
@@ -642,6 +653,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         return if (player.mediaItemCount == 0) {
             false
         } else {
+            startPlaybackForegroundService()
             player.play()
             true
         }
@@ -722,6 +734,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         playbackOutputSwitchJob?.cancel()
         sonosPlaybackJob?.cancel()
         sonosMediaServer.close()
+        stopPlaybackForegroundService()
         mediaSession.release()
         player.release()
         super.onCleared()
@@ -1444,6 +1457,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         val nextTrack = state.nextPlaybackTrack()
         if (nextTrack == null) {
             state.nowPlayingTrack?.let { repository.savePlaybackPosition(it, positionMs, event = "end") }
+            stopPlaybackForegroundService()
             updateAppAndPlayer { it.copy(isPlaying = false, status = "次のトラックがありません") }
             return
         }
@@ -1486,10 +1500,16 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun reportPlaybackError(message: String) {
+        stopPlaybackForegroundService()
         updateAppAndPlayer { it.copy(isPreparingPlayback = false, isPlaying = false, status = message) }
     }
 
     fun setPlayerIsPlaying(isPlaying: Boolean) {
+        if (isPlaying) {
+            startPlaybackForegroundService()
+        } else if (!player.playWhenReady) {
+            stopPlaybackForegroundService()
+        }
         updateAppAndPlayer { it.copy(isPlaying = isPlaying) }
     }
 
@@ -1968,6 +1988,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 .onFailure { Log.w("AudixaSonos", "Could not stop previous Sonos during output switch", it) }
         }
     }
+
     private suspend fun playTrackOnSonos(file: File, track: TrackEntity, startAtMs: Long) {
         val device = selectedOrDiscoveredSonosDevice()
         val coordinator = sonosController.resolveCoordinator(device)
@@ -1981,6 +2002,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             contentType = served.contentType
         )
         player.pause()
+        stopPlaybackForegroundService()
         Log.i("AudixaSonos", "Starting Sonos playback track=${track.id} room=${coordinator.roomName} host=${coordinator.host} url=${served.url}")
         sonosController.playUri(coordinator, served.url, metadata)
         runCatching { sonosController.getVolume(coordinator) }
@@ -2135,6 +2157,14 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             }
             SonosTransportState.Unknown -> Unit
         }
+    }
+
+    private fun startPlaybackForegroundService() {
+        PlaybackForegroundService.start(getApplication())
+    }
+
+    private fun stopPlaybackForegroundService() {
+        PlaybackForegroundService.stop(getApplication())
     }
 
     private suspend fun restartCurrent(track: TrackEntity, restart: () -> Unit) {
