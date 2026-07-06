@@ -577,6 +577,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     private var syncJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var sonosPlaybackJob: Job? = null
+    private var playbackOutputSwitchJob: Job? = null
     private var sonosActive = false
     private var sonosIsPlaying = false
     private var sonosControlDevice: SonosDevice? = null
@@ -718,6 +719,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        playbackOutputSwitchJob?.cancel()
         sonosPlaybackJob?.cancel()
         sonosMediaServer.close()
         mediaSession.release()
@@ -1140,6 +1142,8 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectSonosDevice(device: SonosDevice) {
+        val previousOutput = _playerUiState.value.playbackOutput
+        val previousDevice = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice
         userPreferencesStore.saveSonosDevice(device)
         userPreferencesStore.savePlaybackOutput(PlaybackOutput.Sonos)
         updateAppAndPlayer {
@@ -1149,9 +1153,13 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 status = "Sonos出力: ${device.roomName}"
             )
         }
+        if (previousOutput != PlaybackOutput.Sonos || previousDevice?.host != device.host) {
+            switchCurrentPlaybackOutput(PlaybackOutput.Sonos, previousOutput)
+        }
     }
 
     fun setPlaybackOutput(output: PlaybackOutput) {
+        val previousOutput = _playerUiState.value.playbackOutput
         userPreferencesStore.savePlaybackOutput(output)
         updateAppAndPlayer {
             it.copy(
@@ -1159,7 +1167,10 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 status = "出力: ${output.label}"
             )
         }
-        if (output == PlaybackOutput.Sonos && _uiState.value.sonosDevices.isEmpty()) {
+        if (output != previousOutput) {
+            switchCurrentPlaybackOutput(output, previousOutput)
+        }
+        if (output == PlaybackOutput.Sonos && _uiState.value.sonosDevices.isEmpty() && _playerUiState.value.nowPlayingTrack == null) {
             discoverSonosDevices()
         }
     }
@@ -1880,6 +1891,83 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun switchCurrentPlaybackOutput(output: PlaybackOutput, previousOutput: PlaybackOutput) {
+        val state = _playerUiState.value
+        val track = state.nowPlayingTrack ?: return
+        val wasPlaying = if (sonosActive) sonosIsPlaying else player.isPlaying
+        val position = currentPlaybackPosition()
+        updateCurrentPlaybackPosition(position)
+        saveCurrentPosition(position)
+
+        if (!wasPlaying) {
+            if (output == PlaybackOutput.Sonos && _uiState.value.sonosDevices.isEmpty()) {
+                discoverSonosDevices()
+            }
+            return
+        }
+
+        playbackOutputSwitchJob?.cancel()
+        playbackOutputSwitchJob = viewModelScope.launch {
+            var handoffFile: File? = null
+            updateAppAndPlayer { it.copy(isPreparingPlayback = true, status = "出力を切り替え中") }
+            try {
+                val file = repository.downloadAsset(track.audioAssetId)
+                handoffFile = file
+                when (output) {
+                    PlaybackOutput.Device -> switchCurrentPlaybackToDevice(file, track, position)
+                    PlaybackOutput.Sonos -> switchCurrentPlaybackToSonos(file, track, position)
+                }
+                val playbackState = repository.getPlaybackState(track.id)
+                updateAppAndPlayer {
+                    it.copy(
+                        isPreparingPlayback = false,
+                        nowPlayingTrackId = track.id,
+                        nowPlayingPlaybackState = playbackState,
+                        isPlaying = true,
+                        status = if (output == PlaybackOutput.Sonos) "Sonosで再生中" else "再生中"
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.e("AudixaSonos", "Playback output switch failed output=$output track=${track.id}", error)
+                userPreferencesStore.savePlaybackOutput(previousOutput)
+                updateAppAndPlayer {
+                    it.copy(
+                        playbackOutput = previousOutput,
+                        isPreparingPlayback = false,
+                        status = error.message ?: "出力を切り替えられませんでした"
+                    )
+                }
+                if (previousOutput == PlaybackOutput.Device) {
+                    handoffFile?.let { file -> playTrackFile(file, track, position) } ?: runCatching { player.play() }
+                }
+            }
+        }
+    }
+
+    private suspend fun switchCurrentPlaybackToDevice(file: File, track: TrackEntity, positionMs: Long) {
+        val device = sonosControlDevice
+        sonosActive = false
+        sonosIsPlaying = false
+        sonosControlDevice = null
+        sonosPlaybackJob?.cancel()
+        if (device != null) {
+            runCatching { sonosController.stop(device) }
+                .onFailure { Log.w("AudixaSonos", "Could not stop Sonos during output switch", it) }
+        }
+        playTrackFile(file, track, positionMs)
+    }
+
+    private suspend fun switchCurrentPlaybackToSonos(file: File, track: TrackEntity, positionMs: Long) {
+        val previousDevice = sonosControlDevice
+        playTrackOnSonos(file, track, positionMs)
+        val nextDevice = sonosControlDevice
+        if (previousDevice != null && previousDevice.host != nextDevice?.host) {
+            runCatching { sonosController.stop(previousDevice) }
+                .onFailure { Log.w("AudixaSonos", "Could not stop previous Sonos during output switch", it) }
+        }
+    }
     private suspend fun playTrackOnSonos(file: File, track: TrackEntity, startAtMs: Long) {
         val device = selectedOrDiscoveredSonosDevice()
         val coordinator = sonosController.resolveCoordinator(device)
