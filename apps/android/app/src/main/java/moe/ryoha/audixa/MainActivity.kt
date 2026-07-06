@@ -4063,6 +4063,7 @@ private fun NowPlayingScreen(
                 UpNextBlock(
                     state = state,
                     onShowAll = { showUpNextSheet = true },
+                    onPlay = onPlay,
                     onQueueSelectedWork = onQueueSelectedWork,
                     onMoveQueueTrack = onMoveQueueTrack
                 )
@@ -5465,6 +5466,7 @@ private fun PlayerToolButton(
 private fun UpNextBlock(
     state: AudixaUiState,
     onShowAll: () -> Unit,
+    onPlay: (TrackEntity) -> Unit,
     onQueueSelectedWork: () -> Unit,
     onMoveQueueTrack: (String, Int) -> Unit
 ) {
@@ -5552,7 +5554,9 @@ private fun UpNextBlock(
                                 .zIndex(if (isDragging) 1f else 0f)
                                 .graphicsLayer {
                                     alpha = if (isDragging) 0.96f else 1f
-                                },
+                                }
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClick = { onPlay(track) }),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
