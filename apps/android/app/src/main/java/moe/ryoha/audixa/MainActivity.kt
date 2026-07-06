@@ -3675,6 +3675,7 @@ private fun SettingsScreen(
     val context = LocalContext.current
     val storageSummary = remember(context) { readStorageSummary(context) }
     val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    BackHandler(onBack = onBack)
     Column(
         modifier = Modifier
             .fillMaxSize()
