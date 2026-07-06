@@ -1,8 +1,12 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
 using System.Numerics;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Audixa.Desktop.Models;
 using Audixa.Desktop.Services;
 using Microsoft.UI.Xaml;
@@ -12,6 +16,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage.Pickers;
@@ -22,6 +27,12 @@ namespace Audixa.Desktop;
 
 public sealed partial class MainPage : Page
 {
+    private static readonly JsonSerializerOptions StoreImportJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true
+    };
+
     private readonly LibraryStore _libraryStore = new();
     private readonly CdRippingService _cdRippingService = new();
     private readonly MusicBrainzDiscMetadataService _discMetadataService = new();
@@ -51,11 +62,20 @@ public sealed partial class MainPage : Page
     private bool _isSyncing;
     private CloudSyncPlan? _activeSyncPlan;
     private CloudSyncProgress? _activeSyncProgress;
+    private bool _showStoreWorks;
+    private bool _isStoreImporting;
+    private int _lastStoreDownloadSplitSkippedCount;
+    private StoreImportProgress? _activeStoreImportProgress;
     private TextBlock? _syncProgressDialogSummaryText;
     private TextBlock? _syncProgressDialogCurrentText;
     private TextBlock? _syncProgressDialogDetailText;
     private ProgressBar? _syncProgressDialogProgressBar;
+    private TextBlock? _storeImportProgressDialogSummaryText;
+    private TextBlock? _storeImportProgressDialogCurrentText;
+    private TextBlock? _storeImportProgressDialogDetailText;
+    private ProgressBar? _storeImportProgressDialogProgressBar;
     private readonly ObservableCollection<SyncProgressRow> _syncProgressRows = [];
+    private readonly ObservableCollection<SyncProgressRow> _storeImportProgressRows = [];
     private TaskCompletionSource<AppDialogResult>? _appDialogCompletion;
 
     private static readonly IReadOnlyList<WorkKindOption> WorkKindOptions =
@@ -67,6 +87,12 @@ public sealed partial class MainPage : Page
         new("audiobook", "オーディオブック"),
         new("sound_effect", "効果音"),
         new("other", "その他")
+    ];
+
+    private static readonly IReadOnlyList<StoreProviderOption> StoreProviderOptions =
+    [
+        new("dlsite", "DLsite", "https://play.dlsite.com/library"),
+        new("dmm", "DMM/FANZA", "https://www.dmm.co.jp/dc/-/mylibrary/")
     ];
 
     public MainPage()
@@ -206,6 +232,164 @@ public sealed partial class MainPage : Page
             {
                 clickedControl.IsEnabled = true;
             }
+        }
+    }
+
+    private async void StoreImportButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isStoreImporting)
+        {
+            await ShowStoreImportProgressDialogAsync();
+            return;
+        }
+
+        if (sender is Control control)
+        {
+            control.IsEnabled = false;
+        }
+
+        try
+        {
+            await ShowStoreImportDialogAsync();
+        }
+        catch (Exception ex)
+        {
+            SetStatus("DMM/DLsite連携に失敗しました");
+            await ShowErrorAsync("DMM/DLsite連携に失敗しました", ex.Message);
+        }
+        finally
+        {
+            if (sender is Control clickedControl)
+            {
+                clickedControl.IsEnabled = true;
+            }
+        }
+    }
+
+    private async Task ShowStoreImportDialogAsync()
+    {
+        var providerOptions = StoreProviderOptions;
+        var selectedProvider = providerOptions[0];
+        var modeOptions = new[]
+        {
+            new StoreImportModeOption("候補更新・取り込み", "ストア購入履歴とカバーだけ更新します。音声ファイルはダウンロードしません。", RefreshCandidates: true, DownloadAudio: false),
+            new StoreImportModeOption("ダウンロードして取り込み", "候補更新後、未取得の音声ファイルもダウンロードしてTrack化します。", RefreshCandidates: true, DownloadAudio: true),
+            new StoreImportModeOption("取り込みのみ", "既存の候補JSONとダウンロード済みファイルだけをライブラリへ反映します。", RefreshCandidates: false, DownloadAudio: false)
+        };
+        var selectedMode = modeOptions[0];
+        var exportPath = FindStoreExportPath(selectedProvider);
+        var downloadsRoot = FindStoreDownloadsRoot(selectedProvider);
+        var exportedCount = TryReadDlsiteAudioExportCount(exportPath);
+        var downloadedCount = CountDownloadedDlsiteWorks(downloadsRoot);
+
+        var content = new Grid
+        {
+            RowSpacing = 12
+        };
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var providerBox = new ComboBox
+        {
+            Header = "ストア",
+            ItemsSource = providerOptions,
+            SelectedItem = selectedProvider,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        content.Children.Add(providerBox);
+
+        var modeBox = new ComboBox
+        {
+            Header = "処理",
+            ItemsSource = modeOptions,
+            SelectedItem = selectedMode,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        Grid.SetRow(modeBox, 1);
+        content.Children.Add(modeBox);
+
+        var summary = new TextBlock
+        {
+            Text = $"候補 {FormatCount(exportedCount)} / ダウンロード済み {downloadedCount} 件",
+            TextWrapping = TextWrapping.WrapWholeWords
+        };
+        Grid.SetRow(summary, 2);
+        content.Children.Add(summary);
+
+        var limitBox = new TextBox
+        {
+            Header = "今回の最大ダウンロード件数",
+            PlaceholderText = "空欄なら未取得分をすべて処理",
+            InputScope = new InputScope
+            {
+                Names =
+                {
+                    new InputScopeName(InputScopeNameValue.Number)
+                }
+            }
+        };
+        Grid.SetRow(limitBox, 3);
+        content.Children.Add(limitBox);
+
+        var forceCheckBox = new CheckBox
+        {
+            Content = "既存のダウンロードも再取得する",
+            IsChecked = false
+        };
+        Grid.SetRow(forceCheckBox, 4);
+        content.Children.Add(forceCheckBox);
+
+        void UpdateDownloadControls()
+        {
+            limitBox.IsEnabled = selectedMode.DownloadAudio;
+            forceCheckBox.IsEnabled = selectedMode.DownloadAudio;
+        }
+
+        providerBox.SelectionChanged += (_, _) =>
+        {
+            if (providerBox.SelectedItem is not StoreProviderOption provider)
+            {
+                return;
+            }
+
+            selectedProvider = provider;
+            summary.Text = $"候補 {FormatCount(TryReadDlsiteAudioExportCount(FindStoreExportPath(provider)))} / ダウンロード済み {CountDownloadedDlsiteWorks(FindStoreDownloadsRoot(provider))} 件";
+        };
+        modeBox.SelectionChanged += (_, _) =>
+        {
+            if (modeBox.SelectedItem is StoreImportModeOption mode)
+            {
+                selectedMode = mode;
+                UpdateDownloadControls();
+            }
+        };
+        UpdateDownloadControls();
+
+        var result = await ShowAppDialogAsync(
+            "DMM/DLsite連携",
+            content,
+            "実行",
+            "",
+            "キャンセル",
+            620);
+        if (result == AppDialogResult.Close)
+        {
+            SetStatus("DMM/DLsite連携をキャンセルしました");
+            return;
+        }
+
+        if (result == AppDialogResult.Primary)
+        {
+            var limit = selectedMode.DownloadAudio ? ParsePositiveInt(limitBox.Text) : null;
+            await RunStoreImportWorkflowAsync(
+                selectedProvider,
+                selectedMode.RefreshCandidates,
+                selectedMode.DownloadAudio,
+                limit,
+                selectedMode.DownloadAudio && forceCheckBox.IsChecked == true);
         }
     }
 
@@ -357,6 +541,1103 @@ public sealed partial class MainPage : Page
             .ToList();
 
         return new LocalFileImportPlan(sourcePath, sourceName, audioFiles, companionFiles);
+    }
+
+    private async Task RunStoreImportWorkflowAsync(
+        StoreProviderOption provider,
+        bool refreshCandidates,
+        bool downloadAudio,
+        int? limit,
+        bool force)
+    {
+        _isStoreImporting = true;
+        _lastStoreDownloadSplitSkippedCount = 0;
+        var totalSteps = (refreshCandidates ? 1 : 0) + (downloadAudio ? 1 : 0) + 3;
+        try
+        {
+            InitializeStoreImportProgress(provider, totalSteps, refreshCandidates, downloadAudio);
+            var stepNumber = 1;
+            if (refreshCandidates)
+            {
+                await RefreshStoreAudioExportAsync(provider, stepNumber);
+                stepNumber++;
+            }
+
+            StoreDownloadBatch? downloadBatch = null;
+            if (downloadAudio)
+            {
+                downloadBatch = await DownloadStoreAudioAsync(provider, stepNumber, limit, force);
+                stepNumber++;
+            }
+
+            await ImportStoreAudioExportAsync(
+                provider,
+                showResultDialog: true,
+                firstStepNumber: stepNumber,
+                targetExternalWorkIds: downloadBatch?.DownloadedExternalWorkIds);
+        }
+        finally
+        {
+            _isStoreImporting = false;
+            StoreImportProgressText.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async Task RefreshStoreAudioExportAsync(StoreProviderOption provider, int stepNumber)
+    {
+        var repositoryRoot = FindRepositoryRoot();
+        if (repositoryRoot is null)
+        {
+            throw new InvalidOperationException("Repository root could not be found from the running desktop app.");
+        }
+
+        UpdateStoreImportProgress(new StoreImportProgress(stepNumber, Math.Max(0, stepNumber - 1), _activeStoreImportProgress?.TotalItems ?? 4, "候補更新", provider.Label, $"{provider.Label}音声候補を更新中")
+        {
+            BadgeText = "..."
+        });
+        SetStatus($"{provider.Label}音声候補を更新中");
+        var exportResult = await RunStoreBrowserCommandAsync(repositoryRoot, provider, "export-audio", limit: null, force: false, QueueStoreBrowserProgress);
+        if (exportResult.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"{provider.Label}音声候補の更新に失敗しました。\n{exportResult.GetDisplayOutput()}");
+        }
+    }
+
+    private async Task<StoreDownloadBatch> DownloadStoreAudioAsync(StoreProviderOption provider, int stepNumber, int? limit, bool force)
+    {
+        var repositoryRoot = FindRepositoryRoot();
+        if (repositoryRoot is null)
+        {
+            throw new InvalidOperationException("Repository root could not be found from the running desktop app.");
+        }
+
+        UpdateStoreImportProgress(new StoreImportProgress(stepNumber, Math.Max(0, stepNumber - 1), _activeStoreImportProgress?.TotalItems ?? 5, "ダウンロード", provider.Label, limit is null
+            ? $"{provider.Label}音声をダウンロード中"
+            : $"{provider.Label}音声をダウンロード中: 最大 {limit.Value} 件")
+        {
+            BadgeText = "..."
+        });
+        SetStatus(limit is null
+            ? $"{provider.Label}音声をダウンロード中"
+            : $"{provider.Label}音声をダウンロード中: 最大 {limit.Value} 件");
+        await WriteRegisteredStoreWorkIdsAsync(provider);
+        var downloadResult = await RunStoreBrowserCommandAsync(repositoryRoot, provider, "download-audio", limit, force, QueueStoreBrowserProgress);
+        if (downloadResult.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"{provider.Label}音声のダウンロードに失敗しました。\n{downloadResult.GetDisplayOutput()}");
+        }
+
+        _lastStoreDownloadSplitSkippedCount = CountStoreDownloadManifestResults(provider, "split_download_page");
+        if (_lastStoreDownloadSplitSkippedCount > 0)
+        {
+            UpdateStoreImportProgress(new StoreImportProgress(stepNumber, stepNumber, _activeStoreImportProgress?.TotalItems ?? 5, "ダウンロード", provider.Label, $"分割ダウンロード {_lastStoreDownloadSplitSkippedCount} 件をスキップしました")
+            {
+                BadgeText = "完了"
+            });
+        }
+
+        return ReadLatestStoreDownloadBatch(provider);
+    }
+
+    private async Task ImportStoreAudioExportAsync(
+        StoreProviderOption provider,
+        bool showResultDialog,
+        int firstStepNumber,
+        IReadOnlySet<string>? targetExternalWorkIds = null)
+    {
+        var exportPath = FindStoreExportPath(provider);
+        if (exportPath is null || !File.Exists(exportPath))
+        {
+            if (showResultDialog)
+            {
+                await ShowMessageAsync(
+                    $"{provider.Label}音声候補がありません",
+                    "候補更新を実行してから取り込んでください。");
+            }
+
+            return;
+        }
+
+        try
+        {
+            var totalSteps = _activeStoreImportProgress?.TotalItems ?? 3;
+            var importStep = firstStepNumber;
+            var coverStep = firstStepNumber + 1;
+            var attachStep = firstStepNumber + 2;
+            UpdateStoreImportProgress(new StoreImportProgress(importStep, Math.Max(0, importStep - 1), totalSteps, "取り込み", provider.Label, $"{provider.Label}音声候補を読み込み中")
+            {
+                BadgeText = "..."
+            });
+            SetStatus($"{provider.Label}音声候補を読み込み中");
+            var json = await File.ReadAllTextAsync(exportPath);
+            var metadataWorks = DlsiteAudioExportParser.Parse(json);
+            if (targetExternalWorkIds is not null)
+            {
+                metadataWorks = metadataWorks
+                    .Where(metadata => targetExternalWorkIds.Contains(metadata.ExternalWorkId))
+                    .ToList();
+            }
+
+            if (metadataWorks.Count == 0)
+            {
+                if (showResultDialog)
+                {
+                    await ShowMessageAsync(
+                        $"{provider.Label}音声候補がありません",
+                        targetExternalWorkIds is null
+                            ? "音声として取り込める候補は見つかりませんでした。"
+                            : "今回ダウンロード完了した候補はありませんでした。");
+                }
+
+                SetStatus("待機中");
+                return;
+            }
+
+            var existingIds = _works
+                .Select(work => work.Id)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var worksById = _works.ToDictionary(work => work.Id, StringComparer.OrdinalIgnoreCase);
+            var importedAt = DateTimeOffset.Now;
+            var added = new List<LibraryWork>();
+            for (var index = 0; index < metadataWorks.Count; index++)
+            {
+                var metadata = metadataWorks[index];
+                UpdateStoreImportProgress(new StoreImportProgress(importStep, Math.Max(0, importStep - 1), totalSteps, "取り込み", metadata.ExternalWorkId, $"{index + 1}/{metadataWorks.Count} 件目を確認中")
+                {
+                    BadgeText = $"{index + 1}/{metadataWorks.Count}"
+                });
+                var workId = DlsiteAudioExportParser.CreateLibraryWorkId(metadata.SourceKind, metadata.ExternalWorkId);
+                if (existingIds.Contains(workId))
+                {
+                    continue;
+                }
+
+                var work = DlsiteAudioExportParser.ToLibraryWork(metadata, importedAt);
+                added.Add(work);
+                worksById[work.Id] = work;
+                existingIds.Add(work.Id);
+            }
+
+            foreach (var work in added.AsEnumerable().Reverse())
+            {
+                _works.Insert(0, work);
+            }
+
+            if (added.Count > 0)
+            {
+                await _libraryStore.SaveAsync(_works);
+                ApplyLibraryFilters(selectFirstIfNeeded: false);
+                UpdateLibrarySummary();
+                SelectWork(added[0]);
+            }
+
+            var skipped = metadataWorks.Count - added.Count;
+            UpdateStoreImportProgress(new StoreImportProgress(coverStep, Math.Max(0, coverStep - 1), totalSteps, "カバー", provider.Label, "カバー画像を保存中")
+            {
+                BadgeText = $"0/{metadataWorks.Count}"
+            });
+            var coversAdded = await AttachStoreCoverImagesAsync(metadataWorks, worksById);
+            if (coversAdded > 0)
+            {
+                await _libraryStore.SaveAsync(_works);
+                ApplyLibraryFilters(selectFirstIfNeeded: false);
+                UpdateLibrarySummary();
+                if (_SelectedWork is not null)
+                {
+                    SelectWork(_SelectedWork);
+                }
+            }
+
+            UpdateStoreImportProgress(new StoreImportProgress(attachStep, Math.Max(0, attachStep - 1), totalSteps, "Track紐づけ", provider.Label, "ダウンロード済み音声をTrackに紐づけ中")
+            {
+                BadgeText = $"0/{metadataWorks.Count}"
+            });
+            var attachResult = await AttachStoreDownloadedAudioAsync(provider, metadataWorks, worksById);
+            var cleanupResult = StoreArchiveCleanupResult.Empty;
+            if (attachResult.WorksUpdated > 0)
+            {
+                await _libraryStore.SaveAsync(_works);
+                ApplyLibraryFilters(selectFirstIfNeeded: false);
+                UpdateLibrarySummary();
+                if (_SelectedWork is not null)
+                {
+                    SelectWork(_SelectedWork);
+                }
+            }
+
+            if (attachResult.ArchiveCleanupTargets.Count > 0)
+            {
+                cleanupResult = CleanupImportedStoreArchives(provider, attachResult.ArchiveCleanupTargets);
+            }
+
+            CopyStoreTrackImportDiagnosticsToClipboard(provider, metadataWorks.Count, attachResult, cleanupResult);
+
+            UpdateStoreImportProgress(new StoreImportProgress(totalSteps, totalSteps, totalSteps, "完了", provider.Label, $"追加 {added.Count} 件 / 既存 {skipped} 件 / カバー {coversAdded} 件 / Track追加 {attachResult.TracksAdded} 件")
+            {
+                BadgeText = "完了"
+            });
+            var cleanupSummary = cleanupResult.RemovedArchiveCount > 0
+                ? $" / ZIP削除 {cleanupResult.RemovedArchiveCount} 件"
+                : "";
+            SetStatus($"{provider.Label}音声候補を取り込みました: 追加 {added.Count} 件 / 既存 {skipped} 件 / カバー {coversAdded} 件 / Track追加 {attachResult.TracksAdded} 件{cleanupSummary}");
+            if (showResultDialog)
+            {
+                var splitMessage = _lastStoreDownloadSplitSkippedCount > 0
+                    ? $" / 分割DLスキップ {_lastStoreDownloadSplitSkippedCount} 件"
+                    : "";
+                var cleanupMessage = cleanupResult.RemovedArchiveCount > 0
+                    ? $" / 取り込み済みZIP削除 {cleanupResult.RemovedArchiveCount} 件 ({FormatByteSize(cleanupResult.RemovedArchiveBytes)})"
+                    : "";
+                var duplicateMessage = attachResult.DuplicateAudioSkipped > 0
+                    ? $" / 重複音声スキップ {attachResult.DuplicateAudioSkipped} 件"
+                    : "";
+                var registeredMessage = attachResult.AlreadyRegisteredDownloads > 0
+                    ? $" / 登録済み {attachResult.AlreadyRegisteredDownloads} 件"
+                    : "";
+                var cleanupErrorMessage = cleanupResult.FailedRemovalCount > 0
+                    ? $" / ZIP削除失敗 {cleanupResult.FailedRemovalCount} 件"
+                    : "";
+                await ShowMessageAsync(
+                    $"{provider.Label}音声候補を取り込みました",
+                    $"追加 {added.Count} 件 / 既存 {skipped} 件 / カバー {coversAdded} 件 / Track追加 {attachResult.TracksAdded} 件{registeredMessage}{duplicateMessage}{cleanupMessage}{cleanupErrorMessage}{splitMessage}。ダウンロード未実行、分割ダウンロード、または未対応形式の候補は後から同じボタンで再取り込みできます。");
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"{provider.Label}音声候補を取り込めませんでした");
+            if (showResultDialog)
+            {
+                await ShowErrorAsync($"{provider.Label}音声候補を取り込めませんでした", ex.Message);
+            }
+            else
+            {
+                throw;
+            }
+        }
+    }
+
+    private async Task<int> AttachStoreCoverImagesAsync(
+        IReadOnlyList<StoreWorkMetadata> metadataWorks,
+        IReadOnlyDictionary<string, LibraryWork> worksById)
+    {
+        var candidates = metadataWorks
+            .Select((metadata, index) => new { Metadata = metadata, Index = index })
+            .Where(item => item.Metadata.CoverImageUri is not null)
+            .Select(item =>
+            {
+                var workId = DlsiteAudioExportParser.CreateLibraryWorkId(item.Metadata.SourceKind, item.Metadata.ExternalWorkId);
+                return worksById.TryGetValue(workId, out var work) && ShouldRefreshStoreCover(work.CoverAssetPath)
+                    ? new StoreCoverDownloadCandidate(item.Index, item.Metadata, work)
+                    : null;
+            })
+            .Where(candidate => candidate is not null)
+            .Select(candidate => candidate!)
+            .ToList();
+        if (candidates.Count == 0)
+        {
+            return 0;
+        }
+
+        using var httpClient = new HttpClient
+        {
+            Timeout = TimeSpan.FromSeconds(12)
+        };
+        httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("Audixa/0.1");
+        using var semaphore = new SemaphoreSlim(4);
+        var completed = 0;
+        var results = new List<StoreCoverDownloadResult>();
+        var resultsLock = new object();
+        void QueueCoverProgress(StoreImportProgress progress)
+        {
+            if (DispatcherQueue.HasThreadAccess)
+            {
+                UpdateStoreImportProgress(progress);
+                return;
+            }
+
+            DispatcherQueue.TryEnqueue(() => UpdateStoreImportProgress(progress));
+        }
+
+        await Task.WhenAll(candidates.Select(async candidate =>
+        {
+            await semaphore.WaitAsync();
+            try
+            {
+                QueueCoverProgress(new StoreImportProgress(
+                    _activeStoreImportProgress?.CurrentItemNumber ?? 1,
+                    Math.Max(0, (_activeStoreImportProgress?.CurrentItemNumber ?? 1) - 1),
+                    _activeStoreImportProgress?.TotalItems ?? 1,
+                    "カバー",
+                    candidate.Metadata.ExternalWorkId,
+                    $"{Math.Min(candidates.Count, completed + 1)}/{candidates.Count} 件目のカバー画像を取得中")
+                {
+                    BadgeText = $"{Math.Min(candidates.Count, completed + 1)}/{candidates.Count}"
+                });
+
+                using var response = await httpClient.GetAsync(candidate.Metadata.CoverImageUri, HttpCompletionOption.ResponseHeadersRead);
+                if (!response.IsSuccessStatusCode)
+                {
+                    return;
+                }
+
+                var workDirectory = _libraryStore.CreateWorkDirectory(candidate.Work.Id);
+                var coverDirectory = Path.Combine(workDirectory, "cover_image");
+                Directory.CreateDirectory(coverDirectory);
+                var extension = GetImageExtension(response.Content.Headers.ContentType?.MediaType, candidate.Metadata.CoverImageUri!);
+                var coverPath = Path.Combine(coverDirectory, $"001-cover{extension}");
+                await using (var output = File.Create(coverPath))
+                {
+                    await response.Content.CopyToAsync(output);
+                }
+
+                lock (resultsLock)
+                {
+                    results.Add(new StoreCoverDownloadResult(candidate.Index, candidate.Work, coverPath));
+                }
+            }
+            catch
+            {
+                // Store cover art is enrichment data. A missing image should not fail audio import.
+            }
+            finally
+            {
+                var currentCompleted = Interlocked.Increment(ref completed);
+                QueueCoverProgress(new StoreImportProgress(
+                    _activeStoreImportProgress?.CurrentItemNumber ?? 1,
+                    Math.Max(0, (_activeStoreImportProgress?.CurrentItemNumber ?? 1) - 1),
+                    _activeStoreImportProgress?.TotalItems ?? 1,
+                    "カバー",
+                    candidate.Metadata.ExternalWorkId,
+                    $"{currentCompleted}/{candidates.Count} 件目のカバー画像を取得済み")
+                {
+                    BadgeText = $"{currentCompleted}/{candidates.Count}"
+                });
+                semaphore.Release();
+            }
+        }));
+
+        var added = 0;
+        var lastListRefresh = Stopwatch.StartNew();
+        foreach (var result in results.OrderBy(result => result.Index))
+        {
+            var asset = LocalAssetFactory.Create(result.Work, result.CoverPath, "cover_image", 1);
+            if (!result.Work.Assets.Any(existing => string.Equals(existing.Path, result.CoverPath, StringComparison.OrdinalIgnoreCase)))
+            {
+                result.Work.Assets.Add(asset);
+            }
+
+            result.Work.CoverAssetPath = result.CoverPath;
+            added++;
+            RefreshStoreCoverDisplay(result.Work, refreshList: added <= 3 || lastListRefresh.Elapsed >= TimeSpan.FromMilliseconds(750));
+            if (lastListRefresh.Elapsed >= TimeSpan.FromMilliseconds(750))
+            {
+                lastListRefresh.Restart();
+            }
+
+            await Task.Yield();
+        }
+
+        if (added > 0)
+        {
+            RefreshRecentWorkBindings();
+        }
+
+        return added;
+    }
+
+    private static bool ShouldRefreshStoreCover(string? coverAssetPath)
+    {
+        return string.IsNullOrWhiteSpace(coverAssetPath) || !File.Exists(coverAssetPath);
+    }
+
+    private async Task<DlsiteDownloadAttachResult> AttachStoreDownloadedAudioAsync(
+        StoreProviderOption provider,
+        IReadOnlyList<StoreWorkMetadata> metadataWorks,
+        IReadOnlyDictionary<string, LibraryWork> worksById)
+    {
+        var downloadsRoot = FindStoreDownloadsRoot(provider);
+        if (downloadsRoot is null || !Directory.Exists(downloadsRoot))
+        {
+            return new DlsiteDownloadAttachResult(0, 0, metadataWorks.Count, 0, 0, 0, [], []);
+        }
+
+        var worksUpdated = 0;
+        var tracksAdded = 0;
+        var noDownload = 0;
+        var unsupported = 0;
+        var duplicateAudioSkipped = 0;
+        var alreadyRegisteredDownloads = 0;
+        var cleanupTargets = new List<StoreArchiveCleanupTarget>();
+        var diagnostics = new List<StoreTrackImportDiagnosticItem>();
+
+        for (var metadataIndex = 0; metadataIndex < metadataWorks.Count; metadataIndex++)
+        {
+            var itemStopwatch = Stopwatch.StartNew();
+            var metadata = metadataWorks[metadataIndex];
+            UpdateStoreImportProgress(new StoreImportProgress(
+                _activeStoreImportProgress?.CurrentItemNumber ?? 1,
+                Math.Max(0, (_activeStoreImportProgress?.CurrentItemNumber ?? 1) - 1),
+                _activeStoreImportProgress?.TotalItems ?? 1,
+                "Track紐づけ",
+                metadata.ExternalWorkId,
+                $"{metadataIndex + 1}/{metadataWorks.Count} 件目を確認中")
+            {
+                BadgeText = $"{metadataIndex + 1}/{metadataWorks.Count}"
+            });
+            var workId = DlsiteAudioExportParser.CreateLibraryWorkId(metadata.SourceKind, metadata.ExternalWorkId);
+            if (!worksById.TryGetValue(workId, out var work))
+            {
+                itemStopwatch.Stop();
+                diagnostics.Add(StoreTrackImportDiagnosticItem.Skipped(metadata, workId, "work_missing", itemStopwatch.ElapsedMilliseconds));
+                continue;
+            }
+
+            var downloadDirectory = Path.Combine(downloadsRoot, metadata.ExternalWorkId);
+            if (!Directory.Exists(downloadDirectory))
+            {
+                if (HasUsableStoreTracks(work))
+                {
+                    itemStopwatch.Stop();
+                    diagnostics.Add(StoreTrackImportDiagnosticItem.Skipped(metadata, work.Id, "tracks_already_registered", itemStopwatch.ElapsedMilliseconds));
+                    continue;
+                }
+
+                noDownload++;
+                itemStopwatch.Stop();
+                diagnostics.Add(StoreTrackImportDiagnosticItem.Skipped(metadata, work.Id, "download_directory_missing", itemStopwatch.ElapsedMilliseconds));
+                continue;
+            }
+
+            var listFilesStopwatch = Stopwatch.StartNew();
+            var completedFiles = Directory.EnumerateFiles(downloadDirectory, "*", SearchOption.TopDirectoryOnly)
+                .Where(file => !file.EndsWith(".crdownload", StringComparison.OrdinalIgnoreCase))
+                .Where(file => IsImportableAudioFile(file) || Path.GetExtension(file).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(file => file, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+            listFilesStopwatch.Stop();
+            if (completedFiles.Count == 0)
+            {
+                if (HasUsableStoreTracks(work))
+                {
+                    itemStopwatch.Stop();
+                    diagnostics.Add(StoreTrackImportDiagnosticItem.Skipped(metadata, work.Id, "tracks_already_registered", itemStopwatch.ElapsedMilliseconds) with
+                    {
+                        ListDownloadFilesMs = listFilesStopwatch.ElapsedMilliseconds
+                    });
+                    continue;
+                }
+
+                noDownload++;
+                itemStopwatch.Stop();
+                diagnostics.Add(StoreTrackImportDiagnosticItem.Skipped(metadata, work.Id, "completed_audio_or_zip_missing", itemStopwatch.ElapsedMilliseconds) with
+                {
+                    ListDownloadFilesMs = listFilesStopwatch.ElapsedMilliseconds
+                });
+                continue;
+            }
+
+            if (HasUsableStoreTracks(work))
+            {
+                alreadyRegisteredDownloads++;
+                DeleteUnreferencedWorkAudioFiles(work);
+                cleanupTargets.Add(new StoreArchiveCleanupTarget(
+                    metadata.SourceKind,
+                    metadata.ExternalWorkId,
+                    downloadDirectory,
+                    work.Id,
+                    work.Tracks.Count,
+                    0,
+                    FindExistingStoreArchiveManifestPath(work, downloadDirectory)));
+                itemStopwatch.Stop();
+                diagnostics.Add(StoreTrackImportDiagnosticItem.Skipped(metadata, work.Id, "tracks_already_registered", itemStopwatch.ElapsedMilliseconds) with
+                {
+                    CompletedFileCount = completedFiles.Count,
+                    ZipFileCount = completedFiles.Count(file => Path.GetExtension(file).Equals(".zip", StringComparison.OrdinalIgnoreCase)),
+                    DirectAudioFileCount = completedFiles.Count(IsImportableAudioFile),
+                    ListDownloadFilesMs = listFilesStopwatch.ElapsedMilliseconds,
+                    TrackCount = work.Tracks.Count
+                });
+                continue;
+            }
+
+            if (work.Tracks.Count > 0)
+            {
+                work.Tracks.Clear();
+            }
+
+            try
+            {
+                var trackImports = await BuildStoreTrackImportsAsync(
+                    metadata,
+                    work,
+                    downloadDirectory,
+                    completedFiles);
+                if (trackImports.Tracks.Count == 0)
+                {
+                    unsupported++;
+                    itemStopwatch.Stop();
+                    diagnostics.Add(trackImports.Diagnostics with
+                    {
+                        Status = "unsupported",
+                        Reason = "no_selected_audio",
+                        TotalMs = itemStopwatch.ElapsedMilliseconds,
+                        ListDownloadFilesMs = listFilesStopwatch.ElapsedMilliseconds
+                    });
+                    continue;
+                }
+
+                var addTracksStopwatch = Stopwatch.StartNew();
+                foreach (var track in trackImports.Tracks)
+                {
+                    work.Tracks.Add(track);
+                }
+                addTracksStopwatch.Stop();
+
+                worksUpdated++;
+                tracksAdded += trackImports.Tracks.Count;
+                duplicateAudioSkipped += trackImports.DuplicateAudioSkipped;
+                if (trackImports.ArchiveManifestPath is not null)
+                {
+                    cleanupTargets.Add(new StoreArchiveCleanupTarget(
+                        metadata.SourceKind,
+                        metadata.ExternalWorkId,
+                        downloadDirectory,
+                        work.Id,
+                        trackImports.Tracks.Count,
+                        trackImports.DuplicateAudioSkipped,
+                        trackImports.ArchiveManifestPath));
+                }
+
+                itemStopwatch.Stop();
+                diagnostics.Add(trackImports.Diagnostics with
+                {
+                    Status = "imported",
+                    Reason = "",
+                    TotalMs = itemStopwatch.ElapsedMilliseconds,
+                    ListDownloadFilesMs = listFilesStopwatch.ElapsedMilliseconds,
+                    AddTracksMs = addTracksStopwatch.ElapsedMilliseconds
+                });
+            }
+            catch (Exception ex)
+            {
+                unsupported++;
+                itemStopwatch.Stop();
+                diagnostics.Add(StoreTrackImportDiagnosticItem.Skipped(metadata, work.Id, "exception", itemStopwatch.ElapsedMilliseconds) with
+                {
+                    ListDownloadFilesMs = listFilesStopwatch.ElapsedMilliseconds,
+                    Error = ex.Message
+                });
+            }
+
+            await Task.Yield();
+        }
+
+        return new DlsiteDownloadAttachResult(worksUpdated, tracksAdded, noDownload, unsupported, duplicateAudioSkipped, alreadyRegisteredDownloads, cleanupTargets, diagnostics);
+    }
+
+    private Task<StoreTrackImportBuildResult> BuildStoreTrackImportsAsync(
+        StoreWorkMetadata metadata,
+        LibraryWork work,
+        string downloadDirectory,
+        IReadOnlyList<string> completedFiles)
+    {
+        return Task.Run<StoreTrackImportBuildResult>(async () =>
+        {
+            var buildStopwatch = Stopwatch.StartNew();
+            var readArchivesMs = 0L;
+            var classifyMs = 0L;
+            var manifestMs = 0L;
+            var copyMs = 0L;
+            var directAudioFileCount = 0;
+            var zipFileCount = 0;
+            var importSources = new List<StoreTrackImportSource>();
+            var archiveEntries = new List<StoreArchiveEntryInfo>();
+            foreach (var file in completedFiles)
+            {
+                if (IsImportableAudioFile(file))
+                {
+                    directAudioFileCount++;
+                    importSources.Add(StoreTrackImportSource.FromFile(file));
+                    continue;
+                }
+
+                if (Path.GetExtension(file).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    zipFileCount++;
+                    var readArchiveStopwatch = Stopwatch.StartNew();
+                    var entries = StoreAudioImportClassifier.ReadArchiveEntriesFromZip(file);
+                    readArchiveStopwatch.Stop();
+                    readArchivesMs += readArchiveStopwatch.ElapsedMilliseconds;
+                    archiveEntries.AddRange(entries);
+                    importSources.AddRange(entries
+                        .Where(entry => IsImportableAudioFile(entry.FullName))
+                        .Select(entry => StoreTrackImportSource.FromZipEntry(
+                            entry.ZipPath,
+                            entry.FullName,
+                            entry.Name,
+                            entry.ByteLength,
+                            entry.CompressedByteLength,
+                            entry.LastModified,
+                            entry.ZipEntryNameEncoding)));
+                }
+            }
+
+            importSources = importSources
+                .OrderBy(source => source.SortKey, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+            var classifyStopwatch = Stopwatch.StartNew();
+            var classifiedSources = StoreAudioImportClassifier.ClassifyAudioSources(importSources);
+            classifyStopwatch.Stop();
+            classifyMs = classifyStopwatch.ElapsedMilliseconds;
+            var selectedSources = classifiedSources
+                .Where(source => source.Selected)
+                .Select(source => source.Source)
+                .ToList();
+            if (selectedSources.Count == 0)
+            {
+                buildStopwatch.Stop();
+                return new StoreTrackImportBuildResult(
+                    [],
+                    null,
+                    0,
+                    new StoreTrackImportDiagnosticItem(
+                        metadata.SourceKind,
+                        metadata.ExternalWorkId,
+                        work.Id,
+                        "unsupported",
+                        "no_selected_audio",
+                        completedFiles.Count,
+                        zipFileCount,
+                        directAudioFileCount,
+                        archiveEntries.Count,
+                        importSources.Count,
+                        0,
+                        classifiedSources.Count(source => !source.Selected),
+                        0,
+                        buildStopwatch.ElapsedMilliseconds,
+                        0,
+                        readArchivesMs,
+                        classifyMs,
+                        0,
+                        0,
+                        0,
+                        null,
+                        []));
+            }
+
+            var workDirectory = _libraryStore.CreateWorkDirectory(work.Id);
+            var manifestStopwatch = Stopwatch.StartNew();
+            var archiveManifestPath = await SaveStoreArchiveImportManifestAsync(
+                metadata,
+                workDirectory,
+                archiveEntries,
+                classifiedSources);
+            manifestStopwatch.Stop();
+            manifestMs = manifestStopwatch.ElapsedMilliseconds;
+            var tracks = new List<LibraryTrack>();
+            var copyTimings = new List<StoreTrackCopyTiming>();
+            var openZipArchives = new Dictionary<string, ZipArchive>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                for (var index = 0; index < selectedSources.Count; index++)
+                {
+                    var trackIndex = index + 1;
+                    var source = selectedSources[index];
+                    var copyStopwatch = Stopwatch.StartNew();
+                    var destination = await CopyStoreTrackSourceAsync(source, workDirectory, trackIndex, openZipArchives);
+                    copyStopwatch.Stop();
+                    copyMs += copyStopwatch.ElapsedMilliseconds;
+                    copyTimings.Add(new StoreTrackCopyTiming(
+                        trackIndex,
+                        source.ZipPath is null ? "file" : "zip",
+                        source.DisplayName,
+                        source.ByteLength,
+                        copyStopwatch.ElapsedMilliseconds));
+                    tracks.Add(new LibraryTrack
+                    {
+                        Id = DlsiteAudioExportParser.CreateLibraryTrackId(metadata.SourceKind, metadata.ExternalWorkId, trackIndex),
+                        DiscNumber = 1,
+                        TrackNumber = trackIndex,
+                        Title = Path.GetFileNameWithoutExtension(source.DisplayName),
+                        CreatorName = work.CreatorName,
+                        DurationSeconds = 0,
+                        AssetPath = destination
+                    });
+                }
+            }
+            finally
+            {
+                foreach (var archive in openZipArchives.Values)
+                {
+                    archive.Dispose();
+                }
+            }
+
+            buildStopwatch.Stop();
+            var duplicateAudioSkipped = classifiedSources.Count(source => !source.Selected);
+            return new StoreTrackImportBuildResult(
+                tracks,
+                archiveManifestPath,
+                duplicateAudioSkipped,
+                new StoreTrackImportDiagnosticItem(
+                    metadata.SourceKind,
+                    metadata.ExternalWorkId,
+                    work.Id,
+                    "built",
+                    "",
+                    completedFiles.Count,
+                    zipFileCount,
+                    directAudioFileCount,
+                    archiveEntries.Count,
+                    importSources.Count,
+                    selectedSources.Count,
+                    duplicateAudioSkipped,
+                    tracks.Count,
+                    buildStopwatch.ElapsedMilliseconds,
+                    0,
+                    readArchivesMs,
+                    classifyMs,
+                    manifestMs,
+                    copyMs,
+                    0,
+                    null,
+                    copyTimings
+                        .OrderByDescending(timing => timing.ElapsedMs)
+                        .Take(10)
+                        .ToList()));
+        });
+    }
+
+    private static async Task<string?> SaveStoreArchiveImportManifestAsync(
+        StoreWorkMetadata metadata,
+        string workDirectory,
+        IReadOnlyList<StoreArchiveEntryInfo> archiveEntries,
+        IReadOnlyList<StoreClassifiedAudioSource> classifiedSources)
+    {
+        if (archiveEntries.Count == 0)
+        {
+            return null;
+        }
+
+        var classifiedByEntry = classifiedSources
+            .Where(source => source.Source.ZipPath is not null)
+            .ToDictionary(
+                source => CreateStoreArchiveEntryKey(source.Source.ZipPath!, source.Source.ZipEntryName),
+                source => source,
+                StringComparer.OrdinalIgnoreCase);
+        var manifests = archiveEntries
+            .GroupBy(entry => Path.GetFullPath(entry.ZipPath), StringComparer.OrdinalIgnoreCase)
+            .OrderBy(group => group.Key, StringComparer.CurrentCultureIgnoreCase)
+            .Select(group =>
+            {
+                var archiveInfo = new FileInfo(group.Key);
+                return new StoreArchiveImportManifest(
+                    metadata.SourceKind,
+                    metadata.ExternalWorkId,
+                    Path.GetFileName(group.Key),
+                    archiveInfo.Exists ? archiveInfo.Length : 0,
+                    DateTimeOffset.Now,
+                    group.Select(entry =>
+                    {
+                        var key = CreateStoreArchiveEntryKey(entry.ZipPath, entry.FullName);
+                        return classifiedByEntry.TryGetValue(key, out var classified)
+                            ? new StoreArchiveImportEntry(
+                                entry.FullName,
+                                entry.Extension,
+                                entry.ByteLength,
+                                entry.CompressedByteLength,
+                                entry.LastModified,
+                                classified.ContentKey,
+                                classified.Selected,
+                                classified.Reason)
+                            : new StoreArchiveImportEntry(
+                                entry.FullName,
+                                entry.Extension,
+                                entry.ByteLength,
+                                entry.CompressedByteLength,
+                                entry.LastModified,
+                                "",
+                                false,
+                                "non_audio");
+                    }).ToList());
+            })
+            .ToList();
+
+        var manifestDirectory = Path.Combine(workDirectory, "store-import");
+        Directory.CreateDirectory(manifestDirectory);
+        var manifestPath = Path.Combine(manifestDirectory, "archive-manifest.json");
+        await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(manifests, StoreImportJsonOptions), Encoding.UTF8);
+        return manifestPath;
+    }
+
+    private static string CreateStoreArchiveEntryKey(string zipPath, string entryName)
+    {
+        return $"{Path.GetFullPath(zipPath)}\n{entryName}";
+    }
+
+    private string FindExistingStoreArchiveManifestPath(LibraryWork work, string downloadDirectory)
+    {
+        var markerPath = Path.Combine(downloadDirectory, "archive-consumed.json");
+        if (File.Exists(markerPath))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(markerPath));
+                if (document.RootElement.TryGetProperty("archiveManifestPath", out var manifestElement) &&
+                    manifestElement.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(manifestElement.GetString()))
+                {
+                    return manifestElement.GetString()!;
+                }
+            }
+            catch
+            {
+                // Fall back to the conventional manifest path below.
+            }
+        }
+
+        return Path.Combine(_libraryStore.GetWorkDirectory(work.Id), "store-import", "archive-manifest.json");
+    }
+
+    private static bool HasUsableStoreTracks(LibraryWork work)
+    {
+        return work.Tracks.Count > 0 &&
+            work.Tracks.All(track => !string.IsNullOrWhiteSpace(track.AssetPath) && File.Exists(track.AssetPath));
+    }
+
+    private static void DeleteUnreferencedWorkAudioFiles(LibraryWork work)
+    {
+        var referenced = work.Tracks
+            .Select(track => track.AssetPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => Path.GetFullPath(path!))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var audioDirectories = referenced
+            .Select(Path.GetDirectoryName)
+            .Where(directory => !string.IsNullOrWhiteSpace(directory))
+            .Select(directory => directory!)
+            .Where(directory => string.Equals(Path.GetFileName(directory), "audio", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var directory in audioDirectories)
+        {
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
+                {
+                    var fullPath = Path.GetFullPath(file);
+                    if (referenced.Contains(fullPath))
+                    {
+                        continue;
+                    }
+
+                    File.Delete(fullPath);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup. A stale file should not fail import.
+            }
+        }
+    }
+
+    private static StoreArchiveCleanupResult CleanupImportedStoreArchives(
+        StoreProviderOption provider,
+        IReadOnlyList<StoreArchiveCleanupTarget> targets)
+    {
+        if (targets.Count == 0)
+        {
+            return StoreArchiveCleanupResult.Empty;
+        }
+
+        var downloadsRoot = FindStoreDownloadsRoot(provider);
+        if (downloadsRoot is null || !Directory.Exists(downloadsRoot))
+        {
+            return new StoreArchiveCleanupResult(0, 0, targets.Count);
+        }
+
+        var root = Path.GetFullPath(downloadsRoot);
+        var removedArchiveCount = 0;
+        var removedArchiveBytes = 0L;
+        var failedRemovalCount = 0;
+        foreach (var target in targets
+            .GroupBy(target => target.DownloadDirectory, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First()))
+        {
+            try
+            {
+                var directory = Path.GetFullPath(target.DownloadDirectory);
+                if (!IsPathInsideDirectory(directory, root) || !Directory.Exists(directory))
+                {
+                    failedRemovalCount++;
+                    continue;
+                }
+
+                var zipFiles = Directory.EnumerateFiles(directory, "*.zip", SearchOption.TopDirectoryOnly)
+                    .OrderBy(file => file, StringComparer.CurrentCultureIgnoreCase)
+                    .ToList();
+                var targetRemovedArchiveCount = 0;
+                var targetRemovedArchiveBytes = 0L;
+                foreach (var zipFile in zipFiles)
+                {
+                    try
+                    {
+                        var fileInfo = new FileInfo(zipFile);
+                        var byteLength = fileInfo.Exists ? fileInfo.Length : 0;
+                        File.Delete(zipFile);
+                        removedArchiveCount++;
+                        removedArchiveBytes += byteLength;
+                        targetRemovedArchiveCount++;
+                        targetRemovedArchiveBytes += byteLength;
+                    }
+                    catch
+                    {
+                        failedRemovalCount++;
+                    }
+                }
+
+                var marker = new StoreArchiveConsumedMarker(
+                    "imported_and_removed",
+                    target.SourceKind,
+                    target.ExternalWorkId,
+                    target.WorkId,
+                    target.TrackCount,
+                    target.DuplicateAudioSkipped,
+                    target.ArchiveManifestPath,
+                    targetRemovedArchiveCount,
+                    targetRemovedArchiveBytes,
+                    DateTimeOffset.Now);
+                File.WriteAllText(
+                    Path.Combine(directory, "archive-consumed.json"),
+                    JsonSerializer.Serialize(marker, StoreImportJsonOptions),
+                    Encoding.UTF8);
+            }
+            catch
+            {
+                failedRemovalCount++;
+            }
+        }
+
+        return new StoreArchiveCleanupResult(removedArchiveCount, removedArchiveBytes, failedRemovalCount);
+    }
+
+    private static void CopyStoreTrackImportDiagnosticsToClipboard(
+        StoreProviderOption provider,
+        int totalCandidates,
+        DlsiteDownloadAttachResult attachResult,
+        StoreArchiveCleanupResult cleanupResult)
+    {
+        try
+        {
+            var slowestItems = attachResult.Diagnostics
+                .Where(item => item.TotalMs > 0)
+                .OrderByDescending(item => item.TotalMs)
+                .Take(30)
+                .ToList();
+            var slowestCopies = attachResult.Diagnostics
+                .SelectMany(item => item.SlowCopies.Select(copy => copy with
+                {
+                    SourceKind = item.SourceKind,
+                    ExternalWorkId = item.ExternalWorkId
+                }))
+                .OrderByDescending(copy => copy.ElapsedMs)
+                .Take(30)
+                .ToList();
+            var report = new StoreTrackImportDiagnosticReport(
+                DateTimeOffset.Now,
+                provider.Id,
+                provider.Label,
+                totalCandidates,
+                attachResult.WorksUpdated,
+                attachResult.TracksAdded,
+                attachResult.MissingDownloads,
+                attachResult.UnsupportedDownloads,
+                attachResult.DuplicateAudioSkipped,
+                cleanupResult.RemovedArchiveCount,
+                cleanupResult.RemovedArchiveBytes,
+                cleanupResult.FailedRemovalCount,
+                new StoreTrackImportDiagnosticTotals(
+                    attachResult.Diagnostics.Count,
+                    attachResult.Diagnostics.Count(item => item.Status == "imported"),
+                    attachResult.Diagnostics.Count(item => item.Status == "skipped"),
+                    attachResult.Diagnostics.Count(item => item.Status == "unsupported"),
+                    attachResult.Diagnostics.Count(item => item.Reason == "exception"),
+                    attachResult.Diagnostics.Sum(item => item.TotalMs),
+                    attachResult.Diagnostics.Sum(item => item.ListDownloadFilesMs),
+                    attachResult.Diagnostics.Sum(item => item.ReadArchivesMs),
+                    attachResult.Diagnostics.Sum(item => item.ClassifyMs),
+                    attachResult.Diagnostics.Sum(item => item.ManifestMs),
+                    attachResult.Diagnostics.Sum(item => item.CopyMs),
+                    attachResult.Diagnostics.Sum(item => item.AddTracksMs)),
+                slowestItems,
+                slowestCopies,
+                attachResult.Diagnostics);
+
+            var package = new DataPackage();
+            package.SetText(JsonSerializer.Serialize(report, StoreImportJsonOptions));
+            Clipboard.SetContent(package);
+            Clipboard.Flush();
+        }
+        catch
+        {
+            // Diagnostics must never make the import itself fail.
+        }
+    }
+
+    private const int StoreTrackCopyBufferSize = 1024 * 1024;
+
+    private static async Task<string> CopyStoreTrackSourceAsync(
+        StoreTrackImportSource source,
+        string workDirectory,
+        int index,
+        IDictionary<string, ZipArchive> openZipArchives)
+    {
+        var kindDirectory = Path.Combine(workDirectory, "audio");
+        Directory.CreateDirectory(kindDirectory);
+        var destination = Path.Combine(kindDirectory, $"{index:000}-{SanitizeLocalFileName(source.DisplayName)}");
+        if (source.ZipPath is null)
+        {
+            await using var fileInput = new FileStream(
+                source.FilePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                StoreTrackCopyBufferSize,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            await using var fileOutput = new FileStream(
+                destination,
+                FileMode.Create,
+                FileAccess.Write,
+                FileShare.None,
+                StoreTrackCopyBufferSize,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            await fileInput.CopyToAsync(fileOutput, StoreTrackCopyBufferSize);
+            return destination;
+        }
+
+        if (!openZipArchives.TryGetValue(source.ZipPath, out var archive))
+        {
+            archive = StoreAudioImportClassifier.OpenZipArchive(source.ZipPath, source.ZipEntryNameEncoding);
+            openZipArchives[source.ZipPath] = archive;
+        }
+
+        var entry = archive.GetEntry(source.ZipEntryName);
+        if (entry is null)
+        {
+            throw new FileNotFoundException("ZIP内の音声ファイルを開けませんでした。", source.ZipEntryName);
+        }
+
+        await using var zipInput = entry.Open();
+        await using var zipOutput = new FileStream(
+            destination,
+            FileMode.Create,
+            FileAccess.Write,
+            FileShare.None,
+            StoreTrackCopyBufferSize,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await zipInput.CopyToAsync(zipOutput, StoreTrackCopyBufferSize);
+        return destination;
     }
 
     private async Task<LibraryWork> CreateWorkFromLocalImportPlanAsync(LocalFileImportPlan importPlan)
@@ -533,7 +1814,7 @@ public sealed partial class MainPage : Page
 
     private static bool IsImportableAudioFile(string path)
     {
-        return Path.GetExtension(path).ToLowerInvariant() is ".wav" or ".flac" or ".opus" or ".ogg" or ".mp3" or ".m4a";
+        return Path.GetExtension(path).ToLowerInvariant() is ".wav" or ".flac" or ".opus" or ".ogg" or ".mp3" or ".m4a" or ".aac" or ".wma";
     }
 
     private static bool IsImportableCompanionAsset(string path)
@@ -548,6 +1829,23 @@ public sealed partial class MainPage : Page
         {
             ".jpg" or ".jpeg" or ".png" or ".webp" => "cover_image",
             _ => "cover_image"
+        };
+    }
+
+    private static string GetImageExtension(string? mediaType, Uri uri)
+    {
+        return mediaType?.ToLowerInvariant() switch
+        {
+            "image/jpeg" or "image/jpg" => ".jpg",
+            "image/png" => ".png",
+            "image/webp" => ".webp",
+            _ => Path.GetExtension(uri.AbsolutePath).ToLowerInvariant() switch
+            {
+                ".jpg" or ".jpeg" => ".jpg",
+                ".png" => ".png",
+                ".webp" => ".webp",
+                _ => ".jpg"
+            }
         };
     }
 
@@ -571,6 +1869,368 @@ public sealed partial class MainPage : Page
         WinRT.Interop.InitializeWithWindow.Initialize(
             picker,
             WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+    }
+
+    private static string? FindRepositoryLocalPath(params string[] parts)
+    {
+        var root = FindRepositoryRoot();
+        return root is null ? null : Path.Combine([root, .. parts]);
+    }
+
+    private static string? FindStoreExportPath(StoreProviderOption provider)
+    {
+        return Path.Combine(GetStoreBrowserRoot(), provider.Id, "exports", "audio-works.json");
+    }
+
+    private static string FindRegisteredStoreWorkIdsPath(StoreProviderOption provider)
+    {
+        return Path.Combine(GetStoreBrowserRoot(), provider.Id, "exports", "registered-work-ids.json");
+    }
+
+    private static string? FindStoreDownloadsRoot(StoreProviderOption provider)
+    {
+        return Path.Combine(GetStoreBrowserRoot(), provider.Id, "downloads");
+    }
+
+    private async Task WriteRegisteredStoreWorkIdsAsync(StoreProviderOption provider)
+    {
+        var ids = _works
+            .Where(work => string.Equals(work.SourceKind, provider.Id, StringComparison.OrdinalIgnoreCase))
+            .Where(HasUsableStoreTracks)
+            .Select(work => FindStoreExternalWorkId(work, provider))
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var path = FindRegisteredStoreWorkIdsPath(provider);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllTextAsync(
+            path,
+            JsonSerializer.Serialize(new StoreRegisteredWorkIds(provider.Id, DateTimeOffset.Now, ids), StoreImportJsonOptions),
+            Encoding.UTF8);
+    }
+
+    private static string? FindStoreExternalWorkId(LibraryWork work, StoreProviderOption provider)
+    {
+        foreach (var alias in work.SearchAliases)
+        {
+            var trimmed = alias.Trim();
+            if (IsProviderExternalWorkId(trimmed, provider))
+            {
+                return trimmed;
+            }
+        }
+
+        var prefix = $"work_{provider.Id}_";
+        return work.Id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? work.Id[prefix.Length..]
+            : null;
+    }
+
+    private static bool IsProviderExternalWorkId(string value, StoreProviderOption provider)
+    {
+        return provider.Id switch
+        {
+            "dmm" => value.StartsWith("d_", StringComparison.OrdinalIgnoreCase),
+            "dlsite" => Regex.IsMatch(value, "^[RBV]J\\d+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+            _ => false
+        };
+    }
+
+    private static string GetStoreBrowserRoot()
+    {
+        var configuredPath =
+            Environment.GetEnvironmentVariable("AUDIXA_STORE_BROWSER_ROOT") ??
+            Environment.GetEnvironmentVariable("AUDIXA_STORE_BROWSER_ROOT", EnvironmentVariableTarget.User) ??
+            Environment.GetEnvironmentVariable("AUDIXA_STORE_BROWSER_ROOT", EnvironmentVariableTarget.Machine);
+        if (!string.IsNullOrWhiteSpace(configuredPath))
+        {
+            return Path.GetFullPath(Environment.ExpandEnvironmentVariables(configuredPath.Trim()));
+        }
+
+        return FindRepositoryLocalPath("local", "store-browser") ??
+            Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Audixa",
+                "store-browser");
+    }
+
+    private static int CountStoreDownloadManifestResults(StoreProviderOption provider, string reason)
+    {
+        var downloadsRoot = FindStoreDownloadsRoot(provider);
+        if (downloadsRoot is null)
+        {
+            return 0;
+        }
+
+        var manifestPath = Path.Combine(downloadsRoot, "download-manifest.json");
+        if (!File.Exists(manifestPath))
+        {
+            return 0;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            if (!document.RootElement.TryGetProperty("results", out var results) ||
+                results.ValueKind != JsonValueKind.Array)
+            {
+                return 0;
+            }
+
+            return results.EnumerateArray().Count(result =>
+                result.TryGetProperty("status", out var statusElement) &&
+                statusElement.ValueKind == JsonValueKind.String &&
+                string.Equals(statusElement.GetString(), "skipped", StringComparison.OrdinalIgnoreCase) &&
+                result.TryGetProperty("reason", out var reasonElement) &&
+                reasonElement.ValueKind == JsonValueKind.String &&
+                string.Equals(reasonElement.GetString(), reason, StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static StoreDownloadBatch ReadLatestStoreDownloadBatch(StoreProviderOption provider)
+    {
+        var downloadsRoot = FindStoreDownloadsRoot(provider);
+        if (downloadsRoot is null)
+        {
+            return new StoreDownloadBatch(new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0);
+        }
+
+        var manifestPath = Path.Combine(downloadsRoot, "download-manifest.json");
+        if (!File.Exists(manifestPath))
+        {
+            return new StoreDownloadBatch(new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0);
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            var root = document.RootElement;
+            var attempted = GetJsonInt(root, "attempted") ?? 0;
+            if (!root.TryGetProperty("results", out var results) ||
+                results.ValueKind != JsonValueKind.Array)
+            {
+                return new StoreDownloadBatch(new HashSet<string>(StringComparer.OrdinalIgnoreCase), attempted);
+            }
+
+            var downloadedIds = results.EnumerateArray()
+                .Where(result =>
+                    result.TryGetProperty("status", out var statusElement) &&
+                    statusElement.ValueKind == JsonValueKind.String &&
+                    string.Equals(statusElement.GetString(), "downloaded", StringComparison.OrdinalIgnoreCase))
+                .Select(result => GetJsonString(result, "externalWorkId"))
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(id => id!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return new StoreDownloadBatch(downloadedIds, attempted);
+        }
+        catch
+        {
+            return new StoreDownloadBatch(new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0);
+        }
+    }
+
+    private static string? FindRepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "package.json")) &&
+                Directory.Exists(Path.Combine(directory.FullName, "apps")))
+            {
+                return directory.FullName;
+            }
+
+            directory = directory.Parent;
+        }
+
+        return null;
+    }
+
+    private static int? TryReadDlsiteAudioExportCount(string? exportPath)
+    {
+        if (string.IsNullOrWhiteSpace(exportPath) || !File.Exists(exportPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var json = File.ReadAllText(exportPath);
+            return DlsiteAudioExportParser.Parse(json).Count;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static int CountDownloadedDlsiteWorks(string? downloadsRoot)
+    {
+        if (string.IsNullOrWhiteSpace(downloadsRoot) || !Directory.Exists(downloadsRoot))
+        {
+            return 0;
+        }
+
+        return Directory.EnumerateDirectories(downloadsRoot)
+            .Count(directory => Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly)
+                .Any(file => !file.EndsWith(".crdownload", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static string FormatCount(int? count)
+    {
+        return count is null ? "未更新" : count.Value.ToString(CultureInfo.CurrentCulture);
+    }
+
+    private static int? ParsePositiveInt(string value)
+    {
+        return int.TryParse(value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
+            ? parsed
+            : null;
+    }
+
+    private static async Task<StoreBrowserCommandResult> RunStoreBrowserCommandAsync(
+        string repositoryRoot,
+        StoreProviderOption provider,
+        string command,
+        int? limit,
+        bool force,
+        Action<StoreBrowserProgressEvent>? progress = null)
+    {
+        var arguments = new List<string>
+        {
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            Path.Combine(repositoryRoot, "tools", "store-browser.ps1"),
+            "-Command",
+            command,
+            "-Provider",
+            provider.Id,
+            "-Url",
+            provider.LibraryUrl,
+            "-MinDelayMs",
+            "1000"
+        };
+        if (limit is not null)
+        {
+            arguments.Add("-Limit");
+            arguments.Add(limit.Value.ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (force)
+        {
+            arguments.Add("-Force");
+        }
+
+        var output = new StringBuilder();
+        var error = new StringBuilder();
+        var outputLock = new object();
+        var storeBrowserRoot = GetStoreBrowserRoot();
+        using var process = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = "powershell",
+                WorkingDirectory = repositoryRoot,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            },
+            EnableRaisingEvents = true
+        };
+
+        foreach (var argument in arguments)
+        {
+            process.StartInfo.ArgumentList.Add(argument);
+        }
+
+        process.StartInfo.Environment["AUDIXA_STORE_BROWSER_ROOT"] = storeBrowserRoot;
+
+        process.OutputDataReceived += (_, args) =>
+        {
+            if (args.Data is not null)
+            {
+                if (TryParseStoreBrowserProgress(args.Data, out var progressEvent))
+                {
+                    progress?.Invoke(progressEvent);
+                }
+
+                lock (outputLock)
+                {
+                    output.AppendLine(args.Data);
+                }
+            }
+        };
+        process.ErrorDataReceived += (_, args) =>
+        {
+            if (args.Data is not null)
+            {
+                lock (outputLock)
+                {
+                    error.AppendLine(args.Data);
+                }
+            }
+        };
+
+        process.Start();
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        await process.WaitForExitAsync();
+        lock (outputLock)
+        {
+            return new StoreBrowserCommandResult(process.ExitCode, output.ToString(), error.ToString());
+        }
+    }
+
+    private static bool TryParseStoreBrowserProgress(string line, out StoreBrowserProgressEvent progress)
+    {
+        progress = default!;
+        const string prefix = "PROGRESS_JSON ";
+        if (!line.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(line[prefix.Length..]);
+            var root = document.RootElement;
+            progress = new StoreBrowserProgressEvent(
+                GetJsonString(root, "phase") ?? "",
+                GetJsonInt(root, "current") ?? 0,
+                GetJsonInt(root, "total") ?? 0,
+                GetJsonString(root, "externalWorkId") ?? "",
+                GetJsonString(root, "status") ?? "",
+                GetJsonString(root, "reason") ?? "");
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? GetJsonString(JsonElement element, string propertyName)
+    {
+        return element.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+    }
+
+    private static int? GetJsonInt(JsonElement element, string propertyName)
+    {
+        return element.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var result)
+            ? result
+            : null;
     }
 
     private async Task ImportCdAsync()
@@ -809,6 +2469,7 @@ public sealed partial class MainPage : Page
             NowPlayingTitleText.Text = "停止中";
             NowPlayingWorkText.Text = "ワークまたはトラックを選択";
             NowPlayingCoverImage.Source = null;
+            UpdateNowPlayingSourceLink(null);
             UpdatePlaybackUi();
             SetStatus("待機中");
         }
@@ -859,6 +2520,7 @@ public sealed partial class MainPage : Page
                 NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
                 NowPlayingWorkText.Text = "CDプレビュー";
                 NowPlayingCoverImage.Source = null;
+                UpdateNowPlayingSourceLink(null);
                 UpdatePlaybackUi();
                 importPlaybackStatusText.Text = $"再生中: {track.TrackNumber:00}. {track.Title}";
                 SetStatus("CDトラックをプレビュー再生中");
@@ -1656,6 +3318,12 @@ public sealed partial class MainPage : Page
         ApplyLibraryFilters(selectFirstIfNeeded: false);
     }
 
+    private void ShowStoreWorksSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        _showStoreWorks = ShowStoreWorksSwitch.IsOn;
+        ApplyLibraryFilters(selectFirstIfNeeded: true);
+    }
+
     private void ApplyLibraryFilters(bool selectFirstIfNeeded)
     {
         if (SearchBox is null || SmartCollectionComboBox is null || SortComboBox is null)
@@ -1667,6 +3335,7 @@ public sealed partial class MainPage : Page
         var smartCollection = GetSelectedComboTag(SmartCollectionComboBox, "all");
         var sortMode = GetSelectedComboTag(SortComboBox, "imported_desc");
         var filtered = _works
+            .Where(work => _showStoreWorks || !IsStoreSourceWork(work))
             .Where(work => MatchesSearch(work, query))
             .Where(work => MatchesSmartCollection(work, smartCollection));
 
@@ -1695,6 +3364,10 @@ public sealed partial class MainPage : Page
         if (selectFirstIfNeeded)
         {
             SelectWork(_visibleWorks.FirstOrDefault());
+        }
+        else if (SelectedWork is not null && !_visibleWorks.Contains(SelectedWork))
+        {
+            SelectWork(null);
         }
     }
 
@@ -1747,6 +3420,12 @@ public sealed partial class MainPage : Page
 
         var searchable = CreateSearchableText(fields);
         return queryTokens.All(token => searchable.Contains(token, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsStoreSourceWork(LibraryWork work)
+    {
+        return string.Equals(work.SourceKind, "dlsite", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(work.SourceKind, "dmm", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool MatchesSmartCollection(LibraryWork work, string smartCollection)
@@ -1980,6 +3659,11 @@ public sealed partial class MainPage : Page
 
     private void SelectWork(LibraryWork? work)
     {
+        if (work is not null && !_showStoreWorks && IsStoreSourceWork(work))
+        {
+            work = null;
+        }
+
         _SelectedWork = work;
         RecentWorksView.SelectedItem = work;
         UpdateWorkTileSelectionVisuals();
@@ -2051,6 +3735,25 @@ public sealed partial class MainPage : Page
 
         SetWorkPaneOpen(isOpen: true);
         UpdateIdleNowPlayingSummary();
+    }
+
+    private void RefreshStoreCoverDisplay(LibraryWork work, bool refreshList)
+    {
+        if (ReferenceEquals(_SelectedWork, work))
+        {
+            SelectedCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
+            UpdateSelectedCoverFallback(work);
+        }
+
+        if (ReferenceEquals(_NowPlayingWork, work))
+        {
+            NowPlayingCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
+        }
+
+        if (refreshList)
+        {
+            RefreshRecentWorkBindings();
+        }
     }
 
     private void UpdateWorkTileSelectionVisuals()
@@ -3322,11 +5025,13 @@ public sealed partial class MainPage : Page
         {
             NowPlayingWorkText.Text = work.WorkTitle;
             NowPlayingCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
+            UpdateNowPlayingSourceLink(work);
         }
         else
         {
             NowPlayingWorkText.Text = _works.Count == 0 ? "ワークを追加" : "ワークを選択";
             NowPlayingCoverImage.Source = null;
+            UpdateNowPlayingSourceLink(null);
         }
 
         UpdatePlaybackUi();
@@ -3435,6 +5140,7 @@ public sealed partial class MainPage : Page
             ? "ローカルライブラリ"
             : $"{work.WorkTitle} · {work.CreatorLine}";
         NowPlayingCoverImage.Source = CreateBitmapImage(work?.CoverAssetPath);
+        UpdateNowPlayingSourceLink(work);
         UpdatePlaybackUi();
         SetStatus("再生中");
         _ = SaveLibraryStateAsync();
@@ -3524,6 +5230,51 @@ public sealed partial class MainPage : Page
 
         SelectWork(_NowPlayingWork);
         SetWorkPaneOpen(isOpen: true);
+    }
+
+    private async void NowPlayingSourceLinkButton_Click(object sender, RoutedEventArgs e)
+    {
+        var uri = FindStoreWorkUri(_NowPlayingWork ?? _SelectedWork);
+        if (uri is null)
+        {
+            return;
+        }
+
+        await Launcher.LaunchUriAsync(uri);
+    }
+
+    private void UpdateNowPlayingSourceLink(LibraryWork? work)
+    {
+        NowPlayingSourceLinkButton.Visibility = FindStoreWorkUri(work) is null
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    private static Uri? FindStoreWorkUri(LibraryWork? work)
+    {
+        if (work is null)
+        {
+            return null;
+        }
+
+        foreach (var alias in work.SearchAliases)
+        {
+            if (!Uri.TryCreate(alias, UriKind.Absolute, out var uri))
+            {
+                continue;
+            }
+
+            var host = uri.Host.ToLowerInvariant();
+            if (host.EndsWith("dlsite.com", StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith("dmm.co.jp", StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith("dmm.com", StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith("fanza.jp", StringComparison.OrdinalIgnoreCase))
+            {
+                return uri;
+            }
+        }
+
+        return null;
     }
 
     private void PlaybackPositionSlider_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -3956,7 +5707,7 @@ public sealed partial class MainPage : Page
             ? progress.TotalItems
             : progress.CurrentItemNumber;
         displayNumber = Math.Clamp(displayNumber, 0, progress.TotalItems);
-        SyncProgressText.Text = $"{displayNumber}/{progress.TotalItems}";
+        SyncProgressText.Text = FormatSidebarProgressText(progress.Operation, $"{displayNumber}/{progress.TotalItems}");
         SyncProgressText.Visibility = _isSyncing && progress.TotalItems > 0
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -4007,6 +5758,249 @@ public sealed partial class MainPage : Page
         {
             CompleteAppDialog(AppDialogResult.Close);
         }
+    }
+
+    private void InitializeStoreImportProgress(StoreProviderOption provider, int totalSteps, bool refreshCandidates, bool downloadAudio)
+    {
+        _storeImportProgressRows.Clear();
+        foreach (var row in CreateStoreImportProgressRows(refreshCandidates, downloadAudio))
+        {
+            _storeImportProgressRows.Add(row);
+        }
+
+        UpdateStoreImportProgress(new StoreImportProgress(1, 0, totalSteps, "準備", provider.Label, $"{provider.Label}連携を開始しています")
+        {
+            BadgeText = "..."
+        });
+    }
+
+    private void UpdateStoreImportProgress(StoreImportProgress progress)
+    {
+        _activeStoreImportProgress = progress;
+        var displayNumber = progress.CompletedItems >= progress.TotalItems
+            ? progress.TotalItems
+            : progress.CurrentItemNumber;
+        displayNumber = Math.Clamp(displayNumber, 0, progress.TotalItems);
+        var progressText = progress.BadgeText ?? $"{displayNumber}/{progress.TotalItems}";
+        StoreImportProgressText.Text = FormatSidebarProgressText(progress.Operation, progressText);
+        StoreImportProgressText.Visibility = _isStoreImporting && progress.TotalItems > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        SetStatus(progress.Detail);
+        UpdateStoreImportProgressDialogContent();
+    }
+
+    private void QueueStoreBrowserProgress(StoreBrowserProgressEvent progress)
+    {
+        if (DispatcherQueue.HasThreadAccess)
+        {
+            HandleStoreBrowserProgress(progress);
+            return;
+        }
+
+        DispatcherQueue.TryEnqueue(() => HandleStoreBrowserProgress(progress));
+    }
+
+    private void HandleStoreBrowserProgress(StoreBrowserProgressEvent progress)
+    {
+        if (!string.Equals(progress.Phase, "download", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var baseProgress = _activeStoreImportProgress;
+        if (baseProgress is null)
+        {
+            return;
+        }
+
+        var status = progress.Status switch
+        {
+            "saving" => "保存中",
+            "downloaded" => "ダウンロード完了",
+            "skipped" when progress.Reason == "split_download_page" => "分割ダウンロードをスキップ",
+            "skipped" => "スキップ",
+            "failed" => "ダウンロード失敗",
+            _ => "ダウンロード中"
+        };
+        var detail = progress.Total > 0
+            ? $"{progress.Current}/{progress.Total} 件目: {status}"
+            : status;
+        UpdateStoreImportProgress(baseProgress with
+        {
+            CurrentTitle = progress.ExternalWorkId,
+            Detail = detail,
+            BadgeText = progress.Total > 0
+                ? $"{Math.Clamp(progress.Current, 0, progress.Total)}/{progress.Total}"
+                : baseProgress.BadgeText
+        });
+    }
+
+    private async Task ShowStoreImportProgressDialogAsync()
+    {
+        if (AppDialogOverlay.Visibility == Visibility.Visible)
+        {
+            return;
+        }
+
+        if (_activeStoreImportProgress is null)
+        {
+            await ShowMessageAsync("DMM/DLsite連携の進捗", "現在実行中のDMM/DLsite連携はありません。");
+            return;
+        }
+
+        var content = new Grid
+        {
+            MaxHeight = 520,
+            RowSpacing = 12
+        };
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var summary = new StackPanel { Spacing = 4 };
+        _storeImportProgressDialogSummaryText = new TextBlock
+        {
+            FontSize = 18,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        };
+        _storeImportProgressDialogCurrentText = new TextBlock
+        {
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        _storeImportProgressDialogDetailText = new TextBlock
+        {
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+            TextWrapping = TextWrapping.WrapWholeWords
+        };
+        summary.Children.Add(_storeImportProgressDialogSummaryText);
+        summary.Children.Add(_storeImportProgressDialogCurrentText);
+        summary.Children.Add(_storeImportProgressDialogDetailText);
+        content.Children.Add(summary);
+
+        _storeImportProgressDialogProgressBar = new ProgressBar
+        {
+            Minimum = 0,
+            Maximum = Math.Max(1, _activeStoreImportProgress.TotalItems),
+            Height = 6
+        };
+        Grid.SetRow(_storeImportProgressDialogProgressBar, 1);
+        content.Children.Add(_storeImportProgressDialogProgressBar);
+
+        var itemList = new ListView
+        {
+            Header = "処理",
+            ItemsSource = _storeImportProgressRows,
+            ItemTemplate = CreateSyncProgressRowTemplate(),
+            SelectionMode = ListViewSelectionMode.None,
+            MaxHeight = 340
+        };
+        Grid.SetRow(itemList, 2);
+        content.Children.Add(itemList);
+
+        try
+        {
+            UpdateStoreImportProgressDialogContent();
+            await ShowAppDialogAsync("DMM/DLsite連携の進捗", content, "", "", "閉じる", 760);
+        }
+        finally
+        {
+            _storeImportProgressDialogSummaryText = null;
+            _storeImportProgressDialogCurrentText = null;
+            _storeImportProgressDialogDetailText = null;
+            _storeImportProgressDialogProgressBar = null;
+        }
+    }
+
+    private void UpdateStoreImportProgressDialogContent()
+    {
+        if (_activeStoreImportProgress is not { } progress)
+        {
+            return;
+        }
+
+        var displayNumber = progress.CompletedItems >= progress.TotalItems
+            ? progress.TotalItems
+            : progress.CurrentItemNumber;
+        displayNumber = Math.Clamp(displayNumber, 0, progress.TotalItems);
+
+        if (_storeImportProgressDialogSummaryText is not null)
+        {
+            _storeImportProgressDialogSummaryText.Text = $"進捗 {GetStoreImportPhaseShortLabel(progress.Operation)} {progress.BadgeText ?? $"{displayNumber}/{progress.TotalItems}"}";
+        }
+
+        if (_storeImportProgressDialogCurrentText is not null)
+        {
+            _storeImportProgressDialogCurrentText.Text = string.IsNullOrWhiteSpace(progress.CurrentTitle)
+                ? progress.Operation
+                : $"{progress.Operation}: {progress.CurrentTitle}";
+        }
+
+        if (_storeImportProgressDialogDetailText is not null)
+        {
+            _storeImportProgressDialogDetailText.Text = progress.Detail;
+        }
+
+        if (_storeImportProgressDialogProgressBar is not null)
+        {
+            _storeImportProgressDialogProgressBar.Value = Math.Clamp(progress.CompletedItems, 0, progress.TotalItems);
+        }
+
+        UpdateStoreImportProgressRows(progress);
+    }
+
+    private static string GetStoreImportPhaseShortLabel(string operation)
+    {
+        return operation switch
+        {
+            "候補更新" => "Up",
+            "ダウンロード" => "DL",
+            "取り込み" => "In",
+            "カバー" => "Img",
+            "Track紐づけ" => "Track",
+            "完了" => "OK",
+            _ => "..."
+        };
+    }
+
+    private static string FormatSidebarProgressText(string operation, string progressText)
+    {
+        if (string.IsNullOrWhiteSpace(progressText) || progressText == "...")
+        {
+            return FormatSidebarProgressOperation(operation, hasProgress: false);
+        }
+
+        if (progressText == "完了")
+        {
+            return operation switch
+            {
+                "ダウンロード" => "ダウンロード完了",
+                "取り込み" => "取り込み完了",
+                "カバー" => "カバー画像完了",
+                "Track紐づけ" => "トラック抽出完了",
+                _ => FormatSidebarProgressOperation(operation, hasProgress: true)
+            };
+        }
+
+        var label = FormatSidebarProgressOperation(operation, hasProgress: true);
+        return label == "完了" ? label : $"{label} {progressText}";
+    }
+
+    private static string FormatSidebarProgressOperation(string operation, bool hasProgress)
+    {
+        return operation switch
+        {
+            "準備" => "処理開始中",
+            "候補更新" => "購入履歴更新中",
+            "ダウンロード" => hasProgress ? "ダウンロード中" : "ダウンロード中",
+            "取り込み" => hasProgress ? "取り込み中" : "取り込み中",
+            "カバー" => hasProgress ? "カバー画像" : "カバー画像",
+            "Track紐づけ" => hasProgress ? "トラック抽出" : "トラック抽出",
+            "完了" => "完了",
+            _ => operation
+        };
     }
 
     private async Task ShowGoogleDriveAccountDialogAsync()
@@ -4659,6 +6653,25 @@ public sealed partial class MainPage : Page
         return rows;
     }
 
+    private static IReadOnlyList<SyncProgressRow> CreateStoreImportProgressRows(bool refreshCandidates, bool downloadAudio)
+    {
+        var rows = new List<SyncProgressRow>();
+        if (refreshCandidates)
+        {
+            rows.Add(new SyncProgressRow("候補更新", "ストア購入履歴", "音声候補を更新します"));
+        }
+
+        if (downloadAudio)
+        {
+            rows.Add(new SyncProgressRow("ダウンロード", "未取得ファイル", "未取得の音声ファイルをダウンロードします"));
+        }
+
+        rows.Add(new SyncProgressRow("取り込み", "Work作成", "候補をライブラリのWorkに変換します"));
+        rows.Add(new SyncProgressRow("カバー", "画像保存", "ストアのカバー画像をローカルAssetに保存します"));
+        rows.Add(new SyncProgressRow("Track紐づけ", "音声ファイル", "ダウンロード済み音声をTrackとして追加します"));
+        return rows;
+    }
+
     private static DataTemplate CreateSyncProgressRowTemplate()
     {
         const string xaml = """
@@ -4744,6 +6757,35 @@ public sealed partial class MainPage : Page
             else
             {
                 _syncProgressRows[index].SetState("待機", "");
+            }
+        }
+    }
+
+    private void UpdateStoreImportProgressRows(StoreImportProgress progress)
+    {
+        if (_storeImportProgressRows.Count == 0 || progress.TotalItems == 0)
+        {
+            return;
+        }
+
+        var completedItems = Math.Clamp(progress.CompletedItems, 0, _storeImportProgressRows.Count);
+        var currentIndex = progress.CompletedItems < progress.TotalItems
+            ? Math.Clamp(progress.CurrentItemNumber - 1, 0, _storeImportProgressRows.Count - 1)
+            : -1;
+
+        for (var index = 0; index < _storeImportProgressRows.Count; index++)
+        {
+            if (index < completedItems)
+            {
+                _storeImportProgressRows[index].SetState("完了", "✓");
+            }
+            else if (index == currentIndex)
+            {
+                _storeImportProgressRows[index].SetState("処理中", "…");
+            }
+            else
+            {
+                _storeImportProgressRows[index].SetState("待機", "");
             }
         }
     }
@@ -4860,6 +6902,319 @@ public sealed partial class MainPage : Page
         string SourceTitle)
     {
         public string NumberText => TrackNumber.ToString("00");
+    }
+
+    private sealed record DlsiteDownloadAttachResult(
+        int WorksUpdated,
+        int TracksAdded,
+        int MissingDownloads,
+        int UnsupportedDownloads,
+        int DuplicateAudioSkipped,
+        int AlreadyRegisteredDownloads,
+        IReadOnlyList<StoreArchiveCleanupTarget> ArchiveCleanupTargets,
+        IReadOnlyList<StoreTrackImportDiagnosticItem> Diagnostics);
+
+    private sealed record StoreTrackImportBuildResult(
+        IReadOnlyList<LibraryTrack> Tracks,
+        string? ArchiveManifestPath,
+        int DuplicateAudioSkipped,
+        StoreTrackImportDiagnosticItem Diagnostics);
+
+    private sealed record StoreCoverDownloadCandidate(
+        int Index,
+        StoreWorkMetadata Metadata,
+        LibraryWork Work);
+
+    private sealed record StoreCoverDownloadResult(
+        int Index,
+        LibraryWork Work,
+        string CoverPath);
+
+    private sealed record StoreTrackImportDiagnosticReport(
+        DateTimeOffset GeneratedAt,
+        string ProviderId,
+        string ProviderLabel,
+        int TotalCandidates,
+        int WorksUpdated,
+        int TracksAdded,
+        int MissingDownloads,
+        int UnsupportedDownloads,
+        int DuplicateAudioSkipped,
+        int RemovedArchiveCount,
+        long RemovedArchiveBytes,
+        int FailedRemovalCount,
+        StoreTrackImportDiagnosticTotals Totals,
+        IReadOnlyList<StoreTrackImportDiagnosticItem> SlowestItems,
+        IReadOnlyList<StoreTrackCopyTiming> SlowestCopies,
+        IReadOnlyList<StoreTrackImportDiagnosticItem> Items);
+
+    private sealed record StoreTrackImportDiagnosticTotals(
+        int ItemCount,
+        int ImportedCount,
+        int SkippedCount,
+        int UnsupportedCount,
+        int ExceptionCount,
+        long TotalMs,
+        long ListDownloadFilesMs,
+        long ReadArchivesMs,
+        long ClassifyMs,
+        long ManifestMs,
+        long CopyMs,
+        long AddTracksMs);
+
+    private sealed record StoreTrackImportDiagnosticItem(
+        string SourceKind,
+        string ExternalWorkId,
+        string WorkId,
+        string Status,
+        string Reason,
+        int CompletedFileCount,
+        int ZipFileCount,
+        int DirectAudioFileCount,
+        int ArchiveEntryCount,
+        int ImportSourceCount,
+        int SelectedSourceCount,
+        int DuplicateAudioSkipped,
+        int TrackCount,
+        long TotalMs,
+        long ListDownloadFilesMs,
+        long ReadArchivesMs,
+        long ClassifyMs,
+        long ManifestMs,
+        long CopyMs,
+        long AddTracksMs,
+        string? Error,
+        IReadOnlyList<StoreTrackCopyTiming> SlowCopies)
+    {
+        public static StoreTrackImportDiagnosticItem Skipped(
+            StoreWorkMetadata metadata,
+            string workId,
+            string reason,
+            long totalMs)
+        {
+            return new StoreTrackImportDiagnosticItem(
+                metadata.SourceKind,
+                metadata.ExternalWorkId,
+                workId,
+                "skipped",
+                reason,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                totalMs,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                null,
+                []);
+        }
+    }
+
+    private sealed record StoreTrackCopyTiming(
+        int TrackNumber,
+        string SourceType,
+        string DisplayName,
+        long ByteLength,
+        long ElapsedMs)
+    {
+        public string SourceKind { get; init; } = "";
+        public string ExternalWorkId { get; init; } = "";
+    }
+
+    private sealed record StoreArchiveImportManifest(
+        string SourceKind,
+        string ExternalWorkId,
+        string ArchiveFileName,
+        long ArchiveByteLength,
+        DateTimeOffset ImportedAt,
+        IReadOnlyList<StoreArchiveImportEntry> Entries);
+
+    private sealed record StoreArchiveImportEntry(
+        string Path,
+        string Extension,
+        long ByteLength,
+        long CompressedByteLength,
+        DateTimeOffset? LastModified,
+        string ContentKey,
+        bool Selected,
+        string Reason);
+
+    private sealed record StoreArchiveCleanupTarget(
+        string SourceKind,
+        string ExternalWorkId,
+        string DownloadDirectory,
+        string WorkId,
+        int TrackCount,
+        int DuplicateAudioSkipped,
+        string ArchiveManifestPath);
+
+    private sealed record StoreArchiveCleanupResult(
+        int RemovedArchiveCount,
+        long RemovedArchiveBytes,
+        int FailedRemovalCount)
+    {
+        public static StoreArchiveCleanupResult Empty { get; } = new(0, 0, 0);
+    }
+
+    private sealed record StoreArchiveConsumedMarker(
+        string Status,
+        string SourceKind,
+        string ExternalWorkId,
+        string WorkId,
+        int TrackCount,
+        int DuplicateAudioSkipped,
+        string ArchiveManifestPath,
+        int RemovedArchiveCount,
+        long RemovedArchiveBytes,
+        DateTimeOffset ConsumedAt);
+
+    private sealed record StoreImportModeOption(
+        string Label,
+        string Description,
+        bool RefreshCandidates,
+        bool DownloadAudio)
+    {
+        public override string ToString() => Label;
+    }
+
+    private sealed record StoreDownloadBatch(
+        IReadOnlySet<string> DownloadedExternalWorkIds,
+        int Attempted);
+
+    private sealed record StoreRegisteredWorkIds(
+        string SourceKind,
+        DateTimeOffset GeneratedAt,
+        IReadOnlyList<string> ExternalWorkIds);
+
+    private sealed record StoreProviderOption(
+        string Id,
+        string Label,
+        string LibraryUrl)
+    {
+        public override string ToString() => Label;
+    }
+
+    private sealed record StoreBrowserCommandResult(
+        int ExitCode,
+        string StandardOutput,
+        string StandardError)
+    {
+        public string GetDisplayOutput()
+        {
+            var lines = new[] { StandardOutput, StandardError }
+                .SelectMany(value => value.Split([Environment.NewLine, "\n", "\r"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Select(FormatStoreBrowserOutputLine)
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .Distinct(StringComparer.Ordinal)
+                .TakeLast(12)
+                .ToList();
+            var combined = string.Join(Environment.NewLine, lines);
+            if (string.IsNullOrWhiteSpace(combined))
+            {
+                return "ストア連携コマンドが失敗しました。詳細は local/store-browser 配下の manifest を確認してください。";
+            }
+
+            if (combined.Length <= 2000)
+            {
+                return combined;
+            }
+
+            return combined[^2000..];
+        }
+    }
+
+    private static string? FormatStoreBrowserOutputLine(string line)
+    {
+        var trimmed = line.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed) ||
+            trimmed.StartsWith("PROGRESS_JSON ", StringComparison.Ordinal) ||
+            trimmed is "{" or "}" or "[" or "]" ||
+            trimmed.StartsWith("\"", StringComparison.Ordinal) ||
+            trimmed.StartsWith("at ", StringComparison.Ordinal) ||
+            trimmed.StartsWith("====", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (trimmed.Contains("split_download_page", StringComparison.OrdinalIgnoreCase))
+        {
+            return "分割ダウンロードのためスキップしました。";
+        }
+
+        if (trimmed.Contains("blank_page_no_download", StringComparison.OrdinalIgnoreCase))
+        {
+            return "ダウンロードページが空白のまま応答しなかったためスキップしました。";
+        }
+
+        if (trimmed.Contains("already_downloaded", StringComparison.OrdinalIgnoreCase))
+        {
+            return "既にダウンロード済みの候補はスキップしました。";
+        }
+
+        if (trimmed.Contains("already_imported", StringComparison.OrdinalIgnoreCase))
+        {
+            return "既に取り込み済みの候補は再ダウンロードしませんでした。";
+        }
+
+        if (trimmed.Contains("already_registered", StringComparison.OrdinalIgnoreCase))
+        {
+            return "既にTrack登録済みの候補は再ダウンロードしませんでした。";
+        }
+
+        if (trimmed.Contains("Target page, context or browser has been closed", StringComparison.OrdinalIgnoreCase))
+        {
+            return "ストア用ブラウザが閉じられたため処理を中断しました。";
+        }
+
+        if (trimmed.Contains("Timeout", StringComparison.OrdinalIgnoreCase) &&
+            trimmed.Contains("download", StringComparison.OrdinalIgnoreCase))
+        {
+            return "ダウンロード開始を待機しましたが応答がありませんでした。";
+        }
+
+        if (LooksLikeJsonLine(trimmed))
+        {
+            return null;
+        }
+
+        return trimmed.Length <= 240 ? trimmed : trimmed[..240] + "...";
+    }
+
+    private static bool LooksLikeJsonLine(string value)
+    {
+        var trimmed = value.TrimStart();
+        return trimmed.StartsWith("{", StringComparison.Ordinal) ||
+            trimmed.StartsWith("}", StringComparison.Ordinal) ||
+            trimmed.StartsWith("[", StringComparison.Ordinal) ||
+            trimmed.StartsWith("]", StringComparison.Ordinal) ||
+            trimmed.Contains("\":", StringComparison.Ordinal);
+    }
+
+    private sealed record StoreBrowserProgressEvent(
+        string Phase,
+        int Current,
+        int Total,
+        string ExternalWorkId,
+        string Status,
+        string Reason);
+
+    private sealed record StoreImportProgress(
+        int CurrentItemNumber,
+        int CompletedItems,
+        int TotalItems,
+        string Operation,
+        string CurrentTitle,
+        string Detail)
+    {
+        public string? BadgeText { get; init; }
     }
 
     private sealed record PendingDeletedWork(LibraryWork Work, int Index);

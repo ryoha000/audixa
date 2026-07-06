@@ -12,9 +12,7 @@ public sealed class LibraryStore
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    public string RootPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Audixa");
+    public string RootPath { get; } = ResolveAudixaDataRoot();
 
     public string WorksPath => Path.Combine(RootPath, "Works");
 
@@ -74,6 +72,22 @@ public sealed class LibraryStore
         return Path.Combine(WorksPath, workId);
     }
 
+    private static string ResolveAudixaDataRoot()
+    {
+        var configuredPath =
+            Environment.GetEnvironmentVariable("AUDIXA_DATA_ROOT") ??
+            Environment.GetEnvironmentVariable("AUDIXA_DATA_ROOT", EnvironmentVariableTarget.User) ??
+            Environment.GetEnvironmentVariable("AUDIXA_DATA_ROOT", EnvironmentVariableTarget.Machine);
+        if (!string.IsNullOrWhiteSpace(configuredPath))
+        {
+            return Path.GetFullPath(Environment.ExpandEnvironmentVariables(configuredPath.Trim()));
+        }
+
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Audixa");
+    }
+
     private static LibraryWork NormalizeWork(LibraryWork work)
     {
         if (string.IsNullOrWhiteSpace(work.WorkKind))
@@ -124,6 +138,8 @@ public sealed class LibraryStore
             asset.ByteLength = asset.ByteLength <= 0 && File.Exists(asset.Path) ? new FileInfo(asset.Path).Length : Math.Max(0, asset.ByteLength);
         }
 
+        NormalizeCoverAsset(work);
+
         work.CreatorName = work.Creators.Count == 0
             ? string.IsNullOrWhiteSpace(work.CreatorName) ? "Unknown creator" : work.CreatorName.Trim()
             : string.Join(" / ", work.Creators.Select(creator => creator.Name));
@@ -138,6 +154,44 @@ public sealed class LibraryStore
         }
 
         return work;
+    }
+
+    private static void NormalizeCoverAsset(LibraryWork work)
+    {
+        work.CoverAssetPath = string.IsNullOrWhiteSpace(work.CoverAssetPath)
+            ? null
+            : work.CoverAssetPath.Trim();
+
+        var hasUsableCoverPath = !string.IsNullOrWhiteSpace(work.CoverAssetPath) &&
+            File.Exists(work.CoverAssetPath);
+        if (!hasUsableCoverPath)
+        {
+            var coverAsset = work.Assets.FirstOrDefault(asset =>
+                asset.Kind == "cover_image" &&
+                !string.IsNullOrWhiteSpace(asset.Path) &&
+                File.Exists(asset.Path));
+            if (coverAsset is not null)
+            {
+                work.CoverAssetPath = coverAsset.Path;
+                hasUsableCoverPath = true;
+            }
+        }
+
+        if (!hasUsableCoverPath || string.IsNullOrWhiteSpace(work.CoverAssetPath))
+        {
+            return;
+        }
+
+        var hasCoverAsset = work.Assets.Any(asset =>
+            asset.Kind == "cover_image" &&
+            string.Equals(asset.Path, work.CoverAssetPath, StringComparison.OrdinalIgnoreCase));
+        if (hasCoverAsset)
+        {
+            return;
+        }
+
+        var nextCoverIndex = work.Assets.Count(asset => asset.Kind == "cover_image") + 1;
+        work.Assets.Add(LocalAssetFactory.Create(work, work.CoverAssetPath, "cover_image", nextCoverIndex));
     }
 
     private static void NormalizeTrack(LibraryTrack track)

@@ -10,6 +10,10 @@
     <Compile Include="..\desktop\Services\CoverArtService.cs" Link="Services\CoverArtService.cs" />
     <Compile Include="..\desktop\Services\DiscMetadataService.cs" Link="Services\DiscMetadataService.cs" />
     <Compile Include="..\desktop\Services\ExternalMetadataSearchService.cs" Link="Services\ExternalMetadataSearchService.cs" />
+    <Compile Include="..\desktop\Services\LocalAssetFactory.cs" Link="Services\LocalAssetFactory.cs" />
     <Compile Include="..\desktop\Services\LocalFileImportPlanner.cs" Link="Services\LocalFileImportPlanner.cs" />
+    <Compile Include="..\desktop\Models\LibraryModels.cs" Link="Models\LibraryModels.cs" />
+    <Compile Include="..\desktop\Services\StoreAudioImportClassifier.cs" Link="Services\StoreAudioImportClassifier.cs" />
+    <Compile Include="..\desktop\Services\StoreImportService.cs" Link="Services\StoreImportService.cs" />
   </ItemGroup>
 </Project>

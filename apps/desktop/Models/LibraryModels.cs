@@ -1,10 +1,14 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 
 namespace Audixa.Desktop.Models;
 
-public sealed class LibraryWork
+public sealed class LibraryWork : INotifyPropertyChanged
 {
+    private string? _coverAssetPath;
+
     public string Id { get; set; } = Guid.NewGuid().ToString("n");
     public string WorkTitle { get; set; } = "Untitled work";
     public string WorkKind { get; set; } = "other";
@@ -18,7 +22,22 @@ public sealed class LibraryWork
     public int? Year { get; set; }
     public DateTimeOffset ImportedAt { get; set; } = DateTimeOffset.Now;
     public string? SourceDrive { get; set; }
-    public string? CoverAssetPath { get; set; }
+    public string? CoverAssetPath
+    {
+        get => _coverAssetPath;
+        set
+        {
+            if (string.Equals(_coverAssetPath, value, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _coverAssetPath = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CoverAssetUri));
+            OnPropertyChanged(nameof(HasCoverAsset));
+        }
+    }
     public ObservableCollection<LibraryTrack> Tracks { get; set; } = [];
     public bool IsFavorite { get; set; }
     public int PlayCount { get; set; }
@@ -29,6 +48,8 @@ public sealed class LibraryWork
     public DateTimeOffset? LastSkippedAt { get; set; }
     public ObservableCollection<LibraryPlaybackEvent> PlaybackHistory { get; set; } = [];
     public ObservableCollection<LibraryBookmark> Bookmarks { get; set; } = [];
+
+    public event PropertyChangedEventHandler? PropertyChanged;
 
     [JsonIgnore]
     public string? CoverAssetUri => string.IsNullOrWhiteSpace(CoverAssetPath)
@@ -241,6 +262,11 @@ public sealed class LibraryWork
     private static bool ContainsDisplayAlias(IEnumerable<string> aliases, string value)
     {
         return aliases.Any(alias => string.Equals(alias, value, StringComparison.CurrentCultureIgnoreCase));
+    }
+
+    private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
     }
 
     public static string FormatDisplayTag(string tag)

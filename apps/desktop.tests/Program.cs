@@ -17,10 +17,24 @@ var tests = new (string Name, Func<Task> Body)[]
     ("Cover Art Archive service returns release and release group candidates", CoverArtServiceReturnsCoverCandidates),
     ("Cover Art Archive service downloads preferred cover bytes", CoverArtServiceDownloadsPreferredCoverBytes),
     ("Local file import keeps source titles and folder indexed import labels", () => RunSync(LocalFileImportKeepsSourceTitlesAndFolderIndexedImportLabels)),
-    ("Local file import uses source folder for root files", () => RunSync(LocalFileImportUsesSourceFolderForRootFiles))
+    ("Local file import uses source folder for root files", () => RunSync(LocalFileImportUsesSourceFolderForRootFiles)),
+    ("Store import classifier recognizes DLsite work URLs", () => RunSync(StoreImportClassifierRecognizesDlsiteWorkUrls)),
+    ("Store import classifier recognizes DMM work URLs", () => RunSync(StoreImportClassifierRecognizesDmmWorkUrls)),
+    ("DLsite audio export parser maps synthetic works to library metadata", () => RunSync(DlsiteAudioExportParserMapsSyntheticWorksToLibraryMetadata)),
+    ("Store audio export parser maps synthetic DMM works with deterministic ids", () => RunSync(StoreAudioExportParserMapsSyntheticDmmWorksWithDeterministicIds)),
+    ("Store audio import classifier deduplicates format variants", () => RunSync(StoreAudioImportClassifierDeduplicatesFormatVariants)),
+    ("Store audio import classifier reports duplicate reasons", () => RunSync(StoreAudioImportClassifierReportsDuplicateReasons)),
+    ("Store audio import classifier deduplicates store voice variants", () => RunSync(StoreAudioImportClassifierDeduplicatesStoreVoiceVariants)),
+    ("Store audio import classifier keeps bonus content separate", () => RunSync(StoreAudioImportClassifierKeepsBonusContentSeparate))
 };
 
-foreach (var test in tests)
+var activeTests = tests.AsEnumerable();
+if (Environment.GetEnvironmentVariable("AUDIXA_TEST_STORE_ZIPS") == "1")
+{
+    activeTests = activeTests.Append(("Store audio import classifier handles local store zips", () => RunSync(StoreAudioImportClassifierHandlesLocalStoreZips)));
+}
+
+foreach (var test in activeTests)
 {
     await test.Body();
     Console.WriteLine($"PASS {test.Name}");
@@ -649,6 +663,221 @@ static void LocalFileImportUsesSourceFolderForRootFiles()
     AssertEqual(2, plan[1].TrackNumber);
     AssertEqual("02_second", plan[1].Title);
     AssertEqual("Single Work_02", plan[1].ImportTitle);
+}
+
+static void StoreImportClassifierRecognizesDlsiteWorkUrls()
+{
+    var classified = StoreImportUrlClassifier.TryClassify(
+        new Uri("https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html?locale=ja_JP"),
+        out var reference);
+
+    AssertEqual(true, classified);
+    AssertEqual("dlsite", reference.SourceKind);
+    AssertEqual("RJ123456", reference.ExternalWorkId);
+    AssertEqual("https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html", reference.WorkUrl.AbsoluteUri.TrimEnd('/'));
+}
+
+static void StoreImportClassifierRecognizesDmmWorkUrls()
+{
+    var classified = StoreImportUrlClassifier.TryClassify(
+        new Uri("https://www.dmm.co.jp/dc/doujin/-/detail/=/cid=d_123456/?utm_source=test"),
+        out var reference);
+
+    AssertEqual(true, classified);
+    AssertEqual("dmm", reference.SourceKind);
+    AssertEqual("d_123456", reference.ExternalWorkId);
+    AssertEqual("https://www.dmm.co.jp/dc/doujin/-/detail/=/cid=d_123456/", reference.WorkUrl.AbsoluteUri);
+}
+
+static void DlsiteAudioExportParserMapsSyntheticWorksToLibraryMetadata()
+{
+    var metadata = DlsiteAudioExportParser.Parse("""
+        {
+          "sourceKind": "dlsite",
+          "works": [
+            {
+              "sourceKind": "dlsite",
+              "externalWorkId": "RJ123456",
+              "workUrl": "https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html",
+              "title": "Synthetic Audio Work",
+              "creators": [
+                { "id": "RG00001", "name": "Synthetic Circle", "role": "circle" }
+              ],
+              "workKind": "asmr",
+              "tags": ["dlsite", "asmr", "WAV"],
+              "releaseYear": 2026,
+              "coverImageUri": "https://img.example.test/RJ123456.jpg"
+            }
+          ]
+        }
+        """);
+
+    AssertEqual(1, metadata.Count);
+    AssertEqual("RJ123456", metadata[0].ExternalWorkId);
+    AssertEqual("Synthetic Audio Work", metadata[0].Title);
+    AssertEqual("Synthetic Circle", metadata[0].Creators[0].Name);
+
+    var work = DlsiteAudioExportParser.ToLibraryWork(metadata[0], DateTimeOffset.Parse("2026-07-04T00:00:00Z"));
+    AssertEqual("work_dlsite_rj123456", work.Id);
+    AssertEqual("track_dlsite_rj123456_001", DlsiteAudioExportParser.CreateLibraryTrackId("dlsite", "RJ123456", 1));
+    AssertEqual("dlsite", work.SourceKind);
+    AssertEqual("asmr", work.WorkKind);
+    AssertEqual("Synthetic Audio Work", work.WorkTitle);
+    AssertEqual("Synthetic Circle", work.CreatorName);
+    AssertEqual(2026, work.Year);
+    AssertEqual(true, work.SearchAliases.Contains("RJ123456"));
+    AssertEqual(true, work.Tags.Contains("dlsite"));
+}
+
+static void StoreAudioExportParserMapsSyntheticDmmWorksWithDeterministicIds()
+{
+    var metadata = DlsiteAudioExportParser.Parse("""
+        {
+          "sourceKind": "dmm",
+          "works": [
+            {
+              "sourceKind": "dmm",
+              "externalWorkId": "d_123456",
+              "workUrl": "https://www.dmm.co.jp/dc/doujin/-/detail/=/cid=d_123456/",
+              "title": "Synthetic DMM Audio Work",
+              "creators": [
+                { "name": "Synthetic Brand", "role": "circle" }
+              ],
+              "workKind": "asmr",
+              "tags": ["dmm", "asmr"],
+              "releaseYear": 2026
+            }
+          ]
+        }
+        """);
+
+    AssertEqual(1, metadata.Count);
+    var work = DlsiteAudioExportParser.ToLibraryWork(metadata[0], DateTimeOffset.Parse("2026-07-04T00:00:00Z"));
+    AssertEqual("work_dmm_d_123456", work.Id);
+    AssertEqual("track_dmm_d_123456_001", DlsiteAudioExportParser.CreateLibraryTrackId("dmm", "d_123456", 1));
+    AssertEqual("dmm", work.SourceKind);
+    AssertEqual("Synthetic DMM Audio Work", work.WorkTitle);
+}
+
+static void StoreAudioImportClassifierDeduplicatesFormatVariants()
+{
+    var selected = StoreAudioImportClassifier.SelectDistinctAudioSources([
+        StoreTrackImportSource.FromZipEntry("work.zip", "WAV/Track01.wav", "Track01.wav", 1_000_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "MP3/Track01.mp3", "Track01.mp3", 100_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "FLAC/Track02.flac", "Track02.flac", 600_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "MP3/Track02.mp3", "Track02.mp3", 90_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "SEなし/Track03.mp3", "Track03.mp3", 90_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "SEあり/Track03.mp3", "Track03.mp3", 95_000_000)
+    ]);
+
+    AssertEqual(3, selected.Count);
+    AssertEqual("MP3/Track01.mp3", selected[0].ZipEntryName);
+    AssertEqual("FLAC/Track02.flac", selected[1].ZipEntryName);
+    AssertEqual("SEあり/Track03.mp3", selected[2].ZipEntryName);
+}
+
+static void StoreAudioImportClassifierReportsDuplicateReasons()
+{
+    var classified = StoreAudioImportClassifier.ClassifyAudioSources([
+        StoreTrackImportSource.FromZipEntry("work.zip", "WAV/Track01.wav", "Track01.wav", 1_000_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "MP3/Track01.mp3", "Track01.mp3", 100_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "SEなし/Track02.mp3", "Track02.mp3", 90_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "SEあり/Track02.mp3", "Track02.mp3", 95_000_000)
+    ]);
+
+    AssertEqual(4, classified.Count);
+    AssertEqual(false, AssertNotNull(classified.FirstOrDefault(item => item.Source.ZipEntryName == "WAV/Track01.wav")).Selected);
+    AssertEqual("duplicate_format_variant", AssertNotNull(classified.FirstOrDefault(item => item.Source.ZipEntryName == "WAV/Track01.wav")).Reason);
+    AssertEqual(true, AssertNotNull(classified.FirstOrDefault(item => item.Source.ZipEntryName == "MP3/Track01.mp3")).Selected);
+    AssertEqual(false, AssertNotNull(classified.FirstOrDefault(item => item.Source.ZipEntryName == "SEなし/Track02.mp3")).Selected);
+    AssertEqual("duplicate_effect_variant", AssertNotNull(classified.FirstOrDefault(item => item.Source.ZipEntryName == "SEなし/Track02.mp3")).Reason);
+    AssertEqual(true, AssertNotNull(classified.FirstOrDefault(item => item.Source.ZipEntryName == "SEあり/Track02.mp3")).Selected);
+}
+
+static void StoreAudioImportClassifierDeduplicatesStoreVoiceVariants()
+{
+    var selected = StoreAudioImportClassifier.SelectDistinctAudioSources([
+        StoreTrackImportSource.FromZipEntry("work.zip", "flac/Track03.flac", "Track03.flac", 800_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "flac/Track03(効果音無し).flac", "Track03(効果音無し).flac", 790_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "flac/Track03(反転).flac", "Track03(反転).flac", 800_000_001),
+        StoreTrackImportSource.FromZipEntry("work.zip", "wav/Track04.wav", "Track04.wav", 1_000_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "wav/Track04_声のみver.wav", "Track04_声のみver.wav", 900_000_000)
+    ]);
+
+    AssertEqual(2, selected.Count);
+    AssertEqual("flac/Track03.flac", selected[0].ZipEntryName);
+    AssertEqual("wav/Track04.wav", selected[1].ZipEntryName);
+}
+
+static void StoreAudioImportClassifierKeepsBonusContentSeparate()
+{
+    var selected = StoreAudioImportClassifier.SelectDistinctAudioSources([
+        StoreTrackImportSource.FromZipEntry("work.zip", "wav/本編/01.wav", "01.wav", 1_000_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "mp3/本編/01.mp3", "01.mp3", 100_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "wav/特典/01.wav", "01.wav", 500_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "mp3/特典/01.mp3", "01.mp3", 50_000_000)
+    ]);
+
+    AssertEqual(2, selected.Count);
+    AssertEqual("mp3/本編/01.mp3", selected[0].ZipEntryName);
+    AssertEqual("mp3/特典/01.mp3", selected[1].ZipEntryName);
+}
+
+static void StoreAudioImportClassifierHandlesLocalStoreZips()
+{
+    var root = Environment.GetEnvironmentVariable("AUDIXA_STORE_BROWSER_ROOT");
+    if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+    {
+        throw new InvalidOperationException("AUDIXA_STORE_BROWSER_ROOT is required for local store ZIP classification.");
+    }
+
+    var zipPaths = Directory.EnumerateFiles(root, "*.zip", SearchOption.AllDirectories)
+        .Concat(Directory.Exists(@"G:\Audixa\manual-downloads")
+            ? Directory.EnumerateFiles(@"G:\Audixa\manual-downloads", "*.zip", SearchOption.AllDirectories)
+            : [])
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+    var zipCount = 0;
+    var audioCount = 0;
+    var selectedCount = 0;
+    var zeroSelectionCount = 0;
+    var suspiciousCount = 0;
+    var errorCount = 0;
+    foreach (var zipPath in zipPaths)
+    {
+        try
+        {
+            var sources = StoreAudioImportClassifier.ReadAudioEntriesFromZip(zipPath, IsStoreAudioTestFile);
+            var selected = StoreAudioImportClassifier.SelectDistinctAudioSources(sources);
+            zipCount++;
+            audioCount += sources.Count;
+            selectedCount += selected.Count;
+            if (sources.Count > 0 && selected.Count == 0)
+            {
+                zeroSelectionCount++;
+            }
+
+            if (sources.Count >= 10 && selected.Count <= Math.Max(1, sources.Count / 10))
+            {
+                suspiciousCount++;
+            }
+        }
+        catch
+        {
+            errorCount++;
+        }
+    }
+
+    Console.WriteLine($"STORE_ZIP_CLASSIFICATION zips={zipCount} audio={audioCount} selected={selectedCount} dropped={audioCount - selectedCount} zero={zeroSelectionCount} suspicious={suspiciousCount} errors={errorCount}");
+    AssertEqual(0, errorCount);
+    AssertEqual(0, zeroSelectionCount);
+    AssertEqual(0, suspiciousCount);
+}
+
+static bool IsStoreAudioTestFile(string path)
+{
+    return Path.GetExtension(path).ToLowerInvariant() is ".wav" or ".flac" or ".opus" or ".ogg" or ".mp3" or ".m4a" or ".aac" or ".wma";
 }
 
 static Task RunSync(Action action)

@@ -291,24 +291,97 @@
                         </StackPanel>
                     </Button>
                     <Button
+                        x:Name="StoreImportSidebarButton"
+                        Click="StoreImportButton_Click"
+                        Style="{StaticResource SidebarButtonStyle}">
+                        <Grid
+                            HorizontalAlignment="Stretch"
+                            ColumnSpacing="10"
+                            RowSpacing="2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <FontIcon FontSize="15" Glyph="&#xE8A5;" />
+                                <TextBlock
+                                    Grid.Column="1"
+                                    Text="DMM/DLsite"
+                                    TextTrimming="CharacterEllipsis"
+                                    TextWrapping="NoWrap" />
+                            <TextBlock
+                                x:Name="StoreImportProgressText"
+                                Grid.Row="1"
+                                Grid.Column="1"
+                                HorizontalAlignment="Stretch"
+                                FontSize="12"
+                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                Text="0/0"
+                                TextTrimming="CharacterEllipsis"
+                                TextWrapping="NoWrap"
+                                Visibility="Collapsed" />
+                        </Grid>
+                    </Button>
+                    <Grid
+                        Margin="20,0,14,6"
+                        ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon
+                            VerticalAlignment="Center"
+                            FontSize="13"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Glyph="&#xE7B8;" />
+                        <TextBlock
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="ストア作品"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="NoWrap" />
+                        <ToggleSwitch
+                            x:Name="ShowStoreWorksSwitch"
+                            Grid.Column="2"
+                            MinWidth="0"
+                            OffContent=""
+                            OnContent=""
+                            Toggled="ShowStoreWorksSwitch_Toggled" />
+                    </Grid>
+                    <Button
                         x:Name="SyncSidebarButton"
                         Click="SyncButton_Click"
                         Style="{StaticResource SidebarButtonStyle}">
-                        <Grid ColumnSpacing="10">
+                        <Grid
+                            HorizontalAlignment="Stretch"
+                            ColumnSpacing="10"
+                            RowSpacing="2">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
                             <FontIcon FontSize="15" Glyph="&#xE895;" />
                             <TextBlock Grid.Column="1" Text="同期" />
                             <TextBlock
                                 x:Name="SyncProgressText"
-                                Grid.Column="3"
+                                Grid.Row="1"
+                                Grid.Column="1"
+                                HorizontalAlignment="Stretch"
                                 FontSize="12"
                                 Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
                                 Text="0/0"
+                                TextTrimming="CharacterEllipsis"
+                                TextWrapping="NoWrap"
                                 Visibility="Collapsed" />
                         </Grid>
                     </Button>
@@ -1036,6 +1109,14 @@
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 Text="ワークまたはトラックを選択"
                                 TextTrimming="CharacterEllipsis" />
+                            <HyperlinkButton
+                                x:Name="NowPlayingSourceLinkButton"
+                                Margin="-10,0,0,0"
+                                Padding="10,0"
+                                Click="NowPlayingSourceLinkButton_Click"
+                                Content="作品ページ"
+                                FontSize="12"
+                                Visibility="Collapsed" />
                         </StackPanel>
                     </Grid>
 
