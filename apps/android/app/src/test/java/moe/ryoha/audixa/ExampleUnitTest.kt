@@ -1,6 +1,8 @@
 package moe.ryoha.audixa
 
 import moe.ryoha.audixa.data.TrackEntity
+import moe.ryoha.audixa.sonos.SonosTransportState
+import moe.ryoha.audixa.sonos.shouldAdvanceSonosQueue
 import org.junit.Test
 
 import org.junit.Assert.*
@@ -73,6 +75,48 @@ class ExampleUnitTest {
         )
 
         assertEquals(listOf("current", "a", "b"), reordered.map { it.id })
+    }
+
+    @Test
+    fun sonosCompletion_advancesWhenStoppedAtEndReportsResetPosition() {
+        val shouldAdvance = shouldAdvanceSonosQueue(
+            transportState = SonosTransportState.Stopped,
+            wasPlayingLocally = true,
+            hasObservedActiveTransport = true,
+            reportedPositionMs = 0L,
+            estimatedPositionMs = 180_000L,
+            durationMs = 180_000L
+        )
+
+        assertTrue(shouldAdvance)
+    }
+
+    @Test
+    fun sonosCompletion_doesNotAdvanceWhenStoppedBeforeEnd() {
+        val shouldAdvance = shouldAdvanceSonosQueue(
+            transportState = SonosTransportState.Stopped,
+            wasPlayingLocally = true,
+            hasObservedActiveTransport = true,
+            reportedPositionMs = 0L,
+            estimatedPositionMs = 45_000L,
+            durationMs = 180_000L
+        )
+
+        assertFalse(shouldAdvance)
+    }
+
+    @Test
+    fun sonosCompletion_prefersReportedActivePositionOverLocalEstimate() {
+        val shouldAdvance = shouldAdvanceSonosQueue(
+            transportState = SonosTransportState.Playing,
+            wasPlayingLocally = true,
+            hasObservedActiveTransport = true,
+            reportedPositionMs = 30_000L,
+            estimatedPositionMs = 180_000L,
+            durationMs = 180_000L
+        )
+
+        assertFalse(shouldAdvance)
     }
 
     private fun tracks(vararg ids: String): List<TrackEntity> {

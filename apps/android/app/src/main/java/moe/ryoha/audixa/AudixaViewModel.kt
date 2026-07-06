@@ -58,6 +58,8 @@ import moe.ryoha.audixa.sonos.SonosDiscovery
 import moe.ryoha.audixa.sonos.SonosLocalMediaServer
 import moe.ryoha.audixa.sonos.SonosTrackMetadata
 import moe.ryoha.audixa.sonos.SonosTransportState
+import moe.ryoha.audixa.sonos.effectiveSonosProgressPosition
+import moe.ryoha.audixa.sonos.shouldAdvanceSonosQueue
 
 enum class LibraryFilter(val label: String, val collectionId: String) {
     Recent("最近追加", "recent"),
@@ -1990,21 +1992,31 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                         .onFailure { Log.w("AudixaSonos", "Could not poll Sonos playback state", it) }
                         .getOrNull()
                 }
+                val estimatedPosition = currentSonosPosition()
+                val wasPlayingLocally = sonosIsPlaying
                 if (snapshot?.transportState?.isActive == true) {
                     hasObservedActiveTransport = true
                 }
+                val duration = snapshot?.durationMs?.takeIf { it > 0L }
+                    ?: track.durationMs.takeIf { it > 0L }
+                val shouldAdvance = shouldAdvanceSonosQueue(
+                    transportState = snapshot?.transportState,
+                    wasPlayingLocally = wasPlayingLocally,
+                    hasObservedActiveTransport = hasObservedActiveTransport,
+                    reportedPositionMs = snapshot?.positionMs,
+                    estimatedPositionMs = estimatedPosition,
+                    durationMs = duration
+                )
                 if (snapshot != null) {
                     applySonosPlaybackSnapshot(snapshot.transportState, snapshot.positionMs)
                 }
-                val position = snapshot?.positionMs ?: currentSonosPosition()
-                val duration = snapshot?.durationMs?.takeIf { it > 0L }
-                    ?: track.durationMs.takeIf { it > 0L }
+                val position = effectiveSonosProgressPosition(
+                    transportState = snapshot?.transportState,
+                    reportedPositionMs = snapshot?.positionMs,
+                    estimatedPositionMs = estimatedPosition
+                )
                 updateCurrentPlaybackPosition(position)
-                val reachedEnd = duration != null && position >= duration - 1_000L
-                val stoppedAtEnd = snapshot?.transportState == SonosTransportState.Stopped &&
-                    hasObservedActiveTransport &&
-                    reachedEnd
-                if ((sonosIsPlaying && reachedEnd) || stoppedAtEnd) {
+                if (shouldAdvance) {
                     handlePlaybackCompleted(
                         trackId = track.id,
                         positionMs = duration ?: position,
