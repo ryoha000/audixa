@@ -3303,13 +3303,26 @@ private fun WorkDetailScreen(
 ) {
     val id = workId ?: return
     val workRow = state.workRows.firstOrNull { it.work.id == id }
+        ?: state.selectedCreatorWorks.firstOrNull { it.work.id == id }
     val work = workRow?.work
-    val tracks = if (state.selectedWorkId == id) state.tracks.map { it.track } else emptyList()
+    val isSelectedWorkLoaded = state.selectedWorkId == id
+    val tracks = if (isSelectedWorkLoaded) {
+        state.tracks.map { it.track }
+    } else {
+        state.trackRows
+            .map { it.track }
+            .filter { it.workId == id }
+    }
     val context = LocalContext.current
     val hasCoverAsset = remember(context, id) { context.hasWorkCoverAsset(id) }
     val coverSize = if (hasCoverAsset) 108.dp else 78.dp
-    val headerCreatorLabel = state.selectedWorkCreators.creatorLabel().ifBlank { work?.title ?: "ワーク" }
-    val headerCreator = state.selectedWorkCreators.firstOrNull()
+    val workCreatorLabel = if (isSelectedWorkLoaded) {
+        state.selectedWorkCreators.creatorLabel()
+    } else {
+        state.creatorLabelsByWorkId[id].orEmpty()
+    }
+    val headerCreatorLabel = workCreatorLabel.ifBlank { work?.title.orEmpty() }
+    val headerCreator = if (isSelectedWorkLoaded) state.selectedWorkCreators.firstOrNull() else null
     val totalDurationMs = tracks.sumOf { it.durationMs }.takeIf { it > 0 } ?: workRow?.totalDurationHint() ?: 0L
     val canPlay = (work?.trackCount ?: tracks.size) > 0
     val displayTags = work
@@ -3346,117 +3359,125 @@ private fun WorkDetailScreen(
                 IconButton(onClick = onBack, modifier = Modifier.size(42.dp)) {
                     Icon(Icons.Filled.ArrowBack, contentDescription = "戻る", tint = AudixaInk)
                 }
-                Text(
-                    headerCreatorLabel,
-                    modifier = if (headerCreator != null) {
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onOpenCreatorDetail(headerCreator.id) }
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                    } else {
-                        Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                    },
-                    color = AudixaInk,
-                    style = MaterialTheme.typography.titleMedium,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (headerCreatorLabel.isBlank()) {
+                    Spacer(modifier = Modifier.weight(1f))
+                } else {
+                    Text(
+                        headerCreatorLabel,
+                        modifier = if (headerCreator != null) {
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenCreatorDetail(headerCreator.id) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                        } else {
+                            Modifier
+                                .weight(1f)
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                        },
+                        color = AudixaInk,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 IconButton(onClick = { onEditWork(id) }, modifier = Modifier.size(42.dp)) {
                     Icon(Icons.Filled.Edit, contentDescription = "編集", tint = AudixaInk)
                 }
             }
         }
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(AudixaSurface)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CoverArt(
-                    title = work?.title ?: "Audixa",
-                    workId = id,
-                    fallbackText = compactCoverFallbackLabel(work?.kindLabel(), 72),
-                    modifier = Modifier.size(coverSize),
-                    large = true,
-                    cornerRadius = 14.dp
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+        if (work != null) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AudixaSurface)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        work?.title ?: "ワークを読み込み中",
-                        color = AudixaInk,
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                    CoverArt(
+                        title = work.title,
+                        workId = id,
+                        fallbackText = compactCoverFallbackLabel(work.kindLabel(), 72),
+                        modifier = Modifier.size(coverSize),
+                        large = true,
+                        cornerRadius = 14.dp
                     )
-                    val subtitle = listOfNotNull(
-                        work?.originalTitle,
-                        work?.kindLabel()
-                    ).joinToString("  •  ")
-                    if (subtitle.isNotBlank()) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Text(
-                            subtitle,
-                            color = AudixaMuted,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
+                            work.title,
+                            color = AudixaInk,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
-                    if (totalDurationMs > 0) {
-                        Text(
-                            formatDuration(totalDurationMs),
-                            color = AudixaMuted,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                    if (displayTags.isNotEmpty()) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            displayTags.forEach { tag -> Capsule(tag.displayLabel) }
+                        val subtitle = listOfNotNull(
+                            work.originalTitle,
+                            work.kindLabel()
+                        ).joinToString("  •  ")
+                        if (subtitle.isNotBlank()) {
+                            Text(
+                                subtitle,
+                                color = AudixaMuted,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (totalDurationMs > 0) {
+                            Text(
+                                formatDuration(totalDurationMs),
+                                color = AudixaMuted,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        if (displayTags.isNotEmpty()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                displayTags.forEach { tag -> Capsule(tag.displayLabel) }
+                            }
                         }
                     }
                 }
             }
         }
-        item {
-            WorkDetailTrackHeader(
-                count = tracks.size,
-                canPlay = canPlay,
-                onPlay = { onPlayWork(id) }
-            )
-        }
-        if (tracks.isEmpty()) {
+        if (tracks.isNotEmpty() || (work != null && isSelectedWorkLoaded)) {
             item {
-                Box(modifier = Modifier.padding(horizontal = 24.dp)) {
-                    EmptyState(
-                        title = if (work == null) "ワークを読み込み中" else "トラックがありません",
-                        body = if (work == null) "ワーク情報を読み込んでいます。" else "このワークには再生できるトラックがありません。"
+                WorkDetailTrackHeader(
+                    count = tracks.size,
+                    canPlay = canPlay,
+                    onPlay = { onPlayWork(id) }
+                )
+            }
+            if (tracks.isEmpty() && isSelectedWorkLoaded) {
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 24.dp)) {
+                        EmptyState(
+                            title = "トラックがありません",
+                            body = "このワークには再生できるトラックがありません。"
+                        )
+                    }
+                }
+            } else {
+                items(tracks, key = { it.id }) { track ->
+                    val isCurrentTrack = track.id == state.nowPlayingTrackId
+                    WorkDetailTrackRow(
+                        track = track,
+                        isCurrentTrack = isCurrentTrack,
+                        isPlaying = isCurrentTrack && state.isPlaying,
+                        onPause = onPauseSave,
+                        onPlay = { onPlayTrack(track) }
                     )
                 }
-            }
-        } else {
-            items(tracks, key = { it.id }) { track ->
-                val isCurrentTrack = track.id == state.nowPlayingTrackId
-                WorkDetailTrackRow(
-                    track = track,
-                    isCurrentTrack = isCurrentTrack,
-                    isPlaying = isCurrentTrack && state.isPlaying,
-                    onPause = onPauseSave,
-                    onPlay = { onPlayTrack(track) }
-                )
             }
         }
     }
