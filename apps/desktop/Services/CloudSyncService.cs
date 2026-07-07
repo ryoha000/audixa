@@ -17,12 +17,19 @@ public sealed record CloudSyncWorkPlanItem(
 
 public sealed record CloudSyncDeletedWorkPlanItem(string WorkId);
 
+public sealed record CloudSyncBlockedWorkPlanItem(
+    LibraryWork Work,
+    string WorkId,
+    string Reason);
+
 public sealed record CloudSyncPlan(
     IReadOnlyList<CloudSyncWorkPlanItem> Works,
     IReadOnlyList<CloudSyncDeletedWorkPlanItem> DeletedWorks,
+    IReadOnlyList<CloudSyncBlockedWorkPlanItem> BlockedWorks,
     bool CleanupLegacyDriveLayout = true)
 {
     public int TotalItems => Works.Count + DeletedWorks.Count + (CleanupLegacyDriveLayout ? 1 : 0);
+    public bool HasSkippedWorks => BlockedWorks.Count > 0;
 }
 
 public sealed record CloudSyncProgress(
@@ -65,23 +72,51 @@ public sealed class CloudSyncService
             ["localWorkCount"] = works.Count
         });
         var syncState = await LoadSyncStateAsync(cancellationToken);
-        var workList = works
+        var workItems = works
             .Select(work =>
             {
                 var workId = GetWorkId(work);
+                if (work.Tracks.Count == 0)
+                {
+                    return new
+                    {
+                        Sync = (CloudSyncWorkPlanItem?)null,
+                        Blocked = (CloudSyncBlockedWorkPlanItem?)new CloudSyncBlockedWorkPlanItem(
+                            work,
+                            workId,
+                            "トラックがないため同期できません。DMM/DLsite候補の場合は音声をダウンロードしてから同期してください。")
+                    };
+                }
+
                 var signature = ComputeWorkSignature(work);
                 var hasPreviousSignature = syncState.WorkSignatures.TryGetValue(workId, out var previousSignature);
                 if (hasPreviousSignature && string.Equals(previousSignature, signature, StringComparison.Ordinal))
                 {
-                    return null;
+                    return new
+                    {
+                        Sync = (CloudSyncWorkPlanItem?)null,
+                        Blocked = (CloudSyncBlockedWorkPlanItem?)null
+                    };
                 }
 
                 var actionLabel = hasPreviousSignature ? "変更を送信" : "確認送信";
                 var reason = hasPreviousSignature
                     ? "前回同期後にワーク情報、トラック、またはアセットが変わっています。"
                     : "このPCの同期履歴に未記録です。今回送ると、次回から未変更なら表示しません。";
-                return new CloudSyncWorkPlanItem(work, workId, signature, actionLabel, reason);
+                return new
+                {
+                    Sync = (CloudSyncWorkPlanItem?)new CloudSyncWorkPlanItem(work, workId, signature, actionLabel, reason),
+                    Blocked = (CloudSyncBlockedWorkPlanItem?)null
+                };
             })
+            .ToList();
+        var workList = workItems
+            .Select(item => item.Sync)
+            .Where(item => item is not null)
+            .Select(item => item!)
+            .ToList();
+        var blockedWorks = workItems
+            .Select(item => item.Blocked)
             .Where(item => item is not null)
             .Select(item => item!)
             .ToList();
@@ -98,11 +133,12 @@ public sealed class CloudSyncService
             .Select(id => new CloudSyncDeletedWorkPlanItem(id))
             .ToList();
 
-        var plan = new CloudSyncPlan(workList, deleted);
+        var plan = new CloudSyncPlan(workList, deleted, blockedWorks);
         AppLog.Info("Cloud sync plan creation completed", new Dictionary<string, object?>
         {
             ["localWorkCount"] = works.Count,
             ["uploadWorkCount"] = plan.Works.Count,
+            ["blockedWorkCount"] = plan.BlockedWorks.Count,
             ["deletedWorkCount"] = plan.DeletedWorks.Count,
             ["totalItems"] = plan.TotalItems
         });
@@ -118,6 +154,7 @@ public sealed class CloudSyncService
         AppLog.Info("Cloud sync started", new Dictionary<string, object?>
         {
             ["workCount"] = plan.Works.Count,
+            ["blockedWorkCount"] = plan.BlockedWorks.Count,
             ["deletedWorkCount"] = plan.DeletedWorks.Count,
             ["cleanupLegacyDriveLayout"] = plan.CleanupLegacyDriveLayout,
             ["totalItems"] = plan.TotalItems
@@ -301,6 +338,7 @@ public sealed class CloudSyncService
         });
         NormalizeLocalWork(work);
         var workId = GetWorkId(work);
+        ValidateSyncableWork(work, workId);
         var assets = new List<AssetPayload>();
         var tracks = new List<TrackPayload>();
         var assetProgress = new InlineProgress<string>(detail => progress?.Report(new CloudSyncProgress(
@@ -565,7 +603,11 @@ public sealed class CloudSyncService
             new { deviceName = Environment.MachineName, platform = "desktop" },
             SerializerOptions,
             cancellationToken);
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+        {
+            await ThrowWorkerRequestFailedAsync(response, HttpMethod.Post, "/v1/devices/register", cancellationToken);
+        }
+
         var registration = await response.Content.ReadFromJsonAsync<DeviceRegistrationResponse>(SerializerOptions, cancellationToken);
         if (registration is null || string.IsNullOrWhiteSpace(registration.DeviceToken))
         {
@@ -615,7 +657,58 @@ public sealed class CloudSyncService
             ["path"] = path,
             ["statusCode"] = (int)response.StatusCode
         });
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+        {
+            await ThrowWorkerRequestFailedAsync(response, method, path, cancellationToken);
+        }
+    }
+
+    private static async Task ThrowWorkerRequestFailedAsync(
+        HttpResponseMessage response,
+        HttpMethod method,
+        string path,
+        CancellationToken cancellationToken)
+    {
+        var detail = await ReadWorkerErrorDetailAsync(response, cancellationToken);
+        AppLog.Error("Worker API request failed", null, new Dictionary<string, object?>
+        {
+            ["method"] = method.Method,
+            ["path"] = path,
+            ["statusCode"] = (int)response.StatusCode,
+            ["errorCode"] = detail.Code,
+            ["errorMessage"] = detail.Message
+        });
+        var statusText = $"{(int)response.StatusCode} {response.ReasonPhrase}".Trim();
+        var message = string.IsNullOrWhiteSpace(detail.Message)
+            ? $"Worker API request failed: {statusText} ({method.Method} {path})."
+            : $"Worker API request failed: {statusText} ({method.Method} {path}). {detail.Code}: {detail.Message}";
+        throw new HttpRequestException(message, null, response.StatusCode);
+    }
+
+    private static async Task<WorkerErrorDetail> ReadWorkerErrorDetailAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return new WorkerErrorDetail("", "");
+        }
+
+        try
+        {
+            var error = JsonSerializer.Deserialize<WorkerErrorResponse>(body, SerializerOptions)?.Error;
+            if (error is not null && !string.IsNullOrWhiteSpace(error.Message))
+            {
+                return new WorkerErrorDetail(error.Code ?? "worker_error", error.Message);
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        var trimmed = body.Trim();
+        return new WorkerErrorDetail("worker_error", trimmed.Length <= 500 ? trimmed : trimmed[..500]);
     }
 
     private static string DeviceTokenPath()
@@ -719,10 +812,29 @@ public sealed class CloudSyncService
         work.WorkKind = NormalizeWorkKind(work.WorkKind);
         work.SourceKind = NormalizeSourceKind(work.SourceKind);
         work.WorkTitle = string.IsNullOrWhiteSpace(work.WorkTitle) ? "Untitled work" : work.WorkTitle.Trim();
+        if (work.Year is <= 0)
+        {
+            AppLog.Warn("Invalid optional release year omitted from sync payload", new Dictionary<string, object?>
+            {
+                ["workId"] = GetWorkId(work),
+                ["workTitle"] = work.WorkTitle,
+                ["year"] = work.Year
+            });
+            work.Year = null;
+        }
+
         foreach (var creator in work.Creators)
         {
             creator.Id = EnsureCreatorId(creator.Id);
             creator.Name = string.IsNullOrWhiteSpace(creator.Name) ? "Unknown creator" : creator.Name.Trim();
+        }
+    }
+
+    private static void ValidateSyncableWork(LibraryWork work, string workId)
+    {
+        if (work.Tracks.Count == 0)
+        {
+            throw new InvalidOperationException($"同期できないワークです: {work.WorkTitle} ({workId})\nトラックがないためWorkerへ送信できません。DMM/DLsite候補の場合は音声をダウンロードしてから同期してください。");
         }
     }
 
@@ -832,6 +944,9 @@ public sealed class CloudSyncService
 
     private sealed record DeviceRegistrationResponse(string DeviceId, string DeviceToken);
     private sealed record DeviceTokenFile(string DeviceId, string DeviceToken);
+    private sealed record WorkerErrorResponse(WorkerError? Error);
+    private sealed record WorkerError(string? Code, string? Message);
+    private sealed record WorkerErrorDetail(string Code, string Message);
     private sealed record TrackAssetUpload(LibraryTrack Track, LibraryAsset Asset, string TrackId);
     private sealed record SyncStateFile
     {

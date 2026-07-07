@@ -513,6 +513,7 @@ public sealed partial class MainPage : Page
             AppLog.Info("Sync plan created", new Dictionary<string, object?>
             {
                 ["workCount"] = plan.Works.Count,
+                ["blockedWorkCount"] = plan.BlockedWorks.Count,
                 ["deletedWorkCount"] = plan.DeletedWorks.Count,
                 ["cleanupLegacyDriveLayout"] = plan.CleanupLegacyDriveLayout,
                 ["totalItems"] = plan.TotalItems
@@ -6240,18 +6241,22 @@ public sealed partial class MainPage : Page
         var summary = new StackPanel { Spacing = 4 };
         summary.Children.Add(new TextBlock
         {
-            Text = plan.TotalItems == 0 ? "同期対象はありません" : $"{plan.TotalItems} 件を同期します",
+            Text = plan.HasSkippedWorks
+                ? $"{plan.TotalItems} 件を同期し、{plan.BlockedWorks.Count} 件をスキップします"
+                : plan.TotalItems == 0 ? "同期対象はありません" : $"{plan.TotalItems} 件を同期します",
             FontSize = 18,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
         });
         summary.Children.Add(new TextBlock
         {
-            Text = $"送信 {plan.Works.Count} 件 / クラウド削除 {plan.DeletedWorks.Count} 件",
+            Text = $"送信 {plan.Works.Count} 件 / クラウド削除 {plan.DeletedWorks.Count} 件 / 要確認 {plan.BlockedWorks.Count} 件",
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         });
         summary.Children.Add(new TextBlock
         {
-            Text = "送信はWorkerへワーク情報を反映し、未アップロードの音声・カバーだけGoogle Driveへアップロードします。クラウド削除は、このPCに残っている削除記録をWorkerへ通知します。",
+            Text = plan.HasSkippedWorks
+                ? "スキップ対象はWorkerへ送信しません。同期可能なワーク、削除記録、Drive整理だけを実行します。"
+                : "送信はWorkerへワーク情報を反映し、未アップロードの音声・カバーだけGoogle Driveへアップロードします。クラウド削除は、このPCに残っている削除記録をWorkerへ通知します。",
             FontSize = 12,
             Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
             TextWrapping = TextWrapping.WrapWholeWords
@@ -6361,8 +6366,8 @@ public sealed partial class MainPage : Page
         try
         {
             UpdateSyncProgressDialogContent();
-            var result = await ShowAppDialogAsync("同期の進捗", content, "", "", _isSyncing ? "中断" : "閉じる", 760);
-            if (_isSyncing && result == AppDialogResult.Close)
+            var result = await ShowAppDialogAsync("同期の進捗", content, "", _isSyncing ? "中断" : "", "閉じる", 760);
+            if (_isSyncing && result == AppDialogResult.Secondary)
             {
                 _activeSyncCancellation?.Cancel();
                 SetStatus("同期を中断しています");
@@ -7331,6 +7336,10 @@ public sealed partial class MainPage : Page
     private static IReadOnlyList<SyncPlanRow> CreateSyncPlanRows(CloudSyncPlan plan)
     {
         var rows = new List<SyncPlanRow>();
+        rows.AddRange(plan.BlockedWorks.Select(item => new SyncPlanRow(
+            "スキップ",
+            item.Work.WorkTitle,
+            $"{item.Reason} / {item.WorkId}")));
         rows.AddRange(plan.Works.Select(item => new SyncPlanRow(
             item.ActionLabel,
             item.Work.WorkTitle,
