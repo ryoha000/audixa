@@ -284,8 +284,7 @@ private enum class ActiveDialog {
     Theme,
     ListDensity,
     ArtworkSize,
-    PlayerActions,
-    SonosOutput
+    PlayerActions
 }
 
 @Composable
@@ -460,6 +459,7 @@ private fun AudixaHomeContent(
     var activeDialogName by rememberSaveable { mutableStateOf(ActiveDialog.None.name) }
     var actionWorkId by rememberSaveable { mutableStateOf<String?>(null) }
     var actionTrackId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showSonosOutputSheet by rememberSaveable { mutableStateOf(false) }
     var miniPlayerCoverBounds by remember { mutableStateOf<Rect?>(null) }
     var playerCoverBounds by remember { mutableStateOf<Rect?>(null) }
     var coverArtTransition by remember { mutableStateOf<CoverArtTransition?>(null) }
@@ -514,6 +514,11 @@ private fun AudixaHomeContent(
             pendingCoverTransitionToPlayer = true
         }
         showPlayer = true
+    }
+    val openSonosOutputSheet = {
+        onDiscoverSonosDevices()
+        activeDialogName = ActiveDialog.None.name
+        showSonosOutputSheet = true
     }
     val openPlayerForUserPlayback = {
         if (!showPlayer) {
@@ -578,9 +583,6 @@ private fun AudixaHomeContent(
         onSleepTimer = onSleepTimer,
         onSetSkipInterval = onSetSkipInterval,
         onSetPlaybackSpeed = onSetPlaybackSpeed,
-        onDiscoverSonosDevices = onDiscoverSonosDevices,
-        onSelectSonosDevice = onSelectSonosDevice,
-        onSetPlaybackOutput = onSetPlaybackOutput,
         onSetThemeMode = onSetThemeMode,
         onSetListDensity = onSetListDensity,
         onSetArtworkSize = onSetArtworkSize
@@ -605,6 +607,7 @@ private fun AudixaHomeContent(
                             onOpenPlayer = openPlayerFromMini,
                             onPauseSave = onPauseSave,
                             onResumePlayback = resumePlaybackAndOpenPlayer,
+                            onOpenSonosOutput = openSonosOutputSheet,
                             onCoverBoundsChanged = { miniPlayerCoverBounds = it },
                             hideCover = coverArtTransition != null
                         )
@@ -622,8 +625,6 @@ private fun AudixaHomeContent(
                     driveAccountEmail = driveAccountEmail,
                     onConnectDrive = onConnectDrive,
                     onOpenDialog = { activeDialogName = it.name },
-                    onDiscoverSonosDevices = onDiscoverSonosDevices,
-                    onSetPlaybackOutput = onSetPlaybackOutput,
                     onSetExplicitContent = onSetExplicitContent,
                     onSetAutoUpdateMetadata = onSetAutoUpdateMetadata
                 )
@@ -692,6 +693,7 @@ private fun AudixaHomeContent(
                             onOpenPlayer = openPlayerFromMini,
                             onPauseSave = onPauseSave,
                             onResumePlayback = resumePlaybackAndOpenPlayer,
+                            onOpenSonosOutput = openSonosOutputSheet,
                             onCoverBoundsChanged = { miniPlayerCoverBounds = it },
                             hideCover = coverArtTransition != null
                         )
@@ -736,6 +738,7 @@ private fun AudixaHomeContent(
                             onOpenPlayer = openPlayerFromMini,
                             onPauseSave = onPauseSave,
                             onResumePlayback = resumePlaybackAndOpenPlayer,
+                            onOpenSonosOutput = openSonosOutputSheet,
                             onCoverBoundsChanged = { miniPlayerCoverBounds = it },
                             hideCover = coverArtTransition != null
                         )
@@ -774,6 +777,7 @@ private fun AudixaHomeContent(
                         onOpenPlayer = openPlayerFromMini,
                         onPauseSave = onPauseSave,
                         onResumePlayback = resumePlaybackAndOpenPlayer,
+                        onOpenSonosOutput = openSonosOutputSheet,
                         onCoverBoundsChanged = { miniPlayerCoverBounds = it },
                         hideCover = coverArtTransition != null
                     )
@@ -830,6 +834,16 @@ private fun AudixaHomeContent(
     }
 
     ContentBehindPlayer()
+
+    if (showSonosOutputSheet) {
+        SonosOutputBottomSheet(
+            state = playerState,
+            onDismiss = { showSonosOutputSheet = false },
+            onDiscoverSonosDevices = onDiscoverSonosDevices,
+            onSelectSonosDevice = onSelectSonosDevice,
+            onSetPlaybackOutput = onSetPlaybackOutput
+        )
+    }
 
     if (showPlayer && playerState.nowPlayingTrack != null) {
         BackHandler {
@@ -900,9 +914,6 @@ private fun AudixaDialogs(
     onSleepTimer: (Int?) -> Unit,
     onSetSkipInterval: (Int) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
-    onDiscoverSonosDevices: () -> Unit,
-    onSelectSonosDevice: (SonosDevice) -> Unit,
-    onSetPlaybackOutput: (PlaybackOutput) -> Unit,
     onSetThemeMode: (String) -> Unit,
     onSetListDensity: (String) -> Unit,
     onSetArtworkSize: (String) -> Unit
@@ -992,27 +1003,6 @@ private fun AudixaDialogs(
             onSelect = onSetArtworkSize,
             onClose = onClose
         )
-        ActiveDialog.SonosOutput -> ActionDialog("Sonos", onClose) {
-            DialogAction("再探索", enabled = !state.isSonosDiscovering) {
-                onDiscoverSonosDevices()
-            }
-            DialogAction("この端末", enabled = state.playbackOutput != PlaybackOutput.Device) {
-                onSetPlaybackOutput(PlaybackOutput.Device)
-                onClose()
-            }
-            if (state.sonosDevices.isEmpty()) {
-                DialogAction(if (state.isSonosDiscovering) "探索中" else "見つかりません", enabled = false) {}
-            } else {
-                state.sonosDevices.forEach { device ->
-                    DialogAction(
-                        text = if (state.selectedSonosDevice?.host == device.host) "✓ ${device.displayName}" else device.displayName
-                    ) {
-                        onSelectSonosDevice(device)
-                        onClose()
-                    }
-                }
-            }
-        }
         ActiveDialog.PlayerActions -> ActionDialog(
             when {
                 actionWork != null -> "ワーク操作"
@@ -3688,8 +3678,6 @@ private fun SettingsScreen(
     driveAccountEmail: String?,
     onConnectDrive: () -> Unit,
     onOpenDialog: (ActiveDialog) -> Unit,
-    onDiscoverSonosDevices: () -> Unit,
-    onSetPlaybackOutput: (PlaybackOutput) -> Unit,
     onSetExplicitContent: (Boolean) -> Unit,
     onSetAutoUpdateMetadata: (Boolean) -> Unit
 ) {
@@ -3759,31 +3747,6 @@ private fun SettingsScreen(
                 SettingsLine("スキップ", "${state.preferences.skipIntervalSeconds} 秒", onClick = { onOpenDialog(ActiveDialog.SkipInterval) })
                 SettingsLine("速度", "%.2f×".format(state.preferences.playbackSpeed), onClick = { onOpenDialog(ActiveDialog.PlaybackSpeed) })
                 SettingsLine("スリープ", state.sleepTimerMinutes?.let { "$it 分" } ?: "オフ", onClick = { onOpenDialog(ActiveDialog.SleepTimer) })
-            }
-        }
-        item {
-            SettingsCard(compact = true) {
-                SettingsHeaderRow(
-                    icon = Icons.Filled.Speaker,
-                    title = "Sonos",
-                    detail = state.selectedSonosDevice?.displayName ?: if (state.isSonosDiscovering) "探索中" else "未選択"
-                )
-                SettingsSwitchLine(
-                    "Sonosで再生",
-                    state.playbackOutput == PlaybackOutput.Sonos,
-                    onCheckedChange = { enabled ->
-                        onSetPlaybackOutput(if (enabled) PlaybackOutput.Sonos else PlaybackOutput.Device)
-                        if (enabled) onDiscoverSonosDevices()
-                    }
-                )
-                SettingsLine(
-                    "再生先",
-                    state.selectedSonosDevice?.displayName ?: if (state.isSonosDiscovering) "探索中" else "探索",
-                    onClick = {
-                        onDiscoverSonosDevices()
-                        onOpenDialog(ActiveDialog.SonosOutput)
-                    }
-                )
             }
         }
         item {
@@ -4105,12 +4068,195 @@ private fun NowPlayingScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SonosOutputBottomSheet(
+    state: AudixaUiState,
+    onDismiss: () -> Unit,
+    onDiscoverSonosDevices: () -> Unit,
+    onSelectSonosDevice: (SonosDevice) -> Unit,
+    onSetPlaybackOutput: (PlaybackOutput) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val selectedDevice = state.selectedSonosDevice
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.background,
+        contentColor = AudixaInk,
+        tonalElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 24.dp, end = 24.dp, bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.Speaker, contentDescription = null, tint = AudixaTeal, modifier = Modifier.size(30.dp))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "出力先",
+                        color = AudixaInk,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        if (state.playbackOutput == PlaybackOutput.Sonos) {
+                            selectedDevice?.displayName ?: "Sonosで再生"
+                        } else {
+                            "この端末で再生"
+                        },
+                        color = AudixaMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = "閉じる", tint = AudixaInk)
+                }
+            }
+
+            SonosOutputSheetRow(
+                title = "この端末",
+                detail = "端末のスピーカーまたは接続中のオーディオ",
+                selected = state.playbackOutput == PlaybackOutput.Device,
+                onClick = {
+                    onSetPlaybackOutput(PlaybackOutput.Device)
+                    onDismiss()
+                }
+            )
+            SonosOutputSheetRow(
+                title = "Sonosで再生",
+                detail = selectedDevice?.displayName ?: "下から出力対象を選択",
+                selected = state.playbackOutput == PlaybackOutput.Sonos,
+                enabled = selectedDevice != null,
+                onClick = {
+                    onSetPlaybackOutput(PlaybackOutput.Sonos)
+                    onDismiss()
+                }
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "出力対象",
+                    color = AudixaInk,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TonalButton(
+                    text = if (state.isSonosDiscovering) "探索中" else "再探索",
+                    icon = Icons.Filled.Search,
+                    enabled = !state.isSonosDiscovering,
+                    tone = ButtonTone.Secondary,
+                    compact = true,
+                    dense = true,
+                    onClick = onDiscoverSonosDevices
+                )
+            }
+
+            if (state.sonosDevices.isEmpty()) {
+                Text(
+                    if (state.isSonosDiscovering) "Sonosを探索中です。" else "Sonosが見つかりません。",
+                    color = AudixaMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                state.sonosDevices.forEach { device ->
+                    SonosOutputSheetRow(
+                        title = device.displayName,
+                        detail = device.host,
+                        selected = state.playbackOutput == PlaybackOutput.Sonos && selectedDevice?.host == device.host,
+                        onClick = {
+                            onSelectSonosDevice(device)
+                            onDismiss()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SonosOutputSheetRow(
+    title: String,
+    detail: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .border(1.dp, if (selected) AudixaTeal else AudixaLine, RoundedCornerShape(14.dp))
+            .background(if (selected) AudixaTealSoft else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Filled.Speaker,
+            contentDescription = null,
+            tint = when {
+                !enabled -> AudixaMuted
+                selected -> AudixaTeal
+                else -> AudixaInk
+            },
+            modifier = Modifier.size(24.dp)
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title,
+                color = if (enabled) AudixaInk else AudixaMuted,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                detail,
+                color = AudixaMuted,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (selected) {
+            Icon(Icons.Filled.Check, contentDescription = "選択中", tint = AudixaTeal, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
 @Composable
 private fun MiniPlayerBar(
     state: AudixaUiState,
     onOpenPlayer: () -> Unit,
     onPauseSave: () -> Unit,
     onResumePlayback: () -> Unit,
+    onOpenSonosOutput: () -> Unit,
     onCoverBoundsChanged: (Rect) -> Unit = {},
     hideCover: Boolean = false
 ) {
@@ -4190,6 +4336,22 @@ private fun MiniPlayerBar(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, color = AudixaInk, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, color = AudixaMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(
+                onClick = onOpenSonosOutput,
+                enabled = currentTrack != null
+            ) {
+                val isSonos = state.playbackOutput == PlaybackOutput.Sonos
+                Icon(
+                    Icons.Filled.Speaker,
+                    contentDescription = if (isSonos) {
+                        "Sonos出力: ${state.selectedSonosDevice?.displayName ?: "未選択"}"
+                    } else {
+                        "Sonos出力"
+                    },
+                    tint = if (isSonos) AudixaTeal else AudixaInk,
+                    modifier = Modifier.size(28.dp)
+                )
             }
             IconButton(onClick = onPlayPause, enabled = currentTrack != null) {
                 Icon(
