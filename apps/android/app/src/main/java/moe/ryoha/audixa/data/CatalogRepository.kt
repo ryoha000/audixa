@@ -14,7 +14,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import moe.ryoha.audixa.BuildConfig
 import org.json.JSONArray
@@ -57,6 +62,8 @@ class CatalogRepository(
     private val driveFormatVersionFolderName = "v1"
     private val driveKeyFileName = "key.bin"
     private val driveObjectsFolderName = "objects"
+    private val driveTransferConcurrency = 5
+    private val driveMetadataLock = Any()
     private var cachedDriveKey: ByteArray? = null
 
     suspend fun sync(onProgress: (CatalogSyncProgress) -> Unit = {}): SyncStateEntity {
@@ -367,11 +374,11 @@ class CatalogRepository(
         }
     }
 
-    private fun getOrCreateDriveKey(accessToken: String): ByteArray {
-        cachedDriveKey?.let { return it }
+    private fun getOrCreateDriveKey(accessToken: String): ByteArray = synchronized(driveMetadataLock) {
+        cachedDriveKey?.let { return@synchronized it }
         val versionFolderId = getDriveVersionFolder(accessToken)
         findDriveFile(accessToken, versionFolderId, driveKeyFileName)?.let { fileId ->
-            return readDriveKey(accessToken, fileId)
+            return@synchronized readDriveKey(accessToken, fileId)
         }
 
         val key = EncryptedDriveBlobCodec.createKey()
@@ -383,15 +390,15 @@ class CatalogRepository(
             bytes = key
         )
         cachedDriveKey = key
-        return key
+        key
     }
 
-    private fun getExistingDriveKey(accessToken: String): ByteArray {
-        cachedDriveKey?.let { return it }
+    private fun getExistingDriveKey(accessToken: String): ByteArray = synchronized(driveMetadataLock) {
+        cachedDriveKey?.let { return@synchronized it }
         val versionFolderId = getDriveVersionFolder(accessToken)
         val fileId = findDriveFile(accessToken, versionFolderId, driveKeyFileName)
             ?: error("Audixa Drive key was not found: Audixa/$driveFormatVersionFolderName/$driveKeyFileName")
-        return readDriveKey(accessToken, fileId)
+        readDriveKey(accessToken, fileId)
     }
 
     private fun readDriveKey(accessToken: String, fileId: String): ByteArray {
@@ -401,12 +408,12 @@ class CatalogRepository(
         return key
     }
 
-    private fun getDriveObjectFolder(accessToken: String, assetId: String): String {
+    private fun getDriveObjectFolder(accessToken: String, assetId: String): String = synchronized(driveMetadataLock) {
         val versionFolderId = getDriveVersionFolder(accessToken)
         val objectsFolderId = getOrCreateDriveFolder(accessToken, versionFolderId, driveObjectsFolderName)
         val shard = objectShard(assetId)
         val firstShardFolderId = getOrCreateDriveFolder(accessToken, objectsFolderId, shard.substring(0, 2))
-        return getOrCreateDriveFolder(accessToken, firstShardFolderId, shard.substring(2, 4))
+        getOrCreateDriveFolder(accessToken, firstShardFolderId, shard.substring(2, 4))
     }
 
     private fun getDriveVersionFolder(accessToken: String): String {
@@ -836,8 +843,9 @@ class CatalogRepository(
             val cached = resolvedCachedFile(asset)
             asset.id to (cached?.length()?.takeIf { it > 0L } ?: 0L)
         }.toMutableMap()
+        val progressLock = Any()
 
-        fun report() {
+        fun reportLocked() {
             val completedBytes = progressByAsset.values.sum()
             val completedAssets = assets.count { asset ->
                 val completed = progressByAsset[asset.id] ?: 0L
@@ -878,25 +886,49 @@ class CatalogRepository(
             )
         }
 
+        fun report() {
+            synchronized(progressLock) {
+                reportLocked()
+            }
+        }
+
         report()
+        val pendingAssets = mutableListOf<AssetEntity>()
         for (asset in assets) {
             val cached = resolvedCachedFile(asset)
             if (cached != null) {
                 val now = System.currentTimeMillis()
                 dao.markAssetCached(asset.id, cached.absolutePath, asset.cachedAt ?: now, now)
-                progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(cached.length())
-                report()
+                synchronized(progressLock) {
+                    progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(cached.length())
+                    reportLocked()
+                }
                 continue
             }
 
-            var downloadedBytes = 0L
-            downloadAsset(asset, accessToken) { bytes ->
-                downloadedBytes += bytes
-                progressByAsset[asset.id] = downloadedBytes.coerceAtMost(asset.byteLength.coerceAtLeast(downloadedBytes))
-                report()
-            }
-            progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(downloadedBytes)
-            report()
+            pendingAssets += asset
+        }
+
+        val transferSemaphore = Semaphore(driveTransferConcurrency)
+        coroutineScope {
+            pendingAssets.map { asset ->
+                async {
+                    transferSemaphore.withPermit {
+                        var downloadedBytes = 0L
+                        downloadAsset(asset, accessToken) { bytes ->
+                            downloadedBytes += bytes
+                            synchronized(progressLock) {
+                                progressByAsset[asset.id] = downloadedBytes.coerceAtMost(asset.byteLength.coerceAtLeast(downloadedBytes))
+                                reportLocked()
+                            }
+                        }
+                        synchronized(progressLock) {
+                            progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(downloadedBytes)
+                            reportLocked()
+                        }
+                    }
+                }
+            }.awaitAll()
         }
     }
 

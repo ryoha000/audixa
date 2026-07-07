@@ -38,6 +38,7 @@ public sealed record CloudSyncCheckpoint(string Kind, string EntityId);
 public sealed class CloudSyncService
 {
     private const string WorkSignatureVersion = "drive_encrypted_blob_v1";
+    private const int DriveTransferConcurrency = 5;
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -253,18 +254,27 @@ public sealed class CloudSyncService
             work.WorkTitle,
             detail)));
 
-        foreach (var track in work.Tracks.OrderBy(track => track.DiscNumber).ThenBy(track => track.TrackNumber))
-        {
-            var asset = EnsureAudioAsset(work, track);
-            await drive.UploadAssetAsync(work, asset, assetProgress, cancellationToken);
-            if (checkpointAsync is not null)
-            {
-                await checkpointAsync(new CloudSyncCheckpoint("asset", asset.Id), cancellationToken);
-            }
+        var trackAssets = work.Tracks
+            .OrderBy(track => track.DiscNumber)
+            .ThenBy(track => track.TrackNumber)
+            .Select(track => new TrackAssetUpload(track, EnsureAudioAsset(work, track), GetTrackId(work, track)))
+            .ToList();
+        var coverAsset = EnsureCoverAsset(work);
+        var uploadAssets = trackAssets
+            .Select(trackAsset => trackAsset.Asset)
+            .Concat(coverAsset is null ? [] : [coverAsset])
+            .DistinctBy(asset => asset.Id)
+            .ToList();
 
-            assets.Add(ToAssetPayload(workId, asset, GetTrackId(work, track)));
+        await UploadAssetsAsync(work, uploadAssets, drive, assetProgress, checkpointAsync, cancellationToken);
+
+        foreach (var trackAsset in trackAssets)
+        {
+            var track = trackAsset.Track;
+            var asset = trackAsset.Asset;
+            assets.Add(ToAssetPayload(workId, asset, trackAsset.TrackId));
             tracks.Add(new TrackPayload(
-                GetTrackId(work, track),
+                trackAsset.TrackId,
                 track.DiscNumber,
                 Math.Max(1, track.TrackNumber),
                 string.IsNullOrWhiteSpace(track.Title) ? $"Track {track.TrackNumber:00}" : track.Title.Trim(),
@@ -272,15 +282,8 @@ public sealed class CloudSyncService
                 asset.Id));
         }
 
-        var coverAsset = EnsureCoverAsset(work);
         if (coverAsset is not null)
         {
-            await drive.UploadAssetAsync(work, coverAsset, assetProgress, cancellationToken);
-            if (checkpointAsync is not null)
-            {
-                await checkpointAsync(new CloudSyncCheckpoint("asset", coverAsset.Id), cancellationToken);
-            }
-
             assets.Add(ToAssetPayload(workId, coverAsset, null));
         }
 
@@ -303,6 +306,44 @@ public sealed class CloudSyncService
             work.Tags.Select(tag => tag.Trim()).Where(tag => tag.Length > 0).Distinct(StringComparer.CurrentCultureIgnoreCase).ToArray(),
             work.ImportedAt.ToUniversalTime().ToString("O"),
             DateTimeOffset.UtcNow.ToString("O"));
+    }
+
+    private static async Task UploadAssetsAsync(
+        LibraryWork work,
+        IReadOnlyList<LibraryAsset> assets,
+        GoogleDriveAssetStore drive,
+        IProgress<string>? progress,
+        Func<CloudSyncCheckpoint, CancellationToken, Task>? checkpointAsync,
+        CancellationToken cancellationToken)
+    {
+        using var transferSemaphore = new SemaphoreSlim(DriveTransferConcurrency);
+        using var checkpointSemaphore = new SemaphoreSlim(1);
+        var uploadTasks = assets.Select(async asset =>
+        {
+            await transferSemaphore.WaitAsync(cancellationToken);
+            try
+            {
+                await drive.UploadAssetAsync(work, asset, progress, cancellationToken);
+                if (checkpointAsync is not null)
+                {
+                    await checkpointSemaphore.WaitAsync(cancellationToken);
+                    try
+                    {
+                        await checkpointAsync(new CloudSyncCheckpoint("asset", asset.Id), cancellationToken);
+                    }
+                    finally
+                    {
+                        checkpointSemaphore.Release();
+                    }
+                }
+            }
+            finally
+            {
+                transferSemaphore.Release();
+            }
+        }).ToList();
+
+        await Task.WhenAll(uploadTasks);
     }
 
     private static LibraryAsset EnsureAudioAsset(LibraryWork work, LibraryTrack track)
@@ -609,6 +650,7 @@ public sealed class CloudSyncService
 
     private sealed record DeviceRegistrationResponse(string DeviceId, string DeviceToken);
     private sealed record DeviceTokenFile(string DeviceId, string DeviceToken);
+    private sealed record TrackAssetUpload(LibraryTrack Track, LibraryAsset Asset, string TrackId);
     private sealed record SyncStateFile
     {
         public Dictionary<string, string> WorkSignatures { get; set; } = new(StringComparer.OrdinalIgnoreCase);

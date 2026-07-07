@@ -26,6 +26,8 @@ public sealed class GoogleDriveAssetStore
     private const string DriveObjectsFolderName = "objects";
 
     private readonly DesktopSyncOptions _options;
+    private readonly SemaphoreSlim _serviceSemaphore = new(1);
+    private readonly SemaphoreSlim _metadataSemaphore = new(1);
     private DriveService? _driveService;
     private string? _rootFolderId;
     private string? _versionFolderId;
@@ -247,32 +249,45 @@ public sealed class GoogleDriveAssetStore
             return _driveService;
         }
 
-        var secrets = new ClientSecrets
+        await _serviceSemaphore.WaitAsync(cancellationToken);
+        try
         {
-            ClientId = _options.GoogleClientId,
-            ClientSecret = _options.GoogleClientSecret
-        };
-        var tokenStorePath = TokenStorePath();
-        var initializer = new GoogleAuthorizationCodeFlow.Initializer
-        {
-            ClientSecrets = secrets,
-            Prompt = forceAccountSelection ? "select_account" : null
-        };
-        var credential = await GoogleWebAuthorizationBroker.AuthorizeAsync(
-            initializer,
-            [DriveService.Scope.DriveFile],
-            "audixa-desktop",
-            usePkce: true,
-            taskCancellationToken: cancellationToken,
-            dataStore: new FileDataStore(tokenStorePath, fullPath: true),
-            codeReceiver: new WinUiLocalServerCodeReceiver());
+            if (_driveService is not null && !forceAccountSelection)
+            {
+                return _driveService;
+            }
 
-        _driveService = new DriveService(new BaseClientService.Initializer
+            var secrets = new ClientSecrets
+            {
+                ClientId = _options.GoogleClientId,
+                ClientSecret = _options.GoogleClientSecret
+            };
+            var tokenStorePath = TokenStorePath();
+            var initializer = new GoogleAuthorizationCodeFlow.Initializer
+            {
+                ClientSecrets = secrets,
+                Prompt = forceAccountSelection ? "select_account" : null
+            };
+            var credential = await GoogleWebAuthorizationBroker.AuthorizeAsync(
+                initializer,
+                [DriveService.Scope.DriveFile],
+                "audixa-desktop",
+                usePkce: true,
+                taskCancellationToken: cancellationToken,
+                dataStore: new FileDataStore(tokenStorePath, fullPath: true),
+                codeReceiver: new WinUiLocalServerCodeReceiver());
+
+            _driveService = new DriveService(new BaseClientService.Initializer
+            {
+                HttpClientInitializer = credential,
+                ApplicationName = "Audixa"
+            });
+            return _driveService;
+        }
+        finally
         {
-            HttpClientInitializer = credential,
-            ApplicationName = "Audixa"
-        });
-        return _driveService;
+            _serviceSemaphore.Release();
+        }
     }
 
     private static string TokenStorePath()
@@ -298,6 +313,19 @@ public sealed class GoogleDriveAssetStore
 
     private async Task<string> GetRootFolderIdAsync(DriveService service, CancellationToken cancellationToken)
     {
+        await _metadataSemaphore.WaitAsync(cancellationToken);
+        try
+        {
+            return await GetRootFolderIdCoreAsync(service, cancellationToken);
+        }
+        finally
+        {
+            _metadataSemaphore.Release();
+        }
+    }
+
+    private async Task<string> GetRootFolderIdCoreAsync(DriveService service, CancellationToken cancellationToken)
+    {
         if (!string.IsNullOrWhiteSpace(_rootFolderId))
         {
             return _rootFolderId;
@@ -309,24 +337,50 @@ public sealed class GoogleDriveAssetStore
 
     private async Task<string> GetVersionFolderIdAsync(DriveService service, CancellationToken cancellationToken)
     {
+        await _metadataSemaphore.WaitAsync(cancellationToken);
+        try
+        {
+            return await GetVersionFolderIdCoreAsync(service, cancellationToken);
+        }
+        finally
+        {
+            _metadataSemaphore.Release();
+        }
+    }
+
+    private async Task<string> GetVersionFolderIdCoreAsync(DriveService service, CancellationToken cancellationToken)
+    {
         if (!string.IsNullOrWhiteSpace(_versionFolderId))
         {
             return _versionFolderId;
         }
 
-        var rootFolderId = await GetRootFolderIdAsync(service, cancellationToken);
+        var rootFolderId = await GetRootFolderIdCoreAsync(service, cancellationToken);
         _versionFolderId = await FindOrCreateFolderAsync(service, rootFolderId, DriveFormatVersionFolderName, cancellationToken);
         return _versionFolderId;
     }
 
     private async Task<byte[]> GetDriveKeyAsync(DriveService service, CancellationToken cancellationToken)
     {
+        await _metadataSemaphore.WaitAsync(cancellationToken);
+        try
+        {
+            return await GetDriveKeyCoreAsync(service, cancellationToken);
+        }
+        finally
+        {
+            _metadataSemaphore.Release();
+        }
+    }
+
+    private async Task<byte[]> GetDriveKeyCoreAsync(DriveService service, CancellationToken cancellationToken)
+    {
         if (_driveKey is not null)
         {
             return _driveKey;
         }
 
-        var versionFolderId = await GetVersionFolderIdAsync(service, cancellationToken);
+        var versionFolderId = await GetVersionFolderIdCoreAsync(service, cancellationToken);
         var existingKeyFileId = await FindFileAsync(service, versionFolderId, DriveKeyFileName, cancellationToken);
         if (!string.IsNullOrWhiteSpace(existingKeyFileId))
         {
@@ -353,12 +407,25 @@ public sealed class GoogleDriveAssetStore
 
     private async Task<byte[]> GetExistingDriveKeyAsync(DriveService service, CancellationToken cancellationToken)
     {
+        await _metadataSemaphore.WaitAsync(cancellationToken);
+        try
+        {
+            return await GetExistingDriveKeyCoreAsync(service, cancellationToken);
+        }
+        finally
+        {
+            _metadataSemaphore.Release();
+        }
+    }
+
+    private async Task<byte[]> GetExistingDriveKeyCoreAsync(DriveService service, CancellationToken cancellationToken)
+    {
         if (_driveKey is not null)
         {
             return _driveKey;
         }
 
-        var versionFolderId = await GetVersionFolderIdAsync(service, cancellationToken);
+        var versionFolderId = await GetVersionFolderIdCoreAsync(service, cancellationToken);
         var existingKeyFileId = await FindFileAsync(service, versionFolderId, DriveKeyFileName, cancellationToken);
         if (string.IsNullOrWhiteSpace(existingKeyFileId))
         {
@@ -380,7 +447,20 @@ public sealed class GoogleDriveAssetStore
 
     private async Task<string> GetObjectFolderIdAsync(DriveService service, string assetId, CancellationToken cancellationToken)
     {
-        var versionFolderId = await GetVersionFolderIdAsync(service, cancellationToken);
+        await _metadataSemaphore.WaitAsync(cancellationToken);
+        try
+        {
+            return await GetObjectFolderIdCoreAsync(service, assetId, cancellationToken);
+        }
+        finally
+        {
+            _metadataSemaphore.Release();
+        }
+    }
+
+    private async Task<string> GetObjectFolderIdCoreAsync(DriveService service, string assetId, CancellationToken cancellationToken)
+    {
+        var versionFolderId = await GetVersionFolderIdCoreAsync(service, cancellationToken);
         var objectsFolderId = await FindOrCreateFolderAsync(service, versionFolderId, DriveObjectsFolderName, cancellationToken);
         var shard = ComputeObjectShard(assetId);
         var firstShardFolderId = await FindOrCreateFolderAsync(service, objectsFolderId, shard[..2], cancellationToken);
