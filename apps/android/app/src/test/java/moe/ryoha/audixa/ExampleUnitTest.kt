@@ -119,6 +119,48 @@ class ExampleUnitTest {
         assertFalse(shouldAdvance)
     }
 
+    @Test
+    fun sonosCompletion_advancesWhenStoppedNearCatalogEnd() {
+        val shouldAdvance = shouldAdvanceSonosQueue(
+            transportState = SonosTransportState.Stopped,
+            wasPlayingLocally = true,
+            hasObservedActiveTransport = true,
+            reportedPositionMs = 175_500L,
+            estimatedPositionMs = 175_500L,
+            durationMs = 180_000L
+        )
+
+        assertTrue(shouldAdvance)
+    }
+
+    @Test
+    fun sonosCompletion_doesNotAdvanceEarlyWhileStillPlaying() {
+        val shouldAdvance = shouldAdvanceSonosQueue(
+            transportState = SonosTransportState.Playing,
+            wasPlayingLocally = true,
+            hasObservedActiveTransport = true,
+            reportedPositionMs = null,
+            estimatedPositionMs = 176_000L,
+            durationMs = 180_000L
+        )
+
+        assertFalse(shouldAdvance)
+    }
+
+    @Test
+    fun sonosCompletion_advancesWhenActiveTrackWrapsToZeroAtEnd() {
+        val shouldAdvance = shouldAdvanceSonosQueue(
+            transportState = SonosTransportState.Playing,
+            wasPlayingLocally = true,
+            hasObservedActiveTransport = true,
+            reportedPositionMs = 0L,
+            estimatedPositionMs = 216_151L,
+            durationMs = 216_000L
+        )
+
+        assertTrue(shouldAdvance)
+    }
+
     private fun tracks(vararg ids: String): List<TrackEntity> {
         return ids.mapIndexed { index, id ->
             TrackEntity(

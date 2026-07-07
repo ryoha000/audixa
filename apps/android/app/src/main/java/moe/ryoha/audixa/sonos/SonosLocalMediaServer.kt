@@ -134,6 +134,7 @@ class SonosLocalMediaServer(
         }
         output.write("Connection: close\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
         if (method != "HEAD") {
+            var sentBytes = 0L
             BufferedInputStream(asset.file.inputStream()).use { fileInput ->
                 fileInput.skipFully(start)
                 val buffer = ByteArray(128 * 1024)
@@ -143,8 +144,10 @@ class SonosLocalMediaServer(
                     if (read < 0) break
                     output.write(buffer, 0, read)
                     remaining -= read
+                    sentBytes += read
                 }
             }
+            Log.i(TAG, "HTTP sent ${asset.file.name} range=$start-$end sent=$sentBytes expected=$contentLength")
         }
         output.flush()
     }

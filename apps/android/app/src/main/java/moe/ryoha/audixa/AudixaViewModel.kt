@@ -580,9 +580,11 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     private var sleepTimerJob: Job? = null
     private var sonosPlaybackJob: Job? = null
     private var playbackOutputSwitchJob: Job? = null
+    private var playbackForegroundServiceRunning = false
     private var sonosActive = false
     private var sonosIsPlaying = false
     private var sonosControlDevice: SonosDevice? = null
+    private var sonosCurrentUri: String? = null
     private var sonosBasePositionMs = 0L
     private var sonosBaseElapsedRealtimeMs = 0L
     private val previousTrackRestartThresholdMs = 3_000L
@@ -626,6 +628,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         sonosActive = false
         sonosIsPlaying = false
         sonosControlDevice = null
+        sonosCurrentUri = null
         sonosPlaybackJob?.cancel()
         startPlaybackForegroundService()
         player.setMediaItem(playbackMediaItem(file, track), startAtMs.coerceAtLeast(0))
@@ -1971,6 +1974,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         sonosActive = false
         sonosIsPlaying = false
         sonosControlDevice = null
+        sonosCurrentUri = null
         sonosPlaybackJob?.cancel()
         if (device != null) {
             runCatching { sonosController.stop(device) }
@@ -2002,9 +2006,14 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             contentType = served.contentType
         )
         player.pause()
-        stopPlaybackForegroundService()
+        startPlaybackForegroundService()
         Log.i("AudixaSonos", "Starting Sonos playback track=${track.id} room=${coordinator.roomName} host=${coordinator.host} url=${served.url}")
-        sonosController.playUri(coordinator, served.url, metadata)
+        try {
+            sonosController.playUri(coordinator, served.url, metadata)
+        } catch (error: Exception) {
+            stopPlaybackForegroundService()
+            throw error
+        }
         runCatching { sonosController.getVolume(coordinator) }
             .onSuccess { volume ->
                 userPreferencesStore.savePlaybackVolumePercent(volume)
@@ -2017,6 +2026,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         sonosActive = true
         sonosIsPlaying = true
         sonosControlDevice = coordinator
+        sonosCurrentUri = served.url
         sonosBasePositionMs = startAtMs.coerceAtLeast(0L)
         sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
         startSonosProgressLoop(track)
@@ -2050,6 +2060,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         sonosIsPlaying = false
         viewModelScope.launch {
             runCatching { sonosController.pause(device) }
+            stopPlaybackForegroundService()
             updateAppAndPlayer { it.copy(isPlaying = false, status = "Sonosを停止") }
         }
     }
@@ -2058,6 +2069,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         val device = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice ?: return
         sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
         sonosIsPlaying = true
+        startPlaybackForegroundService()
         viewModelScope.launch {
             runCatching { sonosController.play(device) }
             updateAppAndPlayer { it.copy(isPlaying = true, status = "Sonosで再生中") }
@@ -2117,13 +2129,19 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     estimatedPositionMs = estimatedPosition,
                     durationMs = duration
                 )
-                if (snapshot != null) {
+                if (snapshot != null && !shouldAdvance) {
                     applySonosPlaybackSnapshot(snapshot.transportState, snapshot.positionMs)
                 }
                 val position = effectiveSonosProgressPosition(
                     transportState = snapshot?.transportState,
                     reportedPositionMs = snapshot?.positionMs,
                     estimatedPositionMs = estimatedPosition
+                )
+                Log.i(
+                    "AudixaSonos",
+                    "Poll track=${track.id} state=${snapshot?.transportState} status=${snapshot?.transportStatus} " +
+                        "reported=${snapshot?.positionMs} estimated=$estimatedPosition effective=$position " +
+                        "duration=$duration shouldAdvance=$shouldAdvance uriMatches=${snapshot?.trackUri == sonosCurrentUri}"
                 )
                 updateCurrentPlaybackPosition(position)
                 if (shouldAdvance) {
@@ -2147,12 +2165,20 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         when (state) {
             SonosTransportState.Playing,
             SonosTransportState.Transitioning -> {
+                val wasPlaying = sonosIsPlaying
                 sonosIsPlaying = true
+                if (!wasPlaying) {
+                    startPlaybackForegroundService()
+                }
                 updateAppAndPlayer { it.copy(isPlaying = true) }
             }
             SonosTransportState.Paused,
             SonosTransportState.Stopped -> {
+                val wasPlaying = sonosIsPlaying
                 sonosIsPlaying = false
+                if (wasPlaying) {
+                    stopPlaybackForegroundService()
+                }
                 updateAppAndPlayer { it.copy(isPlaying = false) }
             }
             SonosTransportState.Unknown -> Unit
@@ -2160,11 +2186,15 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startPlaybackForegroundService() {
+        if (playbackForegroundServiceRunning) return
         PlaybackForegroundService.start(getApplication())
+        playbackForegroundServiceRunning = true
     }
 
     private fun stopPlaybackForegroundService() {
+        if (!playbackForegroundServiceRunning) return
         PlaybackForegroundService.stop(getApplication())
+        playbackForegroundServiceRunning = false
     }
 
     private suspend fun restartCurrent(track: TrackEntity, restart: () -> Unit) {
