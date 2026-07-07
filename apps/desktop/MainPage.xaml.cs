@@ -32,6 +32,7 @@ public sealed partial class MainPage : Page
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true
     };
+    private static readonly Encoding StoreImportTextEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
     private readonly LibraryStore _libraryStore = new();
     private readonly CdRippingService _cdRippingService = new();
@@ -574,7 +575,8 @@ public sealed partial class MainPage : Page
                 provider,
                 showResultDialog: true,
                 firstStepNumber: stepNumber,
-                targetExternalWorkIds: downloadBatch?.DownloadedExternalWorkIds);
+                targetExternalWorkIds: downloadBatch?.DownloadedExternalWorkIds,
+                resetExistingTracks: downloadAudio && force);
         }
         finally
         {
@@ -643,7 +645,8 @@ public sealed partial class MainPage : Page
         StoreProviderOption provider,
         bool showResultDialog,
         int firstStepNumber,
-        IReadOnlySet<string>? targetExternalWorkIds = null)
+        IReadOnlySet<string>? targetExternalWorkIds = null,
+        bool resetExistingTracks = false)
     {
         var exportPath = FindStoreExportPath(provider);
         if (exportPath is null || !File.Exists(exportPath))
@@ -752,7 +755,7 @@ public sealed partial class MainPage : Page
             {
                 BadgeText = $"0/{metadataWorks.Count}"
             });
-            var attachResult = await AttachStoreDownloadedAudioAsync(provider, metadataWorks, worksById);
+            var attachResult = await AttachStoreDownloadedAudioAsync(provider, metadataWorks, worksById, resetExistingTracks);
             var cleanupResult = StoreArchiveCleanupResult.Empty;
             if (attachResult.WorksUpdated > 0)
             {
@@ -953,7 +956,8 @@ public sealed partial class MainPage : Page
     private async Task<DlsiteDownloadAttachResult> AttachStoreDownloadedAudioAsync(
         StoreProviderOption provider,
         IReadOnlyList<StoreWorkMetadata> metadataWorks,
-        IReadOnlyDictionary<string, LibraryWork> worksById)
+        IReadOnlyDictionary<string, LibraryWork> worksById,
+        bool resetExistingTracks)
     {
         var downloadsRoot = FindStoreDownloadsRoot(provider);
         if (downloadsRoot is null || !Directory.Exists(downloadsRoot))
@@ -1036,7 +1040,7 @@ public sealed partial class MainPage : Page
                 continue;
             }
 
-            if (HasUsableStoreTracks(work))
+            if (HasUsableStoreTracks(work) && !resetExistingTracks)
             {
                 alreadyRegisteredDownloads++;
                 DeleteUnreferencedWorkAudioFiles(work);
@@ -1062,6 +1066,11 @@ public sealed partial class MainPage : Page
 
             if (work.Tracks.Count > 0)
             {
+                if (resetExistingTracks)
+                {
+                    DeleteStoreTrackAudioFiles(work);
+                }
+
                 work.Tracks.Clear();
             }
 
@@ -1366,7 +1375,7 @@ public sealed partial class MainPage : Page
         var manifestDirectory = Path.Combine(workDirectory, "store-import");
         Directory.CreateDirectory(manifestDirectory);
         var manifestPath = Path.Combine(manifestDirectory, "archive-manifest.json");
-        await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(manifests, StoreImportJsonOptions), Encoding.UTF8);
+        await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(manifests, StoreImportJsonOptions), StoreImportTextEncoding);
         return manifestPath;
     }
 
@@ -1442,6 +1451,35 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private static void DeleteStoreTrackAudioFiles(LibraryWork work)
+    {
+        foreach (var track in work.Tracks)
+        {
+            if (string.IsNullOrWhiteSpace(track.AssetPath))
+            {
+                continue;
+            }
+
+            try
+            {
+                var fullPath = Path.GetFullPath(track.AssetPath);
+                var directory = Path.GetDirectoryName(fullPath);
+                if (string.IsNullOrWhiteSpace(directory) ||
+                    !string.Equals(Path.GetFileName(directory), "audio", StringComparison.OrdinalIgnoreCase) ||
+                    !File.Exists(fullPath))
+                {
+                    continue;
+                }
+
+                File.Delete(fullPath);
+            }
+            catch
+            {
+                // Best-effort reset. A locked stale file should not fail re-import.
+            }
+        }
+    }
+
     private static StoreArchiveCleanupResult CleanupImportedStoreArchives(
         StoreProviderOption provider,
         IReadOnlyList<StoreArchiveCleanupTarget> targets)
@@ -1511,7 +1549,7 @@ public sealed partial class MainPage : Page
                 File.WriteAllText(
                     Path.Combine(directory, "archive-consumed.json"),
                     JsonSerializer.Serialize(marker, StoreImportJsonOptions),
-                    Encoding.UTF8);
+                    StoreImportTextEncoding);
             }
             catch
             {
@@ -1895,7 +1933,6 @@ public sealed partial class MainPage : Page
     private async Task WriteRegisteredStoreWorkIdsAsync(StoreProviderOption provider)
     {
         var ids = _works
-            .Where(work => string.Equals(work.SourceKind, provider.Id, StringComparison.OrdinalIgnoreCase))
             .Where(HasUsableStoreTracks)
             .Select(work => FindStoreExternalWorkId(work, provider))
             .Where(id => !string.IsNullOrWhiteSpace(id))
@@ -1908,7 +1945,7 @@ public sealed partial class MainPage : Page
         await File.WriteAllTextAsync(
             path,
             JsonSerializer.Serialize(new StoreRegisteredWorkIds(provider.Id, DateTimeOffset.Now, ids), StoreImportJsonOptions),
-            Encoding.UTF8);
+            StoreImportTextEncoding);
     }
 
     private static string? FindStoreExternalWorkId(LibraryWork work, StoreProviderOption provider)
@@ -1970,27 +2007,20 @@ public sealed partial class MainPage : Page
             return 0;
         }
 
-        try
+        using var document = ReadStoreJsonDocument(manifestPath, "ダウンロード結果");
+        if (!document.RootElement.TryGetProperty("results", out var results) ||
+            results.ValueKind != JsonValueKind.Array)
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
-            if (!document.RootElement.TryGetProperty("results", out var results) ||
-                results.ValueKind != JsonValueKind.Array)
-            {
-                return 0;
-            }
+            throw new InvalidOperationException($"ダウンロード結果の形式が不正です: {manifestPath}");
+        }
 
-            return results.EnumerateArray().Count(result =>
-                result.TryGetProperty("status", out var statusElement) &&
-                statusElement.ValueKind == JsonValueKind.String &&
-                string.Equals(statusElement.GetString(), "skipped", StringComparison.OrdinalIgnoreCase) &&
-                result.TryGetProperty("reason", out var reasonElement) &&
-                reasonElement.ValueKind == JsonValueKind.String &&
-                string.Equals(reasonElement.GetString(), reason, StringComparison.OrdinalIgnoreCase));
-        }
-        catch
-        {
-            return 0;
-        }
+        return results.EnumerateArray().Count(result =>
+            result.TryGetProperty("status", out var statusElement) &&
+            statusElement.ValueKind == JsonValueKind.String &&
+            string.Equals(statusElement.GetString(), "skipped", StringComparison.OrdinalIgnoreCase) &&
+            result.TryGetProperty("reason", out var reasonElement) &&
+            reasonElement.ValueKind == JsonValueKind.String &&
+            string.Equals(reasonElement.GetString(), reason, StringComparison.OrdinalIgnoreCase));
     }
 
     private static StoreDownloadBatch ReadLatestStoreDownloadBatch(StoreProviderOption provider)
@@ -2007,31 +2037,36 @@ public sealed partial class MainPage : Page
             return new StoreDownloadBatch(new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0);
         }
 
+        using var document = ReadStoreJsonDocument(manifestPath, "ダウンロード結果");
+        var root = document.RootElement;
+        var attempted = GetJsonInt(root, "attempted") ?? 0;
+        if (!root.TryGetProperty("results", out var results) ||
+            results.ValueKind != JsonValueKind.Array)
+        {
+            throw new InvalidOperationException($"ダウンロード結果の形式が不正です: {manifestPath}");
+        }
+
+        var downloadedIds = results.EnumerateArray()
+            .Where(result =>
+                result.TryGetProperty("status", out var statusElement) &&
+                statusElement.ValueKind == JsonValueKind.String &&
+                string.Equals(statusElement.GetString(), "downloaded", StringComparison.OrdinalIgnoreCase))
+            .Select(result => GetJsonString(result, "externalWorkId"))
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return new StoreDownloadBatch(downloadedIds, attempted);
+    }
+
+    private static JsonDocument ReadStoreJsonDocument(string path, string label)
+    {
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
-            var root = document.RootElement;
-            var attempted = GetJsonInt(root, "attempted") ?? 0;
-            if (!root.TryGetProperty("results", out var results) ||
-                results.ValueKind != JsonValueKind.Array)
-            {
-                return new StoreDownloadBatch(new HashSet<string>(StringComparer.OrdinalIgnoreCase), attempted);
-            }
-
-            var downloadedIds = results.EnumerateArray()
-                .Where(result =>
-                    result.TryGetProperty("status", out var statusElement) &&
-                    statusElement.ValueKind == JsonValueKind.String &&
-                    string.Equals(statusElement.GetString(), "downloaded", StringComparison.OrdinalIgnoreCase))
-                .Select(result => GetJsonString(result, "externalWorkId"))
-                .Where(id => !string.IsNullOrWhiteSpace(id))
-                .Select(id => id!)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return new StoreDownloadBatch(downloadedIds, attempted);
+            return JsonDocument.Parse(File.ReadAllText(path));
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            return new StoreDownloadBatch(new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0);
+            throw new InvalidOperationException($"{label}を読み取れませんでした: {path}\n{ex.Message}", ex);
         }
     }
 

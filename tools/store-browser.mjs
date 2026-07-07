@@ -1078,7 +1078,7 @@ async function runExportDmmAudio(selectedProvider, url) {
 
 async function runDownloadAudio(selectedProvider, url) {
   const exportPath = path.join(selectedProvider.exports, "audio-works.json");
-  const exportData = JSON.parse(await fs.readFile(exportPath, "utf8"));
+  const exportData = await readRequiredJsonFile(exportPath, "audio work export");
   const works = Array.isArray(exportData.works) ? exportData.works : [];
   const registeredWorkIds = await readRegisteredWorkIds(selectedProvider);
   const selectedWorks = [];
@@ -1107,10 +1107,14 @@ async function runDownloadAudio(selectedProvider, url) {
     startedAt: new Date().toISOString(),
     sourceKind: selectedProvider === providers.dlsite ? "dlsite" : "dmm",
     minDelayMs: options.minDelayMs,
+    redownloadExisting: options.force,
+    registeredWorkIds: registeredWorkIds.size,
     totalCandidates: works.length,
-    alreadyDownloaded: skippedBeforeLimit.length,
+    alreadyDownloaded: skippedBeforeLimit.filter(result => result.reason === "already_downloaded").length,
+    skippedBeforeLimitByReason: countByReason(skippedBeforeLimit),
+    skippedBeforeLimit,
     attempted: selectedWorks.length,
-    results: [...skippedBeforeLimit]
+    results: []
   };
 
   const context = await launchContext(selectedProvider);
@@ -1143,6 +1147,10 @@ async function runDownloadAudio(selectedProvider, url) {
       }
 
       const workDownloadDirectory = path.join(selectedProvider.downloads, externalWorkId);
+      if (options.force) {
+        await fs.rm(workDownloadDirectory, { recursive: true, force: true });
+      }
+
       await fs.mkdir(workDownloadDirectory, { recursive: true });
 
       try {
@@ -1219,11 +1227,26 @@ async function runDownloadAudio(selectedProvider, url) {
     await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
     await context.close();
     console.log(`Saved download manifest: ${manifestPath}`);
+    console.log(`Redownload existing: ${manifest.redownloadExisting ? "yes" : "no"}`);
+    console.log(`Registered work IDs: ${manifest.registeredWorkIds}`);
     console.log(`Download attempts: ${manifest.attempted}`);
     console.log(`Downloaded: ${manifest.results.filter(result => result.status === "downloaded").length}`);
+    console.log(`Skipped before limit: ${manifest.skippedBeforeLimit.length}`);
     console.log(`Skipped: ${manifest.results.filter(result => result.status === "skipped").length}`);
     console.log(`Failed: ${manifest.results.filter(result => result.status === "failed").length}`);
   }
+}
+
+function countByReason(results) {
+  return results.reduce((counts, result) => {
+    const reason = String(result.reason ?? "unknown");
+    counts[reason] = (counts[reason] ?? 0) + 1;
+    return counts;
+  }, {});
+}
+
+function parseJsonText(text) {
+  return JSON.parse(String(text ?? "").replace(/^\uFEFF/, ""));
 }
 
 async function scanDownloadCandidate(selectedProvider, work, registeredWorkIds) {
@@ -1579,25 +1602,46 @@ async function ensureProviderSession(page, selectedProvider) {
 }
 
 async function readArchiveConsumed(directory) {
+  const markerPath = path.join(directory, archiveConsumedFileName);
   try {
-    const raw = await fs.readFile(path.join(directory, archiveConsumedFileName), "utf8");
-    return JSON.parse(raw);
-  } catch {
-    return null;
+    const raw = await fs.readFile(markerPath, "utf8");
+    return parseJsonText(raw);
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return null;
+    }
+
+    throw new Error(`Failed to read archive consumed marker: ${markerPath}: ${formatErrorMessage(error)}`);
   }
 }
 
-async function readRegisteredWorkIds(selectedProvider) {
+async function readRequiredJsonFile(filePath, label) {
   try {
-    const raw = await fs.readFile(path.join(selectedProvider.exports, "registered-work-ids.json"), "utf8");
-    const parsed = JSON.parse(raw);
-    const ids = Array.isArray(parsed.externalWorkIds) ? parsed.externalWorkIds : [];
-    return new Set(ids
-      .map(id => String(id ?? "").trim().toLowerCase())
-      .filter(Boolean));
-  } catch {
-    return new Set();
+    return parseJsonText(await fs.readFile(filePath, "utf8"));
+  } catch (error) {
+    throw new Error(`Failed to read ${label}: ${filePath}: ${formatErrorMessage(error)}`);
   }
+}
+
+function formatErrorMessage(error) {
+  return String(error?.message ?? error);
+}
+
+function validateStringArray(value, filePath, propertyName) {
+  if (!Array.isArray(value)) {
+    throw new Error(`Invalid ${propertyName} in ${filePath}: expected an array.`);
+  }
+
+  return value;
+}
+
+async function readRegisteredWorkIds(selectedProvider) {
+  const registeredPath = path.join(selectedProvider.exports, "registered-work-ids.json");
+  const parsed = await readRequiredJsonFile(registeredPath, "registered work IDs");
+  const ids = validateStringArray(parsed.externalWorkIds, registeredPath, "externalWorkIds");
+  return new Set(ids
+    .map(id => String(id ?? "").trim().toLowerCase())
+    .filter(Boolean));
 }
 
 async function moveDownloadArtifact(download, destinationPath) {
@@ -1629,8 +1673,12 @@ async function listCompletedFiles(directory) {
       .map(entry => path.join(directory, entry.name))
       .filter(file => !file.toLowerCase().endsWith(".crdownload"))
       .filter(file => path.basename(file).toLowerCase() !== archiveConsumedFileName);
-  } catch {
-    return [];
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return [];
+    }
+
+    throw new Error(`Failed to list downloaded files: ${directory}: ${formatErrorMessage(error)}`);
   }
 }
 
