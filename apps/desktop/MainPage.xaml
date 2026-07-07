@@ -182,10 +182,8 @@
                     </MenuFlyout>
                 </Grid.ContextFlyout>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="74" />
-                    <ColumnDefinition Width="36" />
+                    <ColumnDefinition Width="48" />
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="34" />
                     <ColumnDefinition Width="56" />
                 </Grid.ColumnDefinitions>
 
@@ -195,33 +193,28 @@
                     FontSize="12"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     Text="{Binding DiscTrackNumberText}" />
-                <Button
+                <ScrollViewer
                     Grid.Column="1"
-                    Width="28"
-                    Height="28"
-                    Padding="0"
-                    Background="Transparent"
-                    BorderThickness="0"
-                    Click="TrackPlayButton_Click"
-                    Tag="{Binding}"
-                    ToolTipService.ToolTip="トラックを再生">
-                    <FontIcon FontSize="13" Glyph="&#xE768;" />
-                </Button>
+                    HorizontalScrollBarVisibility="Hidden"
+                    HorizontalScrollMode="Disabled"
+                    DataContextChanged="TrackTitleViewport_DataContextChanged"
+                    IsHitTestVisible="False"
+                    IsTabStop="False"
+                    Loaded="TrackTitleViewport_Loaded"
+                    SizeChanged="TrackTitleViewport_SizeChanged"
+                    VerticalAlignment="Center"
+                    VerticalScrollBarVisibility="Disabled"
+                    VerticalScrollMode="Disabled"
+                    Unloaded="TrackTitleViewport_Unloaded"
+                    ZoomMode="Disabled">
+                    <TextBlock
+                        FontSize="13"
+                        Text="{Binding Title}"
+                        TextTrimming="None"
+                        TextWrapping="NoWrap" />
+                </ScrollViewer>
                 <TextBlock
                     Grid.Column="2"
-                    VerticalAlignment="Center"
-                    FontSize="13"
-                    Text="{Binding Title}"
-                    TextTrimming="CharacterEllipsis" />
-                <FontIcon
-                    Grid.Column="3"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    FontSize="12"
-                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                    Glyph="&#xE734;" />
-                <TextBlock
-                    Grid.Column="4"
                     HorizontalAlignment="Right"
                     VerticalAlignment="Center"
                     FontSize="12"

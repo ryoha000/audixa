@@ -17,6 +17,7 @@ using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage.Pickers;
@@ -33,6 +34,8 @@ public sealed partial class MainPage : Page
         WriteIndented = true
     };
     private static readonly Encoding StoreImportTextEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    private const double TrackTitleLayoutPadding = 8;
+    private const double TrackTitleScrollSpeedPixelsPerSecond = 52;
 
     private readonly LibraryStore _libraryStore = new();
     private readonly CdRippingService _cdRippingService = new();
@@ -44,6 +47,7 @@ public sealed partial class MainPage : Page
     private readonly ObservableCollection<LibraryWork> _visibleWorks = [];
     private readonly ObservableCollection<LibraryTrack> _leftTracks = [];
     private readonly ObservableCollection<LibraryTrack> _rightTracks = [];
+    private readonly Dictionary<TextBlock, TrackTitleAnimationState> _trackTitleAnimations = [];
 
     private LibraryWork? _SelectedWork;
     private LibraryWork? _NowPlayingWork;
@@ -5108,6 +5112,88 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private void TrackTitleViewport_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is ScrollViewer viewport)
+        {
+            QueueTrackTitleAnimationUpdate(viewport);
+        }
+    }
+
+    private void TrackTitleViewport_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (sender is ScrollViewer viewport)
+        {
+            QueueTrackTitleAnimationUpdate(viewport);
+        }
+    }
+
+    private void TrackTitleViewport_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        if (sender is ScrollViewer viewport)
+        {
+            QueueTrackTitleAnimationUpdate(viewport);
+        }
+    }
+
+    private void TrackTitleViewport_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is ScrollViewer { Content: TextBlock titleText })
+        {
+            StopTrackTitleAnimation(titleText);
+        }
+    }
+
+    private void QueueTrackTitleAnimationUpdate(ScrollViewer viewport)
+    {
+        DispatcherQueue.TryEnqueue(() => UpdateTrackTitleAnimation(viewport));
+    }
+
+    private void UpdateTrackTitleAnimation(ScrollViewer viewport)
+    {
+        if (viewport.Content is not TextBlock titleText || viewport.ActualWidth <= 0)
+        {
+            return;
+        }
+
+        StopTrackTitleAnimation(titleText);
+
+        titleText.Width = double.NaN;
+        titleText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var textWidth = titleText.DesiredSize.Width + TrackTitleLayoutPadding;
+        var scrollDistance = Math.Max(0, textWidth - viewport.ActualWidth);
+        if (scrollDistance <= 1)
+        {
+            titleText.Width = double.NaN;
+            titleText.Opacity = 1;
+            titleText.RenderTransform = new TranslateTransform();
+            return;
+        }
+
+        titleText.Width = textWidth;
+        var translate = new TranslateTransform();
+        titleText.RenderTransform = translate;
+        titleText.Opacity = 1;
+
+        var animation = new TrackTitleAnimationState(
+            viewport,
+            titleText,
+            translate,
+            scrollDistance,
+            TrackTitleScrollSpeedPixelsPerSecond,
+            DispatcherQueue.CreateTimer());
+        _trackTitleAnimations[titleText] = animation;
+        animation.Start();
+    }
+
+    private void StopTrackTitleAnimation(TextBlock titleText)
+    {
+        if (_trackTitleAnimations.Remove(titleText, out var animation))
+        {
+            animation.Stop();
+        }
+    }
+
     private void PlayTrack(LibraryTrack track)
     {
         PlayQueue([track], 0);
@@ -7321,6 +7407,98 @@ public sealed partial class MainPage : Page
         public void Report(T value)
         {
             report(value);
+        }
+    }
+
+    private sealed class TrackTitleAnimationState(
+        ScrollViewer viewport,
+        TextBlock titleText,
+        TranslateTransform translate,
+        double scrollDistance,
+        double scrollSpeedPixelsPerSecond,
+        Microsoft.UI.Dispatching.DispatcherQueueTimer timer)
+    {
+        private static readonly TimeSpan InitialDelay = TimeSpan.FromMilliseconds(900);
+        private static readonly TimeSpan EndPause = TimeSpan.FromMilliseconds(850);
+        private static readonly TimeSpan FadeOutDuration = TimeSpan.FromMilliseconds(220);
+        private static readonly TimeSpan FadeInDuration = TimeSpan.FromMilliseconds(260);
+        private static readonly TimeSpan RestartDelay = TimeSpan.FromMilliseconds(900);
+
+        private readonly TimeSpan _scrollDuration = TimeSpan.FromMilliseconds(Math.Max(1, scrollDistance / scrollSpeedPixelsPerSecond * 1000));
+        private DateTimeOffset _startedAt;
+
+        public void Start()
+        {
+            _startedAt = DateTimeOffset.UtcNow;
+            timer.Interval = TimeSpan.FromMilliseconds(16);
+            timer.Tick += Timer_Tick;
+            timer.Start();
+            ApplyFrame(0);
+        }
+
+        public void Stop()
+        {
+            timer.Stop();
+            timer.Tick -= Timer_Tick;
+            translate.X = 0;
+            titleText.Opacity = 1;
+        }
+
+        private void Timer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+        {
+            if (viewport.ActualWidth <= 0)
+            {
+                return;
+            }
+
+            var cycleDuration = InitialDelay + _scrollDuration + EndPause + FadeOutDuration + FadeInDuration + RestartDelay;
+            var elapsed = (DateTimeOffset.UtcNow - _startedAt).TotalMilliseconds % cycleDuration.TotalMilliseconds;
+            ApplyFrame(elapsed);
+        }
+
+        private void ApplyFrame(double elapsedMilliseconds)
+        {
+            if (elapsedMilliseconds < InitialDelay.TotalMilliseconds)
+            {
+                SetFrame(0, 1);
+                return;
+            }
+
+            elapsedMilliseconds -= InitialDelay.TotalMilliseconds;
+            if (elapsedMilliseconds < _scrollDuration.TotalMilliseconds)
+            {
+                SetFrame(-scrollDistance * (elapsedMilliseconds / _scrollDuration.TotalMilliseconds), 1);
+                return;
+            }
+
+            elapsedMilliseconds -= _scrollDuration.TotalMilliseconds;
+            if (elapsedMilliseconds < EndPause.TotalMilliseconds)
+            {
+                SetFrame(-scrollDistance, 1);
+                return;
+            }
+
+            elapsedMilliseconds -= EndPause.TotalMilliseconds;
+            if (elapsedMilliseconds < FadeOutDuration.TotalMilliseconds)
+            {
+                SetFrame(-scrollDistance, 1 - elapsedMilliseconds / FadeOutDuration.TotalMilliseconds);
+                return;
+            }
+
+            elapsedMilliseconds -= FadeOutDuration.TotalMilliseconds;
+            if (elapsedMilliseconds < FadeInDuration.TotalMilliseconds)
+            {
+                SetFrame(0, elapsedMilliseconds / FadeInDuration.TotalMilliseconds);
+                return;
+            }
+
+            SetFrame(0, 1);
+        }
+
+        private void SetFrame(double x, double opacity)
+        {
+            translate.X = x;
+            titleText.Opacity = Math.Clamp(opacity, 0, 1);
         }
     }
 
