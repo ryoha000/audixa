@@ -12,7 +12,7 @@ public sealed class LibraryStore
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    public string RootPath { get; } = ResolveAudixaDataRoot();
+    public string RootPath { get; } = AudixaPaths.DataRoot;
 
     public string WorksPath => Path.Combine(RootPath, "Works");
 
@@ -70,22 +70,6 @@ public sealed class LibraryStore
     public string GetWorkDirectory(string workId)
     {
         return Path.Combine(WorksPath, workId);
-    }
-
-    private static string ResolveAudixaDataRoot()
-    {
-        var configuredPath =
-            Environment.GetEnvironmentVariable("AUDIXA_DATA_ROOT") ??
-            Environment.GetEnvironmentVariable("AUDIXA_DATA_ROOT", EnvironmentVariableTarget.User) ??
-            Environment.GetEnvironmentVariable("AUDIXA_DATA_ROOT", EnvironmentVariableTarget.Machine);
-        if (!string.IsNullOrWhiteSpace(configuredPath))
-        {
-            return Path.GetFullPath(Environment.ExpandEnvironmentVariables(configuredPath.Trim()));
-        }
-
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Audixa");
     }
 
     private static LibraryWork NormalizeWork(LibraryWork work)

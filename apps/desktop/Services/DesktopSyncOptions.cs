@@ -17,15 +17,14 @@ public sealed class DesktopSyncOptions
     public string GoogleDriveRootFolderName { get; set; } = "Audixa";
 
     public static string SettingsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Audixa",
+        AudixaPaths.DataRoot,
         "sync-settings.json");
 
     public static async Task<DesktopSyncOptions> LoadAsync(CancellationToken cancellationToken = default)
     {
         if (!File.Exists(SettingsPath))
         {
-            throw new InvalidOperationException($"Sync settings are missing: {SettingsPath}");
+            throw new InvalidOperationException($"同期設定ファイルが見つかりません: {SettingsPath}");
         }
 
         await using var stream = File.OpenRead(SettingsPath);
@@ -33,7 +32,7 @@ public sealed class DesktopSyncOptions
             ?? new DesktopSyncOptions();
         if (string.IsNullOrWhiteSpace(options.GoogleClientId) || string.IsNullOrWhiteSpace(options.GoogleClientSecret))
         {
-            throw new InvalidOperationException("Google Drive OAuth client settings are incomplete.");
+            throw new InvalidOperationException($"Google Drive OAuthクライアント設定が不足しています: {SettingsPath}");
         }
 
         return options;

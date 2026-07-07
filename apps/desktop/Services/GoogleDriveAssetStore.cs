@@ -1,8 +1,10 @@
 using Audixa.Desktop.Models;
 using Google.Apis.Auth.OAuth2;
+using Google.Apis.Auth.OAuth2.Flows;
 using Google.Apis.Drive.v3;
 using Google.Apis.Services;
 using Google.Apis.Util.Store;
+using Windows.System;
 using DriveFile = Google.Apis.Drive.v3.Data.File;
 
 namespace Audixa.Desktop.Services;
@@ -70,6 +72,17 @@ public sealed class GoogleDriveAssetStore
     public async Task<GoogleDriveAccountInfo> GetAccountInfoAsync(CancellationToken cancellationToken = default)
     {
         var service = await GetDriveServiceAsync(cancellationToken);
+        return await GetAccountInfoAsync(service, cancellationToken);
+    }
+
+    public async Task<GoogleDriveAccountInfo> SelectAccountAsync(CancellationToken cancellationToken = default)
+    {
+        var service = await GetDriveServiceAsync(cancellationToken, forceAccountSelection: true);
+        return await GetAccountInfoAsync(service, cancellationToken);
+    }
+
+    private static async Task<GoogleDriveAccountInfo> GetAccountInfoAsync(DriveService service, CancellationToken cancellationToken)
+    {
         var request = service.About.Get();
         request.Fields = "user(displayName,emailAddress)";
         var about = await request.ExecuteAsync(cancellationToken);
@@ -98,9 +111,21 @@ public sealed class GoogleDriveAssetStore
         }
     }
 
-    private async Task<DriveService> GetDriveServiceAsync(CancellationToken cancellationToken)
+    public static SavedAccountBackup BackupSavedAccount()
     {
-        if (_driveService is not null)
+        var sourcePath = TokenStorePath();
+        var backupPath = Path.Combine(Path.GetTempPath(), "Audixa", "google-token-store-backups", Guid.NewGuid().ToString("n"));
+        if (Directory.Exists(sourcePath))
+        {
+            CopyDirectory(sourcePath, backupPath);
+        }
+
+        return new SavedAccountBackup(sourcePath, backupPath, Directory.Exists(backupPath));
+    }
+
+    private async Task<DriveService> GetDriveServiceAsync(CancellationToken cancellationToken, bool forceAccountSelection = false)
+    {
+        if (_driveService is not null && !forceAccountSelection)
         {
             return _driveService;
         }
@@ -111,12 +136,19 @@ public sealed class GoogleDriveAssetStore
             ClientSecret = _options.GoogleClientSecret
         };
         var tokenStorePath = TokenStorePath();
+        var initializer = new GoogleAuthorizationCodeFlow.Initializer
+        {
+            ClientSecrets = secrets,
+            Prompt = forceAccountSelection ? "select_account" : null
+        };
         var credential = await GoogleWebAuthorizationBroker.AuthorizeAsync(
-            secrets,
+            initializer,
             [DriveService.Scope.DriveFile],
             "audixa-desktop",
-            cancellationToken,
-            new FileDataStore(tokenStorePath, fullPath: true));
+            usePkce: true,
+            taskCancellationToken: cancellationToken,
+            dataStore: new FileDataStore(tokenStorePath, fullPath: true),
+            codeReceiver: new WinUiLocalServerCodeReceiver());
 
         _driveService = new DriveService(new BaseClientService.Initializer
         {
@@ -129,9 +161,22 @@ public sealed class GoogleDriveAssetStore
     private static string TokenStorePath()
     {
         return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Audixa",
+            AudixaPaths.DataRoot,
             "google-token-store");
+    }
+
+    private static void CopyDirectory(string sourcePath, string destinationPath)
+    {
+        Directory.CreateDirectory(destinationPath);
+        foreach (var sourceFilePath in Directory.EnumerateFiles(sourcePath))
+        {
+            File.Copy(sourceFilePath, Path.Combine(destinationPath, Path.GetFileName(sourceFilePath)), overwrite: true);
+        }
+
+        foreach (var sourceDirectoryPath in Directory.EnumerateDirectories(sourcePath))
+        {
+            CopyDirectory(sourceDirectoryPath, Path.Combine(destinationPath, Path.GetFileName(sourceDirectoryPath)));
+        }
     }
 
     private async Task<string> GetRootFolderIdAsync(DriveService service, CancellationToken cancellationToken)
@@ -205,5 +250,84 @@ public sealed class GoogleDriveAssetStore
             ".webp" => "image/webp",
             _ => "application/octet-stream"
         };
+    }
+
+    private sealed class WinUiLocalServerCodeReceiver : LocalServerCodeReceiver
+    {
+        protected override bool OpenBrowser(string url)
+        {
+            try
+            {
+                if (Launcher.LaunchUriAsync(new Uri(url)).AsTask().GetAwaiter().GetResult())
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                if (base.OpenBrowser(url))
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+
+            throw new InvalidOperationException("Googleログイン用のブラウザを開けませんでした。Windowsの既定のブラウザ設定を確認してください。");
+        }
+    }
+
+    public sealed class SavedAccountBackup : IDisposable
+    {
+        private readonly string _sourcePath;
+        private readonly string _backupPath;
+        private readonly bool _hasBackup;
+        private bool _completed;
+
+        internal SavedAccountBackup(string sourcePath, string backupPath, bool hasBackup)
+        {
+            _sourcePath = sourcePath;
+            _backupPath = backupPath;
+            _hasBackup = hasBackup;
+        }
+
+        public void Commit()
+        {
+            _completed = true;
+        }
+
+        public void Restore()
+        {
+            if (!_hasBackup)
+            {
+                return;
+            }
+
+            if (Directory.Exists(_sourcePath))
+            {
+                Directory.Delete(_sourcePath, recursive: true);
+            }
+
+            CopyDirectory(_backupPath, _sourcePath);
+            _completed = true;
+        }
+
+        public void Dispose()
+        {
+            if (!_completed)
+            {
+                Restore();
+            }
+
+            if (Directory.Exists(_backupPath))
+            {
+                Directory.Delete(_backupPath, recursive: true);
+            }
+        }
     }
 }

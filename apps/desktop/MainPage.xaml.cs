@@ -6127,7 +6127,10 @@ public sealed partial class MainPage : Page
 
     private async Task ShowGoogleDriveAccountDialogAsync()
     {
-        var account = await TryLoadGoogleDriveAccountInfoAsync();
+        var syncSettingsError = await TryGetSyncSettingsErrorAsync();
+        var account = syncSettingsError is null
+            ? await TryLoadGoogleDriveAccountInfoAsync()
+            : null;
         var content = new StackPanel { Spacing = 8 };
         content.Children.Add(new TextBlock
         {
@@ -6144,17 +6147,52 @@ public sealed partial class MainPage : Page
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
             TextWrapping = TextWrapping.WrapWholeWords
         });
+        if (syncSettingsError is not null)
+        {
+            content.Children.Add(new TextBlock
+            {
+                Text = syncSettingsError,
+                Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"],
+                TextWrapping = TextWrapping.WrapWholeWords
+            });
+            content.Children.Add(new TextBlock
+            {
+                Text = "Google Drive同期を使うには sync-settings.json にOAuthクライアント設定が必要です。",
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                TextWrapping = TextWrapping.WrapWholeWords
+            });
+        }
 
         var result = await ShowAppDialogAsync(
             "Googleアカウント",
             content,
-            "アカウント変更",
+            syncSettingsError is null ? "アカウント変更" : "設定フォルダを開く",
             "",
             "閉じる",
             560);
         if (result == AppDialogResult.Primary)
         {
-            await ChangeGoogleDriveAccountAsync();
+            if (syncSettingsError is null)
+            {
+                await ChangeGoogleDriveAccountAsync();
+            }
+            else
+            {
+                OpenSyncSettingsFolder();
+            }
+        }
+    }
+
+    private static async Task<string?> TryGetSyncSettingsErrorAsync()
+    {
+        try
+        {
+            await DesktopSyncOptions.LoadAsync();
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            return ex.Message;
         }
     }
 
@@ -6188,16 +6226,24 @@ public sealed partial class MainPage : Page
             return;
         }
 
+        await Task.Yield();
+
         try
         {
             SetStatus("Googleアカウントを変更しています");
+            var options = await DesktopSyncOptions.LoadAsync();
+            using var accountBackup = GoogleDriveAssetStore.BackupSavedAccount();
             GoogleDriveAssetStore.ClearSavedAccount();
+
+            SetStatus("Googleログインをブラウザで開いています");
+            var account = await new GoogleDriveAssetStore(options).SelectAccountAsync();
+
+            SetStatus("Google Driveの同期履歴をリセットしています");
             CloudSyncService.ClearSyncState();
             ClearGoogleDriveFileIds();
             await _libraryStore.SaveAsync(_works);
+            accountBackup.Commit();
 
-            var options = await DesktopSyncOptions.LoadAsync();
-            var account = await new GoogleDriveAssetStore(options).GetAccountInfoAsync();
             await ShowAppDialogAsync(
                 "Googleアカウントを変更しました",
                 new TextBlock
@@ -6226,6 +6272,18 @@ public sealed partial class MainPage : Page
                 "閉じる",
                 560);
         }
+    }
+
+    private static void OpenSyncSettingsFolder()
+    {
+        var directoryPath = Path.GetDirectoryName(DesktopSyncOptions.SettingsPath)
+            ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        Directory.CreateDirectory(directoryPath);
+        using var _ = Process.Start(new ProcessStartInfo
+        {
+            FileName = directoryPath,
+            UseShellExecute = true
+        });
     }
 
     private void ClearGoogleDriveFileIds()
@@ -6278,10 +6336,11 @@ public sealed partial class MainPage : Page
 
     private void CompleteAppDialog(AppDialogResult result)
     {
+        var completion = _appDialogCompletion;
+        _appDialogCompletion = null;
         AppDialogOverlay.Visibility = Visibility.Collapsed;
         AppDialogContentPresenter.Content = null;
-        _appDialogCompletion?.TrySetResult(result);
-        _appDialogCompletion = null;
+        completion?.TrySetResult(result);
     }
 
     private static BitmapImage? CreateBitmapImage(string? path)

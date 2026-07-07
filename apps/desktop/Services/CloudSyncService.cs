@@ -375,12 +375,12 @@ public sealed class CloudSyncService
 
     private static string DeviceTokenPath()
     {
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Audixa", "device-token.json");
+        return Path.Combine(AudixaPaths.DataRoot, "device-token.json");
     }
 
     private static string SyncStatePath()
     {
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Audixa", "sync-state.json");
+        return Path.Combine(AudixaPaths.DataRoot, "sync-state.json");
     }
 
     public static void ClearSyncState()
