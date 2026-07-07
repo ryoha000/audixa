@@ -25,6 +25,8 @@ var tests = new (string Name, Func<Task> Body)[]
     ("Store audio import classifier deduplicates format variants", () => RunSync(StoreAudioImportClassifierDeduplicatesFormatVariants)),
     ("Store audio import classifier reports duplicate reasons", () => RunSync(StoreAudioImportClassifierReportsDuplicateReasons)),
     ("Store audio import classifier deduplicates store voice variants", () => RunSync(StoreAudioImportClassifierDeduplicatesStoreVoiceVariants)),
+    ("Store audio import classifier deduplicates numbered effect folders", () => RunSync(StoreAudioImportClassifierDeduplicatesNumberedEffectFolders)),
+    ("Store audio import classifier deduplicates repeated track leaves", () => RunSync(StoreAudioImportClassifierDeduplicatesRepeatedTrackLeaves)),
     ("Store audio import classifier keeps bonus content separate", () => RunSync(StoreAudioImportClassifierKeepsBonusContentSeparate))
 };
 
@@ -807,6 +809,52 @@ static void StoreAudioImportClassifierDeduplicatesStoreVoiceVariants()
     AssertEqual(2, selected.Count);
     AssertEqual("flac/Track03.flac", selected[0].ZipEntryName);
     AssertEqual("wav/Track04.wav", selected[1].ZipEntryName);
+}
+
+static void StoreAudioImportClassifierDeduplicatesNumberedEffectFolders()
+{
+    var selected = StoreAudioImportClassifier.SelectDistinctAudioSources([
+        StoreTrackImportSource.FromZipEntry("work.zip", "作品/1：音声ファイル＿SEあり版/1：WAV/TR1：イントロ.wav", "TR1：イントロ.wav", 60_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "作品/1：音声ファイル＿SEあり版/2：MP3/TR1：イントロ.mp3", "TR1：イントロ.mp3", 4_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "作品/2：音声ファイル＿SEなし版/1：WAV＿SEなし/TR1（SEなし）：イントロ.wav", "TR1（SEなし）：イントロ.wav", 60_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "作品/2：音声ファイル＿SEなし版/2：MP3＿SEなし/TR1（SEなし）：イントロ.mp3", "TR1（SEなし）：イントロ.mp3", 4_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "作品/1：音声ファイル＿SEあり版/2：MP3/TR2：本編.mp3", "TR2：本編.mp3", 20_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "作品/2：音声ファイル＿SEなし版/2：MP3＿SEなし/TR2（SEなし）：本編.mp3", "TR2（SEなし）：本編.mp3", 18_000_000)
+    ]);
+
+    AssertEqual(2, selected.Count);
+    AssertEqual("作品/1：音声ファイル＿SEあり版/2：MP3/TR1：イントロ.mp3", selected[0].ZipEntryName);
+    AssertEqual("作品/1：音声ファイル＿SEあり版/2：MP3/TR2：本編.mp3", selected[1].ZipEntryName);
+}
+
+static void StoreAudioImportClassifierDeduplicatesRepeatedTrackLeaves()
+{
+    var selected = StoreAudioImportClassifier.SelectDistinctAudioSources([
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-a/mp3/Track01 Main.mp3", "Track01 Main.mp3", 10_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-b/mp3/Track01 Main.mp3", "Track01 Main.mp3", 10_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-a/声のみ/Track02 Scene.mp3", "Track02 Scene.mp3", 8_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-b/通常/Track02 Scene.mp3", "Track02 Scene.mp3", 9_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-a/wav/Track03 Extra.wav", "Track03 Extra.wav", 100_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-b/mp3/03 Extra.mp3", "03 Extra.mp3", 10_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-a/通常/04.mp3", "04.mp3", 11_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-b/声のみ/04_声のみ.mp3", "04_声のみ.mp3", 11_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-a/normal/05.mp3", "05.mp3", 12_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-b/voice only/05_voice only.mp3", "05_voice only.mp3", 12_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-a/通常/06.wav", "06.wav", 40_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-b/音量抑えめ/06.wav", "06.wav", 40_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-a/特典/01.mp3", "01.mp3", 3_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "archive-a/本編/01.mp3", "01.mp3", 4_000_000)
+    ]);
+
+    AssertEqual(8, selected.Count);
+    AssertEqual(true, selected.Any(item => item.ZipEntryName == "archive-a/mp3/Track01 Main.mp3"));
+    AssertEqual(true, selected.Any(item => item.ZipEntryName == "archive-b/通常/Track02 Scene.mp3"));
+    AssertEqual(true, selected.Any(item => item.ZipEntryName == "archive-b/mp3/03 Extra.mp3"));
+    AssertEqual(true, selected.Any(item => item.ZipEntryName == "archive-a/通常/04.mp3"));
+    AssertEqual(true, selected.Any(item => item.ZipEntryName == "archive-a/normal/05.mp3"));
+    AssertEqual(true, selected.Any(item => item.ZipEntryName == "archive-a/通常/06.wav"));
+    AssertEqual(true, selected.Any(item => item.ZipEntryName == "archive-a/本編/01.mp3"));
+    AssertEqual(true, selected.Any(item => item.ZipEntryName == "archive-a/特典/01.mp3"));
 }
 
 static void StoreAudioImportClassifierKeepsBonusContentSeparate()

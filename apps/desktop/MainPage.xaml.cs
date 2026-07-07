@@ -1254,6 +1254,7 @@ public sealed partial class MainPage : Page
                     var source = selectedSources[index];
                     var copyStopwatch = Stopwatch.StartNew();
                     var destination = await CopyStoreTrackSourceAsync(source, workDirectory, trackIndex, openZipArchives);
+                    var durationSeconds = await AudioDurationReader.ReadDurationSecondsAsync(destination);
                     copyStopwatch.Stop();
                     copyMs += copyStopwatch.ElapsedMilliseconds;
                     copyTimings.Add(new StoreTrackCopyTiming(
@@ -1269,7 +1270,7 @@ public sealed partial class MainPage : Page
                         TrackNumber = trackIndex,
                         Title = Path.GetFileNameWithoutExtension(source.DisplayName),
                         CreatorName = work.CreatorName,
-                        DurationSeconds = 0,
+                        DurationSeconds = durationSeconds,
                         AssetPath = destination
                     });
                 }

@@ -146,6 +146,7 @@ public static partial class StoreAudioImportClassifier
             return NormalizeKeyText(source.DisplayName);
         }
 
+        var leafKey = "";
         var keyParts = new List<string>();
         for (var index = 0; index < parts.Count; index++)
         {
@@ -159,6 +160,11 @@ public static partial class StoreAudioImportClassifier
             }
 
             var normalized = NormalizeKeyText(part);
+            if (!isLeaf && IsIgnorableFolderSegment(normalized))
+            {
+                continue;
+            }
+
             if (string.IsNullOrWhiteSpace(normalized) ||
                 IsFormatSegment(normalized) ||
                 IsEffectSegment(normalized) ||
@@ -167,7 +173,19 @@ public static partial class StoreAudioImportClassifier
                 continue;
             }
 
+            if (isLeaf && (IsMeaningfulLeafSegment(normalized) ||
+                NumericOnlyRegex().IsMatch(normalized) && HasDuplicateVariantContext(path)))
+            {
+                leafKey = normalized;
+                continue;
+            }
+
             keyParts.Add(normalized);
+        }
+
+        if (!string.IsNullOrWhiteSpace(leafKey))
+        {
+            return leafKey;
         }
 
         return keyParts.Count == 0
@@ -179,10 +197,51 @@ public static partial class StoreAudioImportClassifier
     {
         var normalized = value.Normalize(NormalizationForm.FormKC).ToLower(CultureInfo.InvariantCulture);
         normalized = ExtensionSuffixRegex().Replace(normalized, "");
+        normalized = LeadingTrackNumberRegex().Replace(normalized, "$1");
         normalized = FormatTokenRegex().Replace(normalized, "");
         normalized = EffectTokenRegex().Replace(normalized, "");
+        normalized = NoiseReductionTokenRegex().Replace(normalized, "");
         normalized = SeparatorRegex().Replace(normalized, "");
         return normalized.Trim();
+    }
+
+    private static bool IsIgnorableFolderSegment(string normalized)
+    {
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return true;
+        }
+
+        var withoutIndex = LeadingFolderIndexRegex().Replace(normalized, "");
+        if (string.Equals(withoutIndex, normalized, StringComparison.Ordinal))
+        {
+            var withoutLeadingDigits = LeadingDigitsRegex().Replace(normalized, "");
+            if (!string.Equals(withoutLeadingDigits, normalized, StringComparison.Ordinal))
+            {
+                var leadingDigitResidue = FolderFillerTokenRegex().Replace(withoutLeadingDigits, "");
+                leadingDigitResidue = SeparatorRegex().Replace(leadingDigitResidue, "");
+                if (string.IsNullOrWhiteSpace(leadingDigitResidue))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(withoutIndex))
+        {
+            return true;
+        }
+
+        if (IsFormatSegment(withoutIndex) ||
+            IsEffectSegment(withoutIndex) ||
+            IsGenericAudioSegment(withoutIndex))
+        {
+            return true;
+        }
+
+        var residue = FolderFillerTokenRegex().Replace(withoutIndex, "");
+        residue = SeparatorRegex().Replace(residue, "");
+        return string.IsNullOrWhiteSpace(residue);
     }
 
     private static int EffectRank(StoreTrackImportSource source)
@@ -234,14 +293,41 @@ public static partial class StoreAudioImportClassifier
 
     private static bool IsEffectSegment(string normalized)
     {
-        return normalized is "se" or "sfx" or "effect" or "effects" or "効果音" or "エフェクト" or
-            "seあり" or "se有" or "seなし" or "se無" or "効果音あり" or "効果音有" or "効果音なし" or "効果音無";
+        return normalized is "se" or "sfx" or "effect" or "effects" or "効果音" or "エフェクト" or "環境音" or
+            "seあり" or "se有" or "seなし" or "se無" or "seoff" or "seon" or "nose" or
+            "効果音あり" or "効果音有" or "効果音なし" or "効果音無" or
+            "環境音あり" or "環境音有" or "環境音なし" or "環境音無";
     }
 
     private static bool IsGenericAudioSegment(string normalized)
     {
         return normalized is "audio" or "sound" or "sounds" or "voice" or "voices" or "track" or "tracks" or
-            "音声" or "本編" or "main" or "maintrack" or "maintracks";
+            "音声" or "音声ファイル" or "音声ファイル版" or "ファイル" or "ファイル版" or "本編" or "main" or "maintrack" or "maintracks" or
+            "ver" or "version";
+    }
+
+    private static bool IsMeaningfulLeafSegment(string normalized)
+    {
+        return !string.IsNullOrWhiteSpace(normalized) &&
+            !IsFormatSegment(normalized) &&
+            !IsEffectSegment(normalized) &&
+            !IsGenericAudioSegment(normalized) &&
+            !NumericOnlyRegex().IsMatch(normalized);
+    }
+
+    private static bool HasDuplicateVariantMarker(string value)
+    {
+        var normalized = value.Normalize(NormalizationForm.FormKC).ToLower(CultureInfo.InvariantCulture);
+        return EffectTokenRegex().IsMatch(normalized) ||
+            NoiseReductionTokenRegex().IsMatch(normalized) ||
+            LowerPriorityVariantRegex().IsMatch(normalized);
+    }
+
+    private static bool HasDuplicateVariantContext(string value)
+    {
+        var normalized = value.Normalize(NormalizationForm.FormKC).ToLower(CultureInfo.InvariantCulture);
+        return HasDuplicateVariantMarker(normalized) ||
+            DefaultVariantRegex().IsMatch(normalized);
     }
 
     private static string GetPathText(StoreTrackImportSource source)
@@ -358,18 +444,39 @@ public static partial class StoreAudioImportClassifier
     [GeneratedRegex(@"(wav|wave|flac|mp3|m4a|aac|ogg|opus|wma|hi[-_ ]?res|high[-_ ]?resolution|ハイレゾ|高音質|圧縮|非圧縮)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex FormatSegmentRegex();
 
-    [GeneratedRegex(@"(seあり|se有り|se有|seなし|se無し|se無|効果音あり|効果音有り|効果音有|効果音なし|効果音無し|効果音無|エフェクトあり|エフェクト有り|エフェクトなし|エフェクト無し|effecton|effectoff|sfxon|sfxoff|左右反転|反転|声のみver|声のみ|ボイスのみ|voiceonly|voiceonlyver)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(no[-_ ]?se|se[-_ ]?on|se[-_ ]?off|seあり|se有り|se有|seなし|se無し|se無|効果音あり|効果音有り|効果音有|効果音なし|効果音無し|効果音無|環境音あり|環境音有り|環境音有|環境音なし|環境音無し|環境音無|環境音カット|エフェクトあり|エフェクト有り|エフェクトなし|エフェクト無し|effecton|effectoff|sfxon|sfxoff|左右反転|反転|声のみver|声のみ|ボイスのみ|voice[-_ ]?only[-_ ]?ver|voice[-_ ]?only|音量抑えめ|音量控えめ|小音量|ボリューム抑えめ)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EffectTokenRegex();
 
-    [GeneratedRegex(@"[\s　_\-‐‑‒–—―\[\]\(\)（）【】「」『』.,，、。]+", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(nrあり|nr有り|nr有|nrなし|nr無し|nr無|nr済み|nr済|ノイズ除去済み|ノイズ除去済|ノイズ未除去|ノイズ除去なし|noise[-_ ]?reduction|noise[-_ ]?removed)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NoiseReductionTokenRegex();
+
+    [GeneratedRegex(@"[\s　_\-‐‑‒–—―\[\]\(\)（）【】「」『』.,，、。:：・]+", RegexOptions.CultureInvariant)]
     private static partial Regex SeparatorRegex();
 
-    [GeneratedRegex(@"(seなし|se無し|se無|効果音なし|効果音無し|効果音無|エフェクトなし|エフェクト無し|effectoff|sfxoff)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\d{1,3}($|[^\p{L}\p{N}]+)", RegexOptions.CultureInvariant)]
+    private static partial Regex LeadingFolderIndexRegex();
+
+    [GeneratedRegex(@"^\d{1,3}", RegexOptions.CultureInvariant)]
+    private static partial Regex LeadingDigitsRegex();
+
+    [GeneratedRegex(@"^(?:track|tr)?\s*0*(\d{1,4})(?=\D|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LeadingTrackNumberRegex();
+
+    [GeneratedRegex(@"^\d{1,4}$", RegexOptions.CultureInvariant)]
+    private static partial Regex NumericOnlyRegex();
+
+    [GeneratedRegex(@"(音声ファイル|音声|ファイル|ver|version|版|差分|カット|あり|なし|有り|無し|有|無|済み|済)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex FolderFillerTokenRegex();
+
+    [GeneratedRegex(@"(no[-_ ]?se|se[-_ ]?off|seなし|se無し|se無|効果音なし|効果音無し|効果音無|環境音なし|環境音無し|環境音無|環境音カット|エフェクトなし|エフェクト無し|effectoff|sfxoff)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NoEffectRegex();
 
-    [GeneratedRegex(@"(seあり|se有り|se有|効果音あり|効果音有り|効果音有|エフェクトあり|エフェクト有り|effecton|sfxon|効果音|エフェクト)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(se[-_ ]?on|seあり|se有り|se有|効果音あり|効果音有り|効果音有|エフェクトあり|エフェクト有り|effecton|sfxon|効果音|エフェクト)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WithEffectRegex();
 
-    [GeneratedRegex(@"(左右反転|反転|声のみver|声のみ|ボイスのみ|voiceonly|voiceonlyver)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(左右反転|反転|声のみver|声のみ|ボイスのみ|voice[-_ ]?only[-_ ]?ver|voice[-_ ]?only|音量抑えめ|音量控えめ|小音量|ボリューム抑えめ|nrなし|nr無し|nr無|ノイズ未除去|ノイズ除去なし)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LowerPriorityVariantRegex();
+
+    [GeneratedRegex(@"(通常版|通常ファイル|通常|標準版|標準|original|normal)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex DefaultVariantRegex();
 }
