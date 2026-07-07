@@ -19,9 +19,10 @@ public sealed record CloudSyncDeletedWorkPlanItem(string WorkId);
 
 public sealed record CloudSyncPlan(
     IReadOnlyList<CloudSyncWorkPlanItem> Works,
-    IReadOnlyList<CloudSyncDeletedWorkPlanItem> DeletedWorks)
+    IReadOnlyList<CloudSyncDeletedWorkPlanItem> DeletedWorks,
+    bool CleanupLegacyDriveLayout = true)
 {
-    public int TotalItems => Works.Count + DeletedWorks.Count;
+    public int TotalItems => Works.Count + DeletedWorks.Count + (CleanupLegacyDriveLayout ? 1 : 0);
 }
 
 public sealed record CloudSyncProgress(
@@ -32,8 +33,12 @@ public sealed record CloudSyncProgress(
     string CurrentTitle,
     string Detail);
 
+public sealed record CloudSyncCheckpoint(string Kind, string EntityId);
+
 public sealed class CloudSyncService
 {
+    private const string WorkSignatureVersion = "drive_encrypted_blob_v1";
+
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -94,6 +99,7 @@ public sealed class CloudSyncService
     public async Task SyncAsync(
         CloudSyncPlan plan,
         IProgress<CloudSyncProgress>? progress = null,
+        Func<CloudSyncCheckpoint, CancellationToken, Task>? checkpointAsync = null,
         CancellationToken cancellationToken = default)
     {
         var options = await DesktopSyncOptions.LoadAsync(cancellationToken);
@@ -122,10 +128,17 @@ public sealed class CloudSyncService
                 completed,
                 total,
                 progress,
+                checkpointAsync,
                 cancellationToken);
             await PutJsonWithRetryAsync(options, token, $"/v1/works/{payload.Id}", payload, cancellationToken);
             publishedWorkIds.Add(payload.Id);
             completed++;
+            await SaveCompletedWorkSyncStateAsync(item.WorkId, item.Signature, cancellationToken);
+            if (checkpointAsync is not null)
+            {
+                await checkpointAsync(new CloudSyncCheckpoint("work", item.WorkId), cancellationToken);
+            }
+
             progress?.Report(new CloudSyncProgress(
                 currentItemNumber,
                 completed,
@@ -150,6 +163,7 @@ public sealed class CloudSyncService
             await SendWithRetryAsync(options, token, HttpMethod.Delete, $"/v1/works/{workId}", null, cancellationToken);
             deleted.Add(workId);
             completed++;
+            await RemoveWorkSyncStateAsync(workId, cancellationToken);
             progress?.Report(new CloudSyncProgress(
                 currentItemNumber,
                 completed,
@@ -162,9 +176,42 @@ public sealed class CloudSyncService
         if (deleted.Count > 0)
         {
             await _libraryStore.ClearDeletedWorkIdsAsync(deleted, cancellationToken);
+            if (checkpointAsync is not null)
+            {
+                await checkpointAsync(new CloudSyncCheckpoint("deleted_works", string.Join(",", deleted)), cancellationToken);
+            }
         }
 
-        await SaveSyncStateAsync(plan, cancellationToken);
+        if (plan.CleanupLegacyDriveLayout)
+        {
+            var currentItemNumber = Math.Min(completed + 1, total);
+            var cleanupProgress = new InlineProgress<string>(detail => progress?.Report(new CloudSyncProgress(
+                currentItemNumber,
+                completed,
+                total,
+                "Drive整理",
+                "Google Drive",
+                detail)));
+            progress?.Report(new CloudSyncProgress(
+                currentItemNumber,
+                completed,
+                total,
+                "Drive整理",
+                "Google Drive",
+                "旧Drive配置を確認しています"));
+            var trashedCount = await drive.CleanupLegacyPlaintextLayoutAsync(cleanupProgress, cancellationToken);
+            completed++;
+            progress?.Report(new CloudSyncProgress(
+                currentItemNumber,
+                completed,
+                total,
+                "Drive整理",
+                "Google Drive",
+                trashedCount == 0
+                    ? "旧Drive配置は見つかりませんでした"
+                    : $"旧Drive配置 {trashedCount} 件をゴミ箱へ移動しました"));
+        }
+
         progress?.Report(new CloudSyncProgress(
             total,
             total,
@@ -191,6 +238,7 @@ public sealed class CloudSyncService
         int completedItems,
         int totalItems,
         IProgress<CloudSyncProgress>? progress,
+        Func<CloudSyncCheckpoint, CancellationToken, Task>? checkpointAsync,
         CancellationToken cancellationToken)
     {
         NormalizeLocalWork(work);
@@ -209,6 +257,11 @@ public sealed class CloudSyncService
         {
             var asset = EnsureAudioAsset(work, track);
             await drive.UploadAssetAsync(work, asset, assetProgress, cancellationToken);
+            if (checkpointAsync is not null)
+            {
+                await checkpointAsync(new CloudSyncCheckpoint("asset", asset.Id), cancellationToken);
+            }
+
             assets.Add(ToAssetPayload(workId, asset, GetTrackId(work, track)));
             tracks.Add(new TrackPayload(
                 GetTrackId(work, track),
@@ -223,6 +276,11 @@ public sealed class CloudSyncService
         if (coverAsset is not null)
         {
             await drive.UploadAssetAsync(work, coverAsset, assetProgress, cancellationToken);
+            if (checkpointAsync is not null)
+            {
+                await checkpointAsync(new CloudSyncCheckpoint("asset", coverAsset.Id), cancellationToken);
+            }
+
             assets.Add(ToAssetPayload(workId, coverAsset, null));
         }
 
@@ -405,21 +463,23 @@ public sealed class CloudSyncService
             ?? new SyncStateFile();
     }
 
-    private static async Task SaveSyncStateAsync(CloudSyncPlan plan, CancellationToken cancellationToken)
+    private static async Task SaveCompletedWorkSyncStateAsync(string workId, string signature, CancellationToken cancellationToken)
     {
         var state = await LoadSyncStateAsync(cancellationToken);
-        foreach (var item in plan.Works)
-        {
-            state.WorkSignatures[item.WorkId] = item.Signature;
-        }
+        state.WorkSignatures[workId] = signature;
+        await SaveSyncStateFileAsync(state, cancellationToken);
+    }
 
-        foreach (var item in plan.DeletedWorks)
-        {
-            state.WorkSignatures.Remove(item.WorkId);
-        }
+    private static async Task RemoveWorkSyncStateAsync(string workId, CancellationToken cancellationToken)
+    {
+        var state = await LoadSyncStateAsync(cancellationToken);
+        state.WorkSignatures.Remove(workId);
+        await SaveSyncStateFileAsync(state, cancellationToken);
+    }
 
+    private static async Task SaveSyncStateFileAsync(SyncStateFile state, CancellationToken cancellationToken)
+    {
         state.UpdatedAt = DateTimeOffset.UtcNow.ToString("O");
-
         var path = SyncStatePath();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var tempPath = path + ".tmp";
@@ -495,6 +555,7 @@ public sealed class CloudSyncService
     private static string ComputeWorkSignature(LibraryWork work)
     {
         var signature = new WorkSignature(
+            WorkSignatureVersion,
             GetWorkId(work),
             string.IsNullOrWhiteSpace(work.WorkTitle) ? "Untitled work" : work.WorkTitle.Trim(),
             NormalizeWorkKind(work.WorkKind),
@@ -580,6 +641,7 @@ public sealed class CloudSyncService
     private sealed record TrackPayload(string Id, int DiscNumber, int TrackNumber, string Title, int DurationMs, string AudioAssetId);
     private sealed record AssetPayload(string Id, string WorkId, string? TrackId, string Kind, string DriveFileId, string FileName, long ByteLength);
     private sealed record WorkSignature(
+        string Version,
         string Id,
         string Title,
         string Kind,

@@ -8,6 +8,7 @@ import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.net.URLEncoder
 import java.net.HttpURLConnection
 import java.net.URL
@@ -53,6 +54,10 @@ class CatalogRepository(
     private val prefs = context.getSharedPreferences("audixa_device", Context.MODE_PRIVATE)
     private val dao = database.catalogDao()
     private val supportedCoverExtensions = setOf("jpg", "png", "webp")
+    private val driveFormatVersionFolderName = "v1"
+    private val driveKeyFileName = "key.bin"
+    private val driveObjectsFolderName = "objects"
+    private var cachedDriveKey: ByteArray? = null
 
     suspend fun sync(onProgress: (CatalogSyncProgress) -> Unit = {}): SyncStateEntity {
         val startedAt = System.currentTimeMillis()
@@ -219,17 +224,15 @@ class CatalogRepository(
                 error("カバー画像を読み込めませんでした。")
             }
 
+            val assetId = "asset_${normalizeId("${workId}_cover_image_${System.nanoTime()}")}"
             val driveFileId = uploadCoverToDrive(
                 accessToken = accessToken,
-                workId = workId,
-                title = title,
-                fileName = fileName,
-                contentType = coverContentType(extension),
+                assetId = assetId,
                 file = temporaryFile
             )
             PreparedCoverAsset(
                 asset = Asset(
-                    id = "asset_${normalizeId("${workId}_cover_image_${System.nanoTime()}")}",
+                    id = assetId,
                     workId = workId,
                     trackId = null,
                     kind = "cover_image",
@@ -303,14 +306,35 @@ class CatalogRepository(
 
     private fun uploadCoverToDrive(
         accessToken: String,
-        workId: String,
-        title: String,
-        fileName: String,
-        contentType: String,
+        assetId: String,
         file: File
     ): String {
-        val rootFolderId = getOrCreateDriveFolder(accessToken, "root", "Audixa")
-        val workFolderId = getOrCreateDriveFolder(accessToken, rootFolderId, "$workId - ${sanitizeDriveName(title)}")
+        val key = getOrCreateDriveKey(accessToken)
+        val encryptedFile = File(context.cacheDir, "drive-encrypted/${System.nanoTime()}.adb").also {
+            it.parentFile?.mkdirs()
+        }
+        try {
+            file.inputStream().use { input ->
+                encryptedFile.outputStream().use { output ->
+                    EncryptedDriveBlobCodec.encrypt(input, output, key)
+                }
+            }
+            return uploadEncryptedDriveObject(
+                accessToken = accessToken,
+                assetId = assetId,
+                file = encryptedFile
+            )
+        } finally {
+            encryptedFile.delete()
+        }
+    }
+
+    private fun uploadEncryptedDriveObject(
+        accessToken: String,
+        assetId: String,
+        file: File
+    ): String {
+        val objectFolderId = getDriveObjectFolder(accessToken, assetId)
         val boundary = "AudixaBoundary${System.nanoTime()}"
         val connection = URL("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size")
             .openConnection() as HttpURLConnection
@@ -324,8 +348,128 @@ class CatalogRepository(
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
             val metadata = JSONObject()
+                .put("name", EncryptedDriveBlobCodec.createOpaqueObjectName())
+                .put("parents", JSONArray(listOf(objectFolderId)))
+                .toString()
+            connection.outputStream.use { output ->
+                output.write("--$boundary\r\n".toByteArray(Charsets.UTF_8))
+                output.write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray(Charsets.UTF_8))
+                output.write(metadata.toByteArray(Charsets.UTF_8))
+                output.write("\r\n--$boundary\r\n".toByteArray(Charsets.UTF_8))
+                output.write("Content-Type: application/octet-stream\r\n\r\n".toByteArray(Charsets.UTF_8))
+                file.inputStream().use { input -> input.copyTo(output) }
+                output.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+            }
+            val response = connection.readTextOrThrow("Google Drive upload")
+            return JSONObject(response).getString("id")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun getOrCreateDriveKey(accessToken: String): ByteArray {
+        cachedDriveKey?.let { return it }
+        val versionFolderId = getDriveVersionFolder(accessToken)
+        findDriveFile(accessToken, versionFolderId, driveKeyFileName)?.let { fileId ->
+            return readDriveKey(accessToken, fileId)
+        }
+
+        val key = EncryptedDriveBlobCodec.createKey()
+        uploadDriveBytes(
+            accessToken = accessToken,
+            parentId = versionFolderId,
+            fileName = driveKeyFileName,
+            contentType = "application/octet-stream",
+            bytes = key
+        )
+        cachedDriveKey = key
+        return key
+    }
+
+    private fun getExistingDriveKey(accessToken: String): ByteArray {
+        cachedDriveKey?.let { return it }
+        val versionFolderId = getDriveVersionFolder(accessToken)
+        val fileId = findDriveFile(accessToken, versionFolderId, driveKeyFileName)
+            ?: error("Audixa Drive key was not found: Audixa/$driveFormatVersionFolderName/$driveKeyFileName")
+        return readDriveKey(accessToken, fileId)
+    }
+
+    private fun readDriveKey(accessToken: String, fileId: String): ByteArray {
+        val key = downloadDriveFileBytes(accessToken, fileId)
+        EncryptedDriveBlobCodec.validateKey(key)
+        cachedDriveKey = key
+        return key
+    }
+
+    private fun getDriveObjectFolder(accessToken: String, assetId: String): String {
+        val versionFolderId = getDriveVersionFolder(accessToken)
+        val objectsFolderId = getOrCreateDriveFolder(accessToken, versionFolderId, driveObjectsFolderName)
+        val shard = objectShard(assetId)
+        val firstShardFolderId = getOrCreateDriveFolder(accessToken, objectsFolderId, shard.substring(0, 2))
+        return getOrCreateDriveFolder(accessToken, firstShardFolderId, shard.substring(2, 4))
+    }
+
+    private fun getDriveVersionFolder(accessToken: String): String {
+        val rootFolderId = getOrCreateDriveFolder(accessToken, "root", "Audixa")
+        return getOrCreateDriveFolder(accessToken, rootFolderId, driveFormatVersionFolderName)
+    }
+
+    private fun findDriveFile(accessToken: String, parentId: String, fileName: String): String? {
+        val query = "mimeType != 'application/vnd.google-apps.folder' and name = '${escapeDriveQuery(fileName)}' and '${escapeDriveQuery(parentId)}' in parents and trashed = false"
+        val encodedQuery = URLEncoder.encode(query, Charsets.UTF_8.name())
+        val url = "https://www.googleapis.com/drive/v3/files?q=$encodedQuery&fields=files(id,name)&pageSize=1"
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.setRequestProperty("Authorization", "Bearer $accessToken")
+            connection.setRequestProperty("Accept", "application/json")
+            val files = JSONObject(connection.readTextOrThrow("Google Drive file lookup")).getJSONArray("files")
+            return files.takeIf { it.length() > 0 }?.getJSONObject(0)?.getString("id")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun downloadDriveFileBytes(accessToken: String, fileId: String): ByteArray {
+        val encodedFileId = URLEncoder.encode(fileId, Charsets.UTF_8.name())
+        val connection = URL("https://www.googleapis.com/drive/v3/files/$encodedFileId?alt=media").openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.setRequestProperty("Authorization", "Bearer $accessToken")
+            if (connection.responseCode !in 200..299) {
+                error("Google Drive file download failed: HTTP ${connection.responseCode}")
+            }
+            return connection.inputStream.use { it.readBytes() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun uploadDriveBytes(
+        accessToken: String,
+        parentId: String,
+        fileName: String,
+        contentType: String,
+        bytes: ByteArray
+    ): String {
+        val boundary = "AudixaBoundary${System.nanoTime()}"
+        val connection = URL("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size")
+            .openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.doOutput = true
+            connection.setRequestProperty("Authorization", "Bearer $accessToken")
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
+            val metadata = JSONObject()
                 .put("name", fileName)
-                .put("parents", JSONArray(listOf(workFolderId)))
+                .put("parents", JSONArray(listOf(parentId)))
                 .toString()
             connection.outputStream.use { output ->
                 output.write("--$boundary\r\n".toByteArray(Charsets.UTF_8))
@@ -333,11 +477,10 @@ class CatalogRepository(
                 output.write(metadata.toByteArray(Charsets.UTF_8))
                 output.write("\r\n--$boundary\r\n".toByteArray(Charsets.UTF_8))
                 output.write("Content-Type: $contentType\r\n\r\n".toByteArray(Charsets.UTF_8))
-                file.inputStream().use { input -> input.copyTo(output) }
+                output.write(bytes)
                 output.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
             }
-            val response = connection.readTextOrThrow("Google Drive upload")
-            return JSONObject(response).getString("id")
+            return JSONObject(connection.readTextOrThrow("Google Drive file upload")).getString("id")
         } finally {
             connection.disconnect()
         }
@@ -423,13 +566,13 @@ class CatalogRepository(
             else -> "image/jpeg"
         }
 
-    private fun sanitizeDriveName(value: String): String {
-        val sanitized = value.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().take(120)
-        return sanitized.ifBlank { "Untitled work" }
-    }
-
     private fun escapeDriveQuery(value: String): String =
         value.replace("\\", "\\\\").replace("'", "\\'")
+
+    private fun objectShard(assetId: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(assetId.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
 
     private fun normalizeId(value: String): String {
         val normalized = buildString(value.length) {
@@ -630,6 +773,8 @@ class CatalogRepository(
             return target
         }
         withContext(Dispatchers.IO) {
+            val encryptedDownload = File(target.parentFile, ".${asset.id}.${System.nanoTime()}.drive")
+            val installTemporaryFile = File(target.parentFile, ".${asset.id}.${System.nanoTime()}.tmp")
             val encodedFileId = java.net.URLEncoder.encode(asset.driveFileId, Charsets.UTF_8.name())
             val connection = URL("https://www.googleapis.com/drive/v3/files/$encodedFileId?alt=media").openConnection() as HttpURLConnection
             connection.requestMethod = "GET"
@@ -641,7 +786,7 @@ class CatalogRepository(
                     error("Asset download failed: HTTP ${connection.responseCode}")
                 }
                 connection.inputStream.use { input ->
-                    target.outputStream().use { output ->
+                    encryptedDownload.outputStream().use { output ->
                         val buffer = ByteArray(512 * 1024)
                         while (true) {
                             val read = input.read(buffer)
@@ -651,8 +796,29 @@ class CatalogRepository(
                         }
                     }
                 }
+                encryptedDownload.inputStream().use { probe ->
+                    if (EncryptedDriveBlobCodec.hasMagic(probe)) {
+                        val key = getExistingDriveKey(accessToken)
+                        encryptedDownload.inputStream().use { encryptedInput ->
+                            installTemporaryFile.outputStream().use { output ->
+                                EncryptedDriveBlobCodec.decrypt(encryptedInput, output, key)
+                            }
+                        }
+                    } else {
+                        encryptedDownload.copyTo(installTemporaryFile, overwrite = true)
+                    }
+                }
+                if (target.exists() && !target.delete()) {
+                    error("既存のキャッシュファイルを置き換えられませんでした: ${target.absolutePath}")
+                }
+                if (!installTemporaryFile.renameTo(target)) {
+                    installTemporaryFile.copyTo(target, overwrite = true)
+                    installTemporaryFile.delete()
+                }
             } finally {
                 connection.disconnect()
+                encryptedDownload.delete()
+                installTemporaryFile.delete()
             }
         }
 

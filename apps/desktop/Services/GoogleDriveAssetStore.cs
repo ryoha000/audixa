@@ -1,9 +1,12 @@
 using Audixa.Desktop.Models;
+using Google;
 using Google.Apis.Auth.OAuth2;
 using Google.Apis.Auth.OAuth2.Flows;
 using Google.Apis.Drive.v3;
 using Google.Apis.Services;
 using Google.Apis.Util.Store;
+using System.Security.Cryptography;
+using System.Text;
 using Windows.System;
 using DriveFile = Google.Apis.Drive.v3.Data.File;
 
@@ -18,9 +21,15 @@ public sealed record GoogleDriveAccountInfo(string DisplayName, string EmailAddr
 
 public sealed class GoogleDriveAssetStore
 {
+    private const string DriveFormatVersionFolderName = "v1";
+    private const string DriveKeyFileName = "key.bin";
+    private const string DriveObjectsFolderName = "objects";
+
     private readonly DesktopSyncOptions _options;
     private DriveService? _driveService;
     private string? _rootFolderId;
+    private string? _versionFolderId;
+    private byte[]? _driveKey;
 
     public GoogleDriveAssetStore(DesktopSyncOptions options)
     {
@@ -33,9 +42,16 @@ public sealed class GoogleDriveAssetStore
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        _ = work;
+        var service = await GetDriveServiceAsync(cancellationToken);
         if (!string.IsNullOrWhiteSpace(asset.DriveFileId))
         {
-            return asset.DriveFileId;
+            var existingName = await GetDriveFileNameOrNullAsync(service, asset.DriveFileId, cancellationToken);
+            if (EncryptedDriveBlobCodec.IsOpaqueObjectName(existingName))
+            {
+                await GetExistingDriveKeyAsync(service, cancellationToken);
+                return asset.DriveFileId;
+            }
         }
 
         if (!File.Exists(asset.Path))
@@ -43,30 +59,95 @@ public sealed class GoogleDriveAssetStore
             throw new FileNotFoundException("Asset file was not found.", asset.Path);
         }
 
-        var service = await GetDriveServiceAsync(cancellationToken);
-        var rootFolderId = await GetRootFolderIdAsync(service, cancellationToken);
-        var workFolderId = await FindOrCreateFolderAsync(service, rootFolderId, GetWorkFolderName(work), cancellationToken);
+        var key = await GetDriveKeyAsync(service, cancellationToken);
+        var objectFolderId = await GetObjectFolderIdAsync(service, asset.Id, cancellationToken);
         asset.FileName = string.IsNullOrWhiteSpace(asset.FileName) ? Path.GetFileName(asset.Path) : asset.FileName;
         asset.ByteLength = new FileInfo(asset.Path).Length;
 
-        progress?.Report($"Google Driveへアップロード中: {asset.FileName}");
-        await using var stream = File.OpenRead(asset.Path);
+        progress?.Report($"Google Drive用に暗号化中: {asset.FileName}");
+        var encryptedTempPath = Path.Combine(Path.GetTempPath(), "Audixa", "drive-encrypted", $"{Guid.NewGuid():N}.adb");
+        Directory.CreateDirectory(Path.GetDirectoryName(encryptedTempPath)!);
+        try
+        {
+            await using (var input = File.OpenRead(asset.Path))
+            await using (var output = File.Create(encryptedTempPath))
+            {
+                await EncryptedDriveBlobCodec.EncryptAsync(input, output, key, cancellationToken);
+            }
+
+            progress?.Report($"Google Driveへ暗号化済みアセットをアップロード中: {asset.FileName}");
+            await using var stream = File.OpenRead(encryptedTempPath);
+            var metadata = new DriveFile
+            {
+                Name = EncryptedDriveBlobCodec.CreateOpaqueObjectName(),
+                Parents = [objectFolderId]
+            };
+            var request = service.Files.Create(metadata, stream, "application/octet-stream");
+            request.Fields = "id,name,size";
+            var result = await request.UploadAsync(cancellationToken);
+            if (result.Exception is not null)
+            {
+                throw result.Exception;
+            }
+
+            var uploadedName = request.ResponseBody?.Name;
+            if (!EncryptedDriveBlobCodec.IsOpaqueObjectName(uploadedName))
+            {
+                throw new InvalidOperationException($"Google Drive asset upload did not produce an encrypted Audixa object name: {uploadedName ?? "(missing)"}");
+            }
+
+            var previousDriveFileId = asset.DriveFileId;
+            asset.DriveFileId = request.ResponseBody?.Id
+                ?? throw new InvalidOperationException("Google Drive did not return a file id.");
+            if (!string.IsNullOrWhiteSpace(previousDriveFileId) &&
+                !string.Equals(previousDriveFileId, asset.DriveFileId, StringComparison.Ordinal))
+            {
+                await TrashDriveFileAsync(service, previousDriveFileId, cancellationToken);
+            }
+
+            return asset.DriveFileId;
+        }
+        finally
+        {
+            if (File.Exists(encryptedTempPath))
+            {
+                File.Delete(encryptedTempPath);
+            }
+        }
+    }
+
+    private static async Task<string?> GetDriveFileNameOrNullAsync(
+        DriveService service,
+        string fileId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var request = service.Files.Get(fileId);
+            request.Fields = "id,name,trashed";
+            var file = await request.ExecuteAsync(cancellationToken);
+            if (file.Trashed == true)
+            {
+                return null;
+            }
+
+            return file.Name;
+        }
+        catch (GoogleApiException error) when (error.HttpStatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
+    private static async Task TrashDriveFileAsync(DriveService service, string fileId, CancellationToken cancellationToken)
+    {
         var metadata = new DriveFile
         {
-            Name = asset.FileName,
-            Parents = [workFolderId]
+            Trashed = true
         };
-        var request = service.Files.Create(metadata, stream, ResolveContentType(asset.Path));
-        request.Fields = "id,name,size";
-        var result = await request.UploadAsync(cancellationToken);
-        if (result.Exception is not null)
-        {
-            throw result.Exception;
-        }
-
-        asset.DriveFileId = request.ResponseBody?.Id
-            ?? throw new InvalidOperationException("Google Drive did not return a file id.");
-        return asset.DriveFileId;
+        var request = service.Files.Update(metadata, fileId);
+        request.Fields = "id,trashed";
+        await request.ExecuteAsync(cancellationToken);
     }
 
     public async Task<GoogleDriveAccountInfo> GetAccountInfoAsync(CancellationToken cancellationToken = default)
@@ -79,6 +160,42 @@ public sealed class GoogleDriveAssetStore
     {
         var service = await GetDriveServiceAsync(cancellationToken, forceAccountSelection: true);
         return await GetAccountInfoAsync(service, cancellationToken);
+    }
+
+    public async Task<int> CleanupLegacyPlaintextLayoutAsync(
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var service = await GetDriveServiceAsync(cancellationToken);
+        var rootFolderId = await GetRootFolderIdAsync(service, cancellationToken);
+        var trashedCount = 0;
+        string? pageToken = null;
+        do
+        {
+            var list = service.Files.List();
+            list.Q = $"'{EscapeDriveQuery(rootFolderId)}' in parents and trashed = false";
+            list.Fields = "nextPageToken,files(id,name,mimeType)";
+            list.PageSize = 100;
+            list.PageToken = pageToken;
+            var page = await list.ExecuteAsync(cancellationToken);
+            foreach (var file in page.Files ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(file.Id) ||
+                    string.Equals(file.Name, DriveFormatVersionFolderName, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                progress?.Report($"旧Drive配置をゴミ箱へ移動中: {file.Name}");
+                await TrashDriveFileAsync(service, file.Id, cancellationToken);
+                trashedCount++;
+            }
+
+            pageToken = page.NextPageToken;
+        }
+        while (!string.IsNullOrWhiteSpace(pageToken));
+
+        return trashedCount;
     }
 
     private static async Task<GoogleDriveAccountInfo> GetAccountInfoAsync(DriveService service, CancellationToken cancellationToken)
@@ -190,6 +307,92 @@ public sealed class GoogleDriveAssetStore
         return _rootFolderId;
     }
 
+    private async Task<string> GetVersionFolderIdAsync(DriveService service, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(_versionFolderId))
+        {
+            return _versionFolderId;
+        }
+
+        var rootFolderId = await GetRootFolderIdAsync(service, cancellationToken);
+        _versionFolderId = await FindOrCreateFolderAsync(service, rootFolderId, DriveFormatVersionFolderName, cancellationToken);
+        return _versionFolderId;
+    }
+
+    private async Task<byte[]> GetDriveKeyAsync(DriveService service, CancellationToken cancellationToken)
+    {
+        if (_driveKey is not null)
+        {
+            return _driveKey;
+        }
+
+        var versionFolderId = await GetVersionFolderIdAsync(service, cancellationToken);
+        var existingKeyFileId = await FindFileAsync(service, versionFolderId, DriveKeyFileName, cancellationToken);
+        if (!string.IsNullOrWhiteSpace(existingKeyFileId))
+        {
+            return await ReadDriveKeyAsync(service, existingKeyFileId, cancellationToken);
+        }
+
+        _driveKey = EncryptedDriveBlobCodec.CreateKey();
+        using var stream = new MemoryStream(_driveKey, writable: false);
+        var metadata = new DriveFile
+        {
+            Name = DriveKeyFileName,
+            Parents = [versionFolderId]
+        };
+        var request = service.Files.Create(metadata, stream, "application/octet-stream");
+        request.Fields = "id,name,size";
+        var result = await request.UploadAsync(cancellationToken);
+        if (result.Exception is not null)
+        {
+            throw result.Exception;
+        }
+
+        return _driveKey;
+    }
+
+    private async Task<byte[]> GetExistingDriveKeyAsync(DriveService service, CancellationToken cancellationToken)
+    {
+        if (_driveKey is not null)
+        {
+            return _driveKey;
+        }
+
+        var versionFolderId = await GetVersionFolderIdAsync(service, cancellationToken);
+        var existingKeyFileId = await FindFileAsync(service, versionFolderId, DriveKeyFileName, cancellationToken);
+        if (string.IsNullOrWhiteSpace(existingKeyFileId))
+        {
+            throw new InvalidOperationException($"Audixa Drive key was not found: {_options.GoogleDriveRootFolderName}/{DriveFormatVersionFolderName}/{DriveKeyFileName}");
+        }
+
+        return await ReadDriveKeyAsync(service, existingKeyFileId, cancellationToken);
+    }
+
+    private async Task<byte[]> ReadDriveKeyAsync(DriveService service, string fileId, CancellationToken cancellationToken)
+    {
+        using var output = new MemoryStream();
+        var download = service.Files.Get(fileId);
+        await download.DownloadAsync(output, cancellationToken);
+        _driveKey = output.ToArray();
+        EncryptedDriveBlobCodec.ValidateKey(_driveKey);
+        return _driveKey;
+    }
+
+    private async Task<string> GetObjectFolderIdAsync(DriveService service, string assetId, CancellationToken cancellationToken)
+    {
+        var versionFolderId = await GetVersionFolderIdAsync(service, cancellationToken);
+        var objectsFolderId = await FindOrCreateFolderAsync(service, versionFolderId, DriveObjectsFolderName, cancellationToken);
+        var shard = ComputeObjectShard(assetId);
+        var firstShardFolderId = await FindOrCreateFolderAsync(service, objectsFolderId, shard[..2], cancellationToken);
+        return await FindOrCreateFolderAsync(service, firstShardFolderId, shard.Substring(2, 2), cancellationToken);
+    }
+
+    private static string ComputeObjectShard(string assetId)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(assetId));
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
     private static async Task<string> FindOrCreateFolderAsync(
         DriveService service,
         string parentId,
@@ -218,38 +421,23 @@ public sealed class GoogleDriveAssetStore
         return created.Id;
     }
 
-    private static string GetWorkFolderName(LibraryWork work)
+    private static async Task<string?> FindFileAsync(
+        DriveService service,
+        string parentId,
+        string fileName,
+        CancellationToken cancellationToken)
     {
-        return $"{CloudSyncService.GetWorkId(work)} - {SanitizeDriveName(work.WorkTitle)}";
+        var list = service.Files.List();
+        list.Q = $"mimeType != 'application/vnd.google-apps.folder' and name = '{EscapeDriveQuery(fileName)}' and '{EscapeDriveQuery(parentId)}' in parents and trashed = false";
+        list.Fields = "files(id,name)";
+        list.PageSize = 1;
+        var existing = await list.ExecuteAsync(cancellationToken);
+        return existing.Files?.FirstOrDefault()?.Id;
     }
 
     private static string EscapeDriveQuery(string value)
     {
         return value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "\\'", StringComparison.Ordinal);
-    }
-
-    private static string SanitizeDriveName(string value)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var sanitized = new string(value.Select(character => invalid.Contains(character) ? '_' : character).ToArray()).Trim();
-        return string.IsNullOrWhiteSpace(sanitized) ? "Untitled work" : sanitized;
-    }
-
-    private static string ResolveContentType(string path)
-    {
-        return Path.GetExtension(path).ToLowerInvariant() switch
-        {
-            ".flac" => "audio/flac",
-            ".opus" => "audio/ogg",
-            ".ogg" => "audio/ogg",
-            ".mp3" => "audio/mpeg",
-            ".m4a" => "audio/mp4",
-            ".wav" => "audio/wav",
-            ".jpg" or ".jpeg" => "image/jpeg",
-            ".png" => "image/png",
-            ".webp" => "image/webp",
-            _ => "application/octet-stream"
-        };
     }
 
     private sealed class WinUiLocalServerCodeReceiver : LocalServerCodeReceiver

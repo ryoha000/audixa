@@ -65,6 +65,7 @@ public sealed partial class MainPage : Page
     private CancellationTokenSource? _activeImportCancellation;
     private CdRipControl? _activeImportControl;
     private bool _isSyncing;
+    private CancellationTokenSource? _activeSyncCancellation;
     private CloudSyncPlan? _activeSyncPlan;
     private CloudSyncProgress? _activeSyncProgress;
     private bool _showStoreWorks;
@@ -416,14 +417,25 @@ public sealed partial class MainPage : Page
                 return;
             }
 
+            using var syncCancellation = new CancellationTokenSource();
+            _activeSyncCancellation = syncCancellation;
             _isSyncing = true;
             _activeSyncPlan = plan;
             UpdateSyncProgress(new CloudSyncProgress(0, 0, plan.TotalItems, "準備", "", "同期を開始しています"));
             var progress = new InlineProgress<CloudSyncProgress>(UpdateSyncProgress);
             SetStatus("同期を開始しています");
-            await _cloudSyncService.SyncAsync(plan, progress);
-            await _libraryStore.SaveAsync(_works);
+            await _cloudSyncService.SyncAsync(
+                plan,
+                progress,
+                async (_, cancellationToken) => await _libraryStore.SaveAsync(_works, cancellationToken),
+                syncCancellation.Token);
+            await _libraryStore.SaveAsync(_works, syncCancellation.Token);
             SetStatus("同期完了");
+        }
+        catch (OperationCanceledException)
+        {
+            HideSyncProgressDialog();
+            SetStatus("同期を中断しました。次回は保存済みの進捗から再開します。");
         }
         catch (Exception ex)
         {
@@ -434,6 +446,8 @@ public sealed partial class MainPage : Page
         finally
         {
             _isSyncing = false;
+            _activeSyncCancellation?.Dispose();
+            _activeSyncCancellation = null;
             _activeSyncPlan = null;
             _activeSyncProgress = null;
             SyncProgressText.Visibility = Visibility.Collapsed;
@@ -5811,7 +5825,12 @@ public sealed partial class MainPage : Page
         try
         {
             UpdateSyncProgressDialogContent();
-            await ShowAppDialogAsync("同期の進捗", content, "", "", "閉じる", 760);
+            var result = await ShowAppDialogAsync("同期の進捗", content, "", "", _isSyncing ? "中断" : "閉じる", 760);
+            if (_isSyncing && result == AppDialogResult.Close)
+            {
+                _activeSyncCancellation?.Cancel();
+                SetStatus("同期を中断しています");
+            }
         }
         finally
         {
@@ -6778,6 +6797,13 @@ public sealed partial class MainPage : Page
             "クラウド削除",
             item.WorkId,
             "このPCで削除済みとして残っているワークIDをWorkerへ通知します。ローカルの現在のライブラリからは削除済みです。")));
+        if (plan.CleanupLegacyDriveLayout)
+        {
+            rows.Add(new SyncPlanRow(
+                "Drive整理",
+                "旧Drive配置",
+                "Audixa/v1 以外の旧フォルダや平文ファイルをGoogle Driveのゴミ箱へ移動します。"));
+        }
         return rows;
     }
 
@@ -6831,6 +6857,13 @@ public sealed partial class MainPage : Page
             "クラウド削除",
             item.WorkId,
             "このPCで削除済みとして残っているワークIDをWorkerへ通知します。ローカルの現在のライブラリからは削除済みです。")));
+        if (plan.CleanupLegacyDriveLayout)
+        {
+            rows.Add(new SyncProgressRow(
+                "Drive整理",
+                "旧Drive配置",
+                "Audixa/v1 以外の旧フォルダや平文ファイルをGoogle Driveのゴミ箱へ移動します。"));
+        }
         return rows;
     }
 

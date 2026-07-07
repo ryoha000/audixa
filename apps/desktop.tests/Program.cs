@@ -27,7 +27,9 @@ var tests = new (string Name, Func<Task> Body)[]
     ("Store audio import classifier deduplicates store voice variants", () => RunSync(StoreAudioImportClassifierDeduplicatesStoreVoiceVariants)),
     ("Store audio import classifier deduplicates numbered effect folders", () => RunSync(StoreAudioImportClassifierDeduplicatesNumberedEffectFolders)),
     ("Store audio import classifier deduplicates repeated track leaves", () => RunSync(StoreAudioImportClassifierDeduplicatesRepeatedTrackLeaves)),
-    ("Store audio import classifier keeps bonus content separate", () => RunSync(StoreAudioImportClassifierKeepsBonusContentSeparate))
+    ("Store audio import classifier keeps bonus content separate", () => RunSync(StoreAudioImportClassifierKeepsBonusContentSeparate)),
+    ("Encrypted Drive blob codec round trips chunked data", EncryptedDriveBlobCodecRoundTripsChunkedData),
+    ("Encrypted Drive blob codec rejects tampered data", EncryptedDriveBlobCodecRejectsTamperedData)
 };
 
 var activeTests = tests.AsEnumerable();
@@ -869,6 +871,49 @@ static void StoreAudioImportClassifierKeepsBonusContentSeparate()
     AssertEqual(2, selected.Count);
     AssertEqual("mp3/本編/01.mp3", selected[0].ZipEntryName);
     AssertEqual("mp3/特典/01.mp3", selected[1].ZipEntryName);
+}
+
+static async Task EncryptedDriveBlobCodecRoundTripsChunkedData()
+{
+    var key = EncryptedDriveBlobCodec.CreateKey();
+    var plaintext = Enumerable.Range(0, EncryptedDriveBlobCodec.MaxChunkPlaintextBytes + 12345)
+        .Select(index => (byte)(index % 251))
+        .ToArray();
+    using var input = new MemoryStream(plaintext);
+    using var encrypted = new MemoryStream();
+    await EncryptedDriveBlobCodec.EncryptAsync(input, encrypted, key);
+    AssertEqual(true, encrypted.Length > plaintext.Length);
+
+    encrypted.Position = 0;
+    AssertEqual(true, await EncryptedDriveBlobCodec.HasMagicAsync(encrypted));
+
+    encrypted.Position = 0;
+    using var decrypted = new MemoryStream();
+    await EncryptedDriveBlobCodec.DecryptAsync(encrypted, decrypted, key);
+    AssertEqual(Convert.ToHexString(plaintext), Convert.ToHexString(decrypted.ToArray()));
+}
+
+static async Task EncryptedDriveBlobCodecRejectsTamperedData()
+{
+    var key = EncryptedDriveBlobCodec.CreateKey();
+    using var input = new MemoryStream([1, 2, 3, 4, 5]);
+    using var encrypted = new MemoryStream();
+    await EncryptedDriveBlobCodec.EncryptAsync(input, encrypted, key);
+    var bytes = encrypted.ToArray();
+    bytes[^1] ^= 0x80;
+
+    try
+    {
+        using var tampered = new MemoryStream(bytes);
+        using var output = new MemoryStream();
+        await EncryptedDriveBlobCodec.DecryptAsync(tampered, output, key);
+    }
+    catch (InvalidDataException)
+    {
+        return;
+    }
+
+    throw new InvalidOperationException("Expected tampered encrypted blob to fail authentication.");
 }
 
 static void StoreAudioImportClassifierHandlesLocalStoreZips()
