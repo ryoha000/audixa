@@ -4079,6 +4079,7 @@ private fun SonosOutputBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val selectedDevice = state.selectedSonosDevice
+    val isSonosOutput = state.playbackOutput == PlaybackOutput.Sonos
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -4100,99 +4101,88 @@ private fun SonosOutputBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Filled.Speaker, contentDescription = null, tint = AudixaTeal, modifier = Modifier.size(30.dp))
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "出力先",
-                        color = AudixaInk,
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        if (state.playbackOutput == PlaybackOutput.Sonos) {
-                            selectedDevice?.displayName ?: "Sonosで再生"
-                        } else {
-                            "この端末で再生"
-                        },
-                        color = AudixaMuted,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Filled.Close, contentDescription = "閉じる", tint = AudixaInk)
-                }
+                Text(
+                    "再生方法",
+                    color = AudixaInk,
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             SonosOutputSheetRow(
-                title = "この端末",
+                icon = Icons.Filled.VolumeUp,
+                title = "この端末で再生",
                 detail = "端末のスピーカーまたは接続中のオーディオ",
-                selected = state.playbackOutput == PlaybackOutput.Device,
+                selected = !isSonosOutput,
                 onClick = {
                     onSetPlaybackOutput(PlaybackOutput.Device)
                     onDismiss()
                 }
             )
             SonosOutputSheetRow(
+                icon = Icons.Filled.Speaker,
                 title = "Sonosで再生",
-                detail = selectedDevice?.displayName ?: "下から出力対象を選択",
-                selected = state.playbackOutput == PlaybackOutput.Sonos,
-                enabled = selectedDevice != null,
+                detail = selectedDevice?.displayName ?: "Sonosデバイスを選択",
+                selected = isSonosOutput,
                 onClick = {
                     onSetPlaybackOutput(PlaybackOutput.Sonos)
-                    onDismiss()
+                    onDiscoverSonosDevices()
                 }
             )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "出力対象",
-                    color = AudixaInk,
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                TonalButton(
-                    text = if (state.isSonosDiscovering) "探索中" else "再探索",
-                    icon = Icons.Filled.Search,
-                    enabled = !state.isSonosDiscovering,
-                    tone = ButtonTone.Secondary,
-                    compact = true,
-                    dense = true,
-                    onClick = onDiscoverSonosDevices
-                )
-            }
-
-            if (state.sonosDevices.isEmpty()) {
-                Text(
-                    if (state.isSonosDiscovering) "Sonosを探索中です。" else "Sonosが見つかりません。",
-                    color = AudixaMuted,
-                    style = MaterialTheme.typography.bodyMedium,
+            if (isSonosOutput) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else {
-                state.sonosDevices.forEach { device ->
-                    SonosOutputSheetRow(
-                        title = device.displayName,
-                        detail = device.host,
-                        selected = state.playbackOutput == PlaybackOutput.Sonos && selectedDevice?.host == device.host,
-                        onClick = {
-                            onSelectSonosDevice(device)
-                            onDismiss()
-                        }
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Sonosデバイス",
+                        color = AudixaInk,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    TonalButton(
+                        text = if (state.isSonosDiscovering) "探索中" else "再探索",
+                        icon = Icons.Filled.Search,
+                        enabled = !state.isSonosDiscovering,
+                        tone = ButtonTone.Secondary,
+                        compact = true,
+                        dense = true,
+                        onClick = onDiscoverSonosDevices
+                    )
+                }
+
+                if (state.sonosDevices.isEmpty()) {
+                    Text(
+                        if (state.isSonosDiscovering) "Sonosを探索中です。" else "Sonosが見つかりません。",
+                        color = AudixaMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    state.sonosDevices.forEach { device ->
+                        SonosOutputSheetRow(
+                            icon = Icons.Filled.Speaker,
+                            title = device.displayName,
+                            detail = device.host,
+                            selected = selectedDevice?.host == device.host,
+                            onClick = {
+                                onSelectSonosDevice(device)
+                                onDismiss()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -4201,6 +4191,7 @@ private fun SonosOutputBottomSheet(
 
 @Composable
 private fun SonosOutputSheetRow(
+    icon: ImageVector,
     title: String,
     detail: String,
     selected: Boolean,
@@ -4219,7 +4210,7 @@ private fun SonosOutputSheetRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            Icons.Filled.Speaker,
+            icon,
             contentDescription = null,
             tint = when {
                 !enabled -> AudixaMuted
