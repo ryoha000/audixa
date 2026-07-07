@@ -13,6 +13,11 @@ public static class AudioDurationReader
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
+            AppLog.Warn("Audio duration read skipped", new Dictionary<string, object?>
+            {
+                ["assetPath"] = path,
+                ["reason"] = string.IsNullOrWhiteSpace(path) ? "empty_path" : "file_not_found"
+            });
             return 0;
         }
 
@@ -33,8 +38,13 @@ public static class AudioDurationReader
             var properties = await file.Properties.GetMusicPropertiesAsync();
             return ToDurationSeconds(properties.Duration);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Audio duration provider failed", ex, new Dictionary<string, object?>
+            {
+                ["assetPath"] = path,
+                ["provider"] = "WindowsStorageMusicProperties"
+            });
             return 0;
         }
     }
@@ -47,7 +57,17 @@ public static class AudioDurationReader
         TypedEventHandler<MediaPlayer, object>? openedHandler = null;
         TypedEventHandler<MediaPlayer, MediaPlayerFailedEventArgs>? failedHandler = null;
         openedHandler = (sender, _) => completion.TrySetResult(sender.PlaybackSession.NaturalDuration);
-        failedHandler = (_, _) => completion.TrySetResult(TimeSpan.Zero);
+        failedHandler = (_, args) =>
+        {
+            AppLog.Warn("Audio duration provider failed", new Dictionary<string, object?>
+            {
+                ["assetPath"] = path,
+                ["provider"] = "MediaPlayer",
+                ["error"] = args.Error,
+                ["message"] = args.ErrorMessage
+            });
+            completion.TrySetResult(TimeSpan.Zero);
+        };
 
         player.MediaOpened += openedHandler;
         player.MediaFailed += failedHandler;
@@ -62,13 +82,25 @@ public static class AudioDurationReader
             var completedTask = await Task.WhenAny(completion.Task, timeoutTask);
             if (completedTask != completion.Task)
             {
+                AppLog.Warn("Audio duration provider failed", new Dictionary<string, object?>
+                {
+                    ["assetPath"] = path,
+                    ["provider"] = "MediaPlayer",
+                    ["reason"] = "timeout",
+                    ["timeoutMs"] = MediaProbeTimeout.TotalMilliseconds
+                });
                 return 0;
             }
 
             return ToDurationSeconds(await completion.Task);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Audio duration provider failed", ex, new Dictionary<string, object?>
+            {
+                ["assetPath"] = path,
+                ["provider"] = "MediaPlayer"
+            });
             return 0;
         }
         finally

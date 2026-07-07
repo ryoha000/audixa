@@ -21,43 +21,107 @@ public sealed class LibraryStore
 
     public async Task<ObservableCollection<LibraryWork>> LoadAsync(CancellationToken cancellationToken = default)
     {
-        Directory.CreateDirectory(RootPath);
-        Directory.CreateDirectory(WorksPath);
-
-        if (!File.Exists(LibraryPath))
+        AppLog.Info("Library load started", new Dictionary<string, object?>
         {
-            return [];
+            ["libraryPath"] = LibraryPath,
+            ["rootPath"] = RootPath,
+            ["worksPath"] = WorksPath
+        });
+
+        try
+        {
+            Directory.CreateDirectory(RootPath);
+            Directory.CreateDirectory(WorksPath);
+
+            if (!File.Exists(LibraryPath))
+            {
+                AppLog.Info("Library load completed", new Dictionary<string, object?>
+                {
+                    ["libraryPath"] = LibraryPath,
+                    ["missing"] = true,
+                    ["workCount"] = 0,
+                    ["trackCount"] = 0,
+                    ["assetCount"] = 0
+                });
+                return [];
+            }
+
+            await using var stream = File.OpenRead(LibraryPath);
+            var works = await JsonSerializer.DeserializeAsync<List<LibraryWork>>(
+                stream,
+                SerializerOptions,
+                cancellationToken);
+
+            var normalizedWorks = (works ?? [])
+                .Select(NormalizeWork)
+                .OrderByDescending(work => work.ImportedAt)
+                .ThenBy(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+
+            AppLog.Info("Library load completed", new Dictionary<string, object?>
+            {
+                ["libraryPath"] = LibraryPath,
+                ["missing"] = false,
+                ["workCount"] = normalizedWorks.Count,
+                ["trackCount"] = normalizedWorks.Sum(work => work.Tracks.Count),
+                ["assetCount"] = normalizedWorks.Sum(work => work.Assets.Count)
+            });
+
+            return new ObservableCollection<LibraryWork>(normalizedWorks);
         }
-
-        await using var stream = File.OpenRead(LibraryPath);
-        var works = await JsonSerializer.DeserializeAsync<List<LibraryWork>>(
-            stream,
-            SerializerOptions,
-            cancellationToken);
-
-        return new ObservableCollection<LibraryWork>(
-            (works ?? [])
-            .Select(NormalizeWork)
-            .OrderByDescending(work => work.ImportedAt)
-            .ThenBy(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase));
+        catch (Exception ex)
+        {
+            AppLog.Error("Library load failed", ex, new Dictionary<string, object?>
+            {
+                ["libraryPath"] = LibraryPath
+            });
+            throw;
+        }
     }
 
     public async Task SaveAsync(IEnumerable<LibraryWork> works, CancellationToken cancellationToken = default)
     {
-        Directory.CreateDirectory(RootPath);
-        Directory.CreateDirectory(WorksPath);
-
-        var tempPath = LibraryPath + ".tmp";
-        await using (var stream = File.Create(tempPath))
+        AppLog.Info("Library save started", new Dictionary<string, object?>
         {
-            await JsonSerializer.SerializeAsync(
-                stream,
-                works.OrderByDescending(work => work.ImportedAt).ToList(),
-                SerializerOptions,
-                cancellationToken);
-        }
+            ["libraryPath"] = LibraryPath,
+            ["rootPath"] = RootPath,
+            ["worksPath"] = WorksPath
+        });
 
-        File.Move(tempPath, LibraryPath, overwrite: true);
+        try
+        {
+            Directory.CreateDirectory(RootPath);
+            Directory.CreateDirectory(WorksPath);
+
+            var orderedWorks = works.OrderByDescending(work => work.ImportedAt).ToList();
+            var tempPath = LibraryPath + ".tmp";
+            await using (var stream = File.Create(tempPath))
+            {
+                await JsonSerializer.SerializeAsync(
+                    stream,
+                    orderedWorks,
+                    SerializerOptions,
+                    cancellationToken);
+            }
+
+            File.Move(tempPath, LibraryPath, overwrite: true);
+            AppLog.Info("Library save completed", new Dictionary<string, object?>
+            {
+                ["libraryPath"] = LibraryPath,
+                ["workCount"] = orderedWorks.Count,
+                ["trackCount"] = orderedWorks.Sum(work => work.Tracks.Count),
+                ["assetCount"] = orderedWorks.Sum(work => work.Assets.Count),
+                ["byteLength"] = new FileInfo(LibraryPath).Length
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Library save failed", ex, new Dictionary<string, object?>
+            {
+                ["libraryPath"] = LibraryPath
+            });
+            throw;
+        }
     }
 
     public string CreateWorkDirectory(string workId)
@@ -260,31 +324,87 @@ public sealed class LibraryStore
 
     public async Task<IReadOnlyList<string>> LoadDeletedWorkIdsAsync(CancellationToken cancellationToken = default)
     {
+        AppLog.Info("Deleted Work ids load started", new Dictionary<string, object?>
+        {
+            ["deletedWorksPath"] = DeletedWorksPath
+        });
+
         if (!File.Exists(DeletedWorksPath))
         {
+            AppLog.Info("Deleted Work ids load completed", new Dictionary<string, object?>
+            {
+                ["deletedWorksPath"] = DeletedWorksPath,
+                ["missing"] = true,
+                ["deletedWorkCount"] = 0,
+                ["deletedWorkIds"] = ""
+            });
             return [];
         }
 
-        await using var stream = File.OpenRead(DeletedWorksPath);
-        return await JsonSerializer.DeserializeAsync<List<string>>(stream, SerializerOptions, cancellationToken) ?? [];
+        try
+        {
+            await using var stream = File.OpenRead(DeletedWorksPath);
+            var deletedWorkIds = await JsonSerializer.DeserializeAsync<List<string>>(stream, SerializerOptions, cancellationToken) ?? [];
+            AppLog.Info("Deleted Work ids load completed", new Dictionary<string, object?>
+            {
+                ["deletedWorksPath"] = DeletedWorksPath,
+                ["missing"] = false,
+                ["deletedWorkCount"] = deletedWorkIds.Count,
+                ["deletedWorkIds"] = FormatWorkIds(deletedWorkIds)
+            });
+            return deletedWorkIds;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Deleted Work ids load failed", ex, new Dictionary<string, object?>
+            {
+                ["deletedWorksPath"] = DeletedWorksPath
+            });
+            throw;
+        }
     }
 
     public async Task MarkWorkDeletedAsync(string workId, CancellationToken cancellationToken = default)
     {
+        AppLog.Info("Mark Work deleted started", new Dictionary<string, object?>
+        {
+            ["workId"] = workId
+        });
         var deleted = (await LoadDeletedWorkIdsAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         deleted.Add(workId);
         await SaveDeletedWorkIdsAsync(deleted, cancellationToken);
+        AppLog.Info("Mark Work deleted completed", new Dictionary<string, object?>
+        {
+            ["workId"] = workId,
+            ["deletedWorkCount"] = deleted.Count,
+            ["deletedWorkIds"] = FormatWorkIds(deleted)
+        });
     }
 
     public async Task ClearDeletedWorkIdsAsync(IEnumerable<string> workIds, CancellationToken cancellationToken = default)
     {
-        var remove = workIds
+        var requestedWorkIds = workIds.ToList();
+        AppLog.Info("Clear deleted Work ids started", new Dictionary<string, object?>
+        {
+            ["requestedWorkCount"] = requestedWorkIds.Count,
+            ["requestedWorkIds"] = FormatWorkIds(requestedWorkIds)
+        });
+        var remove = requestedWorkIds
             .SelectMany(workId => new[] { workId, EnsureSyncWorkId(workId) })
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var deleted = (await LoadDeletedWorkIdsAsync(cancellationToken))
+        var existingDeleted = await LoadDeletedWorkIdsAsync(cancellationToken);
+        var deleted = existingDeleted
             .Where(workId => !remove.Contains(workId) && !remove.Contains(EnsureSyncWorkId(workId)))
             .ToList();
         await SaveDeletedWorkIdsAsync(deleted, cancellationToken);
+        AppLog.Info("Clear deleted Work ids completed", new Dictionary<string, object?>
+        {
+            ["requestedWorkCount"] = requestedWorkIds.Count,
+            ["requestedWorkIds"] = FormatWorkIds(requestedWorkIds),
+            ["removedWorkCount"] = existingDeleted.Count - deleted.Count,
+            ["deletedWorkCount"] = deleted.Count,
+            ["deletedWorkIds"] = FormatWorkIds(deleted)
+        });
     }
 
     public async Task UnmarkWorkDeletedAsync(string workId, CancellationToken cancellationToken = default)
@@ -295,13 +415,41 @@ public sealed class LibraryStore
     private async Task SaveDeletedWorkIdsAsync(IEnumerable<string> workIds, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(RootPath);
-        var tempPath = DeletedWorksPath + ".tmp";
-        await using (var stream = File.Create(tempPath))
+        var distinctWorkIds = workIds.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(id => id).ToList();
+        AppLog.Info("Deleted Work ids save started", new Dictionary<string, object?>
         {
-            await JsonSerializer.SerializeAsync(stream, workIds.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(id => id).ToList(), SerializerOptions, cancellationToken);
-        }
+            ["deletedWorksPath"] = DeletedWorksPath,
+            ["deletedWorkCount"] = distinctWorkIds.Count,
+            ["deletedWorkIds"] = FormatWorkIds(distinctWorkIds)
+        });
+        var tempPath = DeletedWorksPath + ".tmp";
 
-        File.Move(tempPath, DeletedWorksPath, overwrite: true);
+        try
+        {
+            await using (var stream = File.Create(tempPath))
+            {
+                await JsonSerializer.SerializeAsync(stream, distinctWorkIds, SerializerOptions, cancellationToken);
+            }
+
+            File.Move(tempPath, DeletedWorksPath, overwrite: true);
+            AppLog.Info("Deleted Work ids save completed", new Dictionary<string, object?>
+            {
+                ["deletedWorksPath"] = DeletedWorksPath,
+                ["deletedWorkCount"] = distinctWorkIds.Count,
+                ["deletedWorkIds"] = FormatWorkIds(distinctWorkIds),
+                ["byteLength"] = new FileInfo(DeletedWorksPath).Length
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Deleted Work ids save failed", ex, new Dictionary<string, object?>
+            {
+                ["deletedWorksPath"] = DeletedWorksPath,
+                ["deletedWorkCount"] = distinctWorkIds.Count,
+                ["deletedWorkIds"] = FormatWorkIds(distinctWorkIds)
+            });
+            throw;
+        }
     }
 
     private static string EnsureSyncWorkId(string value)
@@ -322,6 +470,11 @@ public sealed class LibraryStore
         }
 
         return string.IsNullOrWhiteSpace(normalized) ? value.Trim() : normalized;
+    }
+
+    private static string FormatWorkIds(IEnumerable<string> workIds)
+    {
+        return string.Join("|", workIds);
     }
 
     private static IEnumerable<string> NormalizeTags(IEnumerable<string> tags)

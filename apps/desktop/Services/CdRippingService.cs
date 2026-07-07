@@ -84,6 +84,7 @@ public sealed class CdRippingService
     public IReadOnlyList<CompactDiscDrive> GetAudioDiscDrives()
     {
         var drives = new List<CompactDiscDrive>();
+        AppLog.Info("CD drive discovery started");
 
         foreach (var drive in DriveInfo.GetDrives().Where(drive => drive.DriveType == DriveType.CDRom))
         {
@@ -105,12 +106,22 @@ public sealed class CdRippingService
                     duration,
                     tableOfContents));
             }
-            catch
+            catch (Exception ex)
             {
                 // Empty trays and data-only discs commonly fail TOC reads; they are not importable audio discs.
+                AppLog.Warn("CD drive discovery skipped drive", ex, new Dictionary<string, object?>
+                {
+                    ["driveName"] = drive.Name,
+                    ["driveType"] = drive.DriveType
+                });
             }
         }
 
+        AppLog.Info("CD drive discovery completed", new Dictionary<string, object?>
+        {
+            ["audioDriveCount"] = drives.Count,
+            ["audioTrackCount"] = drives.Sum(drive => drive.AudioTrackCount)
+        });
         return drives;
     }
 
@@ -123,89 +134,167 @@ public sealed class CdRippingService
         ArgumentException.ThrowIfNullOrWhiteSpace(request.CreatorName);
 
         await Task.Yield();
-
-        using var handle = OpenDrive(request.Drive.DriveLetter);
-        var tracks = ReadAudioTracks(handle);
-        if (tracks.Count == 0)
+        var workId = Path.GetFileName(request.DestinationDirectory);
+        AppLog.Info("CD rip started", new Dictionary<string, object?>
         {
-            throw new InvalidOperationException("このディスクには取り込めるCD-DA音声トラックがありません。");
-        }
+            ["workId"] = workId,
+            ["workTitle"] = request.WorkTitle,
+            ["workKind"] = request.WorkKind,
+            ["creatorName"] = request.CreatorName,
+            ["sourceDrive"] = request.Drive.DriveLetter,
+            ["destinationDirectory"] = request.DestinationDirectory,
+            ["requestedTrackCount"] = request.Drive.AudioTrackCount,
+            ["metadataSourceId"] = request.Metadata?.SourceId
+        });
 
-        Directory.CreateDirectory(request.DestinationDirectory);
-
-        var work = new LibraryWork
+        try
         {
-            Id = Path.GetFileName(request.DestinationDirectory),
-            WorkTitle = request.WorkTitle.Trim(),
-            WorkKind = NormalizeWorkKind(request.WorkKind),
-            CreatorName = request.CreatorName.Trim(),
-            Creators =
-            [
-                new LibraryCreator
-                {
-                    Name = request.CreatorName.Trim()
-                }
-            ],
-            Tags = new ObservableCollection<string>(NormalizeTags(request.Tags)),
-            SourceKind = "cd",
-            Genre = request.Metadata?.Genre,
-            Year = request.Metadata?.ReleaseYear,
-            ImportedAt = DateTimeOffset.Now,
-            SourceDrive = request.Drive.DriveLetter,
-            Tracks = new ObservableCollection<LibraryTrack>()
-        };
-
-        var totalSectors = tracks.Sum(track => track.SectorCount);
-        var rippedSectors = 0;
-
-        for (var index = 0; index < tracks.Count; index++)
-        {
-            var track = tracks[index];
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var metadataTrack = request.Metadata?.Tracks.FirstOrDefault(candidate => candidate.TrackNumber == track.Number);
-            var title = NormalizeRequired(metadataTrack?.Title, $"トラック {track.Number:00}");
-            var creatorName = NormalizeRequired(metadataTrack?.CreatorName, request.CreatorName.Trim());
-            var fileName = $"{track.Number:00} - {SanitizeFileName(title)}.wav";
-            var wavPath = Path.Combine(request.DestinationDirectory, fileName);
-            var displayTrackNumber = index + 1;
-
-            progress?.Report(new CdRipProgress(
-                $"{title} を取り込み中",
-                totalSectors == 0 ? 0 : (double)rippedSectors / totalSectors,
-                displayTrackNumber,
-                tracks.Count,
-                title));
-
-            RipTrackWithRetry(handle, track, wavPath, sectorsRead =>
+            using var handle = OpenDrive(request.Drive.DriveLetter);
+            var tracks = ReadAudioTracks(handle);
+            if (tracks.Count == 0)
             {
-                request.Control?.WaitIfPaused(cancellationToken);
-                rippedSectors += sectorsRead;
-                progress?.Report(new CdRipProgress(
+                throw new InvalidOperationException("このディスクには取り込めるCD-DA音声トラックがありません。");
+            }
+
+            Directory.CreateDirectory(request.DestinationDirectory);
+
+            var work = new LibraryWork
+            {
+                Id = workId,
+                WorkTitle = request.WorkTitle.Trim(),
+                WorkKind = NormalizeWorkKind(request.WorkKind),
+                CreatorName = request.CreatorName.Trim(),
+                Creators =
+                [
+                    new LibraryCreator
+                    {
+                        Name = request.CreatorName.Trim()
+                    }
+                ],
+                Tags = new ObservableCollection<string>(NormalizeTags(request.Tags)),
+                SourceKind = "cd",
+                Genre = request.Metadata?.Genre,
+                Year = request.Metadata?.ReleaseYear,
+                ImportedAt = DateTimeOffset.Now,
+                SourceDrive = request.Drive.DriveLetter,
+                Tracks = new ObservableCollection<LibraryTrack>()
+            };
+
+            var totalSectors = tracks.Sum(track => track.SectorCount);
+            var rippedSectors = 0;
+
+            for (var index = 0; index < tracks.Count; index++)
+            {
+                var track = tracks[index];
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var metadataTrack = request.Metadata?.Tracks.FirstOrDefault(candidate => candidate.TrackNumber == track.Number);
+                var title = NormalizeRequired(metadataTrack?.Title, $"トラック {track.Number:00}");
+                var creatorName = NormalizeRequired(metadataTrack?.CreatorName, request.CreatorName.Trim());
+                var fileName = $"{track.Number:00} - {SanitizeFileName(title)}.wav";
+                var wavPath = Path.Combine(request.DestinationDirectory, fileName);
+                var displayTrackNumber = index + 1;
+
+                AppLog.Info("CD track rip started", new Dictionary<string, object?>
+                {
+                    ["workId"] = work.Id,
+                    ["workTitle"] = work.WorkTitle,
+                    ["trackNumber"] = track.Number,
+                    ["displayTrackNumber"] = displayTrackNumber,
+                    ["trackCount"] = tracks.Count,
+                    ["trackTitle"] = title,
+                    ["assetPath"] = wavPath,
+                    ["durationSeconds"] = track.DurationSeconds,
+                    ["sectorCount"] = track.SectorCount
+                });
+
+                try
+                {
+                    progress?.Report(new CdRipProgress(
                     $"{title} を取り込み中",
-                    totalSectors == 0 ? 0 : Math.Min(0.999, (double)rippedSectors / totalSectors),
+                    totalSectors == 0 ? 0 : (double)rippedSectors / totalSectors,
                     displayTrackNumber,
                     tracks.Count,
                     title));
-            }, progress, displayTrackNumber, tracks.Count, title, request.Control, cancellationToken);
 
-            ValidateRippedTrack(wavPath);
-            var finalPath = await TryEncodeFlacAsync(wavPath, progress, displayTrackNumber, tracks.Count, title, cancellationToken);
-            ValidateRippedTrack(finalPath);
+                    RipTrackWithRetry(handle, track, wavPath, sectorsRead =>
+                    {
+                        request.Control?.WaitIfPaused(cancellationToken);
+                        rippedSectors += sectorsRead;
+                        progress?.Report(new CdRipProgress(
+                            $"{title} を取り込み中",
+                            totalSectors == 0 ? 0 : Math.Min(0.999, (double)rippedSectors / totalSectors),
+                            displayTrackNumber,
+                            tracks.Count,
+                            title));
+                    }, progress, displayTrackNumber, tracks.Count, title, work.Id, request.Control, cancellationToken);
 
-            work.Tracks.Add(new LibraryTrack
+                    ValidateRippedTrack(wavPath);
+                    var finalPath = await TryEncodeFlacAsync(wavPath, progress, track.Number, displayTrackNumber, tracks.Count, title, work.Id, cancellationToken);
+                    ValidateRippedTrack(finalPath);
+
+                    work.Tracks.Add(new LibraryTrack
+                    {
+                        DiscNumber = metadataTrack?.DiscNumber ?? 1,
+                        TrackNumber = track.Number,
+                        Title = title,
+                        CreatorName = creatorName,
+                        DurationSeconds = track.DurationSeconds,
+                        AssetPath = finalPath
+                    });
+
+                    AppLog.Info("CD track rip completed", new Dictionary<string, object?>
+                    {
+                        ["workId"] = work.Id,
+                        ["workTitle"] = work.WorkTitle,
+                        ["trackNumber"] = track.Number,
+                        ["displayTrackNumber"] = displayTrackNumber,
+                        ["trackCount"] = tracks.Count,
+                        ["trackTitle"] = title,
+                        ["assetPath"] = finalPath,
+                        ["byteLength"] = new FileInfo(finalPath).Length,
+                        ["durationSeconds"] = track.DurationSeconds
+                    });
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error("CD track rip failed", ex, new Dictionary<string, object?>
+                    {
+                        ["workId"] = work.Id,
+                        ["workTitle"] = work.WorkTitle,
+                        ["trackNumber"] = track.Number,
+                        ["displayTrackNumber"] = displayTrackNumber,
+                        ["trackCount"] = tracks.Count,
+                        ["trackTitle"] = title,
+                        ["assetPath"] = wavPath
+                    });
+                    throw;
+                }
+            }
+
+            progress?.Report(new CdRipProgress("音声ファイルの保存が完了しました", 1));
+            AppLog.Info("CD rip completed", new Dictionary<string, object?>
             {
-                DiscNumber = metadataTrack?.DiscNumber ?? 1,
-                TrackNumber = track.Number,
-                Title = title,
-                CreatorName = creatorName,
-                DurationSeconds = track.DurationSeconds,
-                AssetPath = finalPath
+                ["workId"] = work.Id,
+                ["workTitle"] = work.WorkTitle,
+                ["sourceDrive"] = request.Drive.DriveLetter,
+                ["trackCount"] = work.Tracks.Count,
+                ["assetCount"] = work.Tracks.Count,
+                ["totalDurationSeconds"] = work.Tracks.Sum(track => track.DurationSeconds)
             });
+            return work;
         }
-
-        progress?.Report(new CdRipProgress("音声ファイルの保存が完了しました", 1));
-        return work;
+        catch (Exception ex)
+        {
+            AppLog.Error("CD rip failed", ex, new Dictionary<string, object?>
+            {
+                ["workId"] = workId,
+                ["workTitle"] = request.WorkTitle,
+                ["sourceDrive"] = request.Drive.DriveLetter,
+                ["destinationDirectory"] = request.DestinationDirectory
+            });
+            throw;
+        }
     }
 
     public Task<string> ExtractPreviewTrackAsync(
@@ -267,6 +356,7 @@ public sealed class CdRippingService
         int displayTrackNumber,
         int trackCount,
         string title,
+        string workId,
         CdRipControl? control,
         CancellationToken cancellationToken)
     {
@@ -278,8 +368,20 @@ public sealed class CdRippingService
                 RipTrack(handle, track, filePath, onSectorsRead, control, cancellationToken);
                 return;
             }
-            catch when (attempt < maxAttempts && !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (attempt < maxAttempts && !cancellationToken.IsCancellationRequested)
             {
+                AppLog.Warn("CD track rip retry", ex, new Dictionary<string, object?>
+                {
+                    ["workId"] = workId,
+                    ["trackNumber"] = track.Number,
+                    ["displayTrackNumber"] = displayTrackNumber,
+                    ["trackCount"] = trackCount,
+                    ["trackTitle"] = title,
+                    ["assetPath"] = filePath,
+                    ["attempt"] = attempt,
+                    ["nextAttempt"] = attempt + 1,
+                    ["maxAttempts"] = maxAttempts
+                });
                 progress?.Report(new CdRipProgress(
                     $"{title} の読み取りに失敗したため再試行中",
                     0,
@@ -347,15 +449,27 @@ public sealed class CdRippingService
     private static async Task<string> TryEncodeFlacAsync(
         string wavPath,
         IProgress<CdRipProgress>? progress,
+        int trackNumber,
         int displayTrackNumber,
         int trackCount,
         string title,
+        string workId,
         CancellationToken cancellationToken)
     {
         var flacPath = Path.ChangeExtension(wavPath, ".flac");
         var encoder = FindExecutable("flac.exe") ?? FindExecutable("flac") ?? FindExecutable("ffmpeg.exe") ?? FindExecutable("ffmpeg");
         if (encoder is null)
         {
+            AppLog.Warn("CD encoder fallback to WAV", new Dictionary<string, object?>
+            {
+                ["workId"] = workId,
+                ["trackNumber"] = trackNumber,
+                ["displayTrackNumber"] = displayTrackNumber,
+                ["trackCount"] = trackCount,
+                ["trackTitle"] = title,
+                ["assetPath"] = wavPath,
+                ["reason"] = "encoder_not_found"
+            });
             progress?.Report(new CdRipProgress(
                 $"{title} はWAVで保存しました（FLACエンコーダーが見つかりません）",
                 1,
@@ -392,6 +506,19 @@ public sealed class CdRippingService
         await process.WaitForExitAsync(cancellationToken);
         if (process.ExitCode != 0 || !File.Exists(flacPath) || new FileInfo(flacPath).Length == 0)
         {
+            AppLog.Warn("CD encoder fallback to WAV", new Dictionary<string, object?>
+            {
+                ["workId"] = workId,
+                ["trackNumber"] = trackNumber,
+                ["displayTrackNumber"] = displayTrackNumber,
+                ["trackCount"] = trackCount,
+                ["trackTitle"] = title,
+                ["assetPath"] = wavPath,
+                ["flacPath"] = flacPath,
+                ["encoderPath"] = encoder,
+                ["exitCode"] = process.ExitCode,
+                ["reason"] = File.Exists(flacPath) ? "empty_encoded_file" : "encoder_failed"
+            });
             return wavPath;
         }
 

@@ -35,6 +35,11 @@ public static class EncryptedDriveBlobCodec
     {
         if (key.Length != KeySizeBytes)
         {
+            AppLog.Error("Audixa Drive key validation failed", null, new Dictionary<string, object?>
+            {
+                ["actualByteLength"] = key.Length,
+                ["requiredByteLength"] = KeySizeBytes
+            });
             throw new InvalidOperationException($"Audixa Drive key must be exactly {KeySizeBytes} bytes.");
         }
     }
@@ -45,32 +50,55 @@ public static class EncryptedDriveBlobCodec
         ReadOnlyMemory<byte> key,
         CancellationToken cancellationToken = default)
     {
-        ValidateKey(key.Span);
-        await encrypted.WriteAsync(Magic, cancellationToken);
-
-        var plaintextBuffer = new byte[MaxChunkPlaintextBytes];
-        var nonce = new byte[NonceSizeBytes];
-        using var aes = new AesGcm(key.Span, TagSizeBytes);
-
-        while (true)
+        var chunkCount = 0;
+        var plaintextBytes = 0L;
+        AppLog.Info("Encrypted Drive blob encryption started");
+        try
         {
-            var read = await ReadAtLeastOneChunkAsync(plaintext, plaintextBuffer, cancellationToken);
-            if (read == 0)
+            ValidateKey(key.Span);
+            await encrypted.WriteAsync(Magic, cancellationToken);
+
+            var plaintextBuffer = new byte[MaxChunkPlaintextBytes];
+            var nonce = new byte[NonceSizeBytes];
+            using var aes = new AesGcm(key.Span, TagSizeBytes);
+
+            while (true)
             {
-                break;
+                var read = await ReadAtLeastOneChunkAsync(plaintext, plaintextBuffer, cancellationToken);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                RandomNumberGenerator.Fill(nonce);
+                var ciphertext = new byte[read];
+                var tag = new byte[TagSizeBytes];
+                aes.Encrypt(nonce, plaintextBuffer.AsSpan(0, read), ciphertext, tag);
+
+                var chunkLength = new byte[4];
+                BinaryPrimitives.WriteUInt32BigEndian(chunkLength, (uint)read);
+                await encrypted.WriteAsync(chunkLength, cancellationToken);
+                await encrypted.WriteAsync(nonce, cancellationToken);
+                await encrypted.WriteAsync(ciphertext, cancellationToken);
+                await encrypted.WriteAsync(tag, cancellationToken);
+                chunkCount++;
+                plaintextBytes += read;
             }
 
-            RandomNumberGenerator.Fill(nonce);
-            var ciphertext = new byte[read];
-            var tag = new byte[TagSizeBytes];
-            aes.Encrypt(nonce, plaintextBuffer.AsSpan(0, read), ciphertext, tag);
-
-            var chunkLength = new byte[4];
-            BinaryPrimitives.WriteUInt32BigEndian(chunkLength, (uint)read);
-            await encrypted.WriteAsync(chunkLength, cancellationToken);
-            await encrypted.WriteAsync(nonce, cancellationToken);
-            await encrypted.WriteAsync(ciphertext, cancellationToken);
-            await encrypted.WriteAsync(tag, cancellationToken);
+            AppLog.Info("Encrypted Drive blob encryption completed", new Dictionary<string, object?>
+            {
+                ["chunkCount"] = chunkCount,
+                ["plaintextBytes"] = plaintextBytes
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Encrypted Drive blob encryption failed", ex, new Dictionary<string, object?>
+            {
+                ["chunkCount"] = chunkCount,
+                ["plaintextBytes"] = plaintextBytes
+            });
+            throw;
         }
     }
 
@@ -80,44 +108,67 @@ public static class EncryptedDriveBlobCodec
         ReadOnlyMemory<byte> key,
         CancellationToken cancellationToken = default)
     {
-        ValidateKey(key.Span);
-        var header = new byte[Magic.Length];
-        await ReadExactlyOrThrowAsync(encrypted, header, "encrypted blob header", cancellationToken);
-        if (!header.AsSpan().SequenceEqual(Magic))
+        var chunkCount = 0;
+        var plaintextBytes = 0L;
+        AppLog.Info("Encrypted Drive blob decryption started");
+        try
         {
-            throw new InvalidOperationException("Input is not an Audixa encrypted Drive blob.");
+            ValidateKey(key.Span);
+            var header = new byte[Magic.Length];
+            await ReadExactlyOrThrowAsync(encrypted, header, "encrypted blob header", cancellationToken);
+            if (!header.AsSpan().SequenceEqual(Magic))
+            {
+                throw new InvalidOperationException("Input is not an Audixa encrypted Drive blob.");
+            }
+
+            using var aes = new AesGcm(key.Span, TagSizeBytes);
+            var chunkLength = new byte[4];
+            while (await TryReadChunkLengthAsync(encrypted, chunkLength, cancellationToken))
+            {
+                var plaintextLength = BinaryPrimitives.ReadUInt32BigEndian(chunkLength);
+                if (plaintextLength > MaxChunkPlaintextBytes)
+                {
+                    throw new InvalidDataException($"Encrypted blob chunk is too large: {plaintextLength} bytes.");
+                }
+
+                var nonce = new byte[NonceSizeBytes];
+                await ReadExactlyOrThrowAsync(encrypted, nonce, "encrypted blob nonce", cancellationToken);
+                var ciphertextAndTag = new byte[plaintextLength + TagSizeBytes];
+                await ReadExactlyOrThrowAsync(encrypted, ciphertextAndTag, "encrypted blob chunk", cancellationToken);
+
+                var plaintextChunk = new byte[plaintextLength];
+                try
+                {
+                    aes.Decrypt(
+                        nonce,
+                        ciphertextAndTag.AsSpan(0, (int)plaintextLength),
+                        ciphertextAndTag.AsSpan((int)plaintextLength, TagSizeBytes),
+                        plaintextChunk);
+                }
+                catch (CryptographicException error)
+                {
+                    throw new InvalidDataException("Encrypted Drive blob authentication failed.", error);
+                }
+
+                await plaintext.WriteAsync(plaintextChunk, cancellationToken);
+                chunkCount++;
+                plaintextBytes += plaintextLength;
+            }
+
+            AppLog.Info("Encrypted Drive blob decryption completed", new Dictionary<string, object?>
+            {
+                ["chunkCount"] = chunkCount,
+                ["plaintextBytes"] = plaintextBytes
+            });
         }
-
-        using var aes = new AesGcm(key.Span, TagSizeBytes);
-        var chunkLength = new byte[4];
-        while (await TryReadChunkLengthAsync(encrypted, chunkLength, cancellationToken))
+        catch (Exception ex)
         {
-            var plaintextLength = BinaryPrimitives.ReadUInt32BigEndian(chunkLength);
-            if (plaintextLength > MaxChunkPlaintextBytes)
+            AppLog.Error("Encrypted Drive blob decryption failed", ex, new Dictionary<string, object?>
             {
-                throw new InvalidDataException($"Encrypted blob chunk is too large: {plaintextLength} bytes.");
-            }
-
-            var nonce = new byte[NonceSizeBytes];
-            await ReadExactlyOrThrowAsync(encrypted, nonce, "encrypted blob nonce", cancellationToken);
-            var ciphertextAndTag = new byte[plaintextLength + TagSizeBytes];
-            await ReadExactlyOrThrowAsync(encrypted, ciphertextAndTag, "encrypted blob chunk", cancellationToken);
-
-            var plaintextChunk = new byte[plaintextLength];
-            try
-            {
-                aes.Decrypt(
-                    nonce,
-                    ciphertextAndTag.AsSpan(0, (int)plaintextLength),
-                    ciphertextAndTag.AsSpan((int)plaintextLength, TagSizeBytes),
-                    plaintextChunk);
-            }
-            catch (CryptographicException error)
-            {
-                throw new InvalidDataException("Encrypted Drive blob authentication failed.", error);
-            }
-
-            await plaintext.WriteAsync(plaintextChunk, cancellationToken);
+                ["chunkCount"] = chunkCount,
+                ["plaintextBytes"] = plaintextBytes
+            });
+            throw;
         }
     }
 

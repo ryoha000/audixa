@@ -44,7 +44,15 @@ public sealed class GoogleDriveAssetStore
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        _ = work;
+        AppLog.Info("Google Drive Asset upload started", new Dictionary<string, object?>
+        {
+            ["workId"] = work.Id,
+            ["workTitle"] = work.WorkTitle,
+            ["assetId"] = asset.Id,
+            ["assetKind"] = asset.Kind,
+            ["assetPath"] = asset.Path,
+            ["driveFileIdPresent"] = !string.IsNullOrWhiteSpace(asset.DriveFileId)
+        });
         var service = await GetDriveServiceAsync(cancellationToken);
         if (!string.IsNullOrWhiteSpace(asset.DriveFileId))
         {
@@ -52,12 +60,24 @@ public sealed class GoogleDriveAssetStore
             if (EncryptedDriveBlobCodec.IsOpaqueObjectName(existingName))
             {
                 await GetExistingDriveKeyAsync(service, cancellationToken);
+                AppLog.Info("Google Drive Asset upload skipped; existing encrypted object found", new Dictionary<string, object?>
+                {
+                    ["workId"] = work.Id,
+                    ["assetId"] = asset.Id,
+                    ["driveFileIdPresent"] = true
+                });
                 return asset.DriveFileId;
             }
         }
 
         if (!File.Exists(asset.Path))
         {
+            AppLog.Error("Google Drive Asset upload missing local file", null, new Dictionary<string, object?>
+            {
+                ["workId"] = work.Id,
+                ["assetId"] = asset.Id,
+                ["assetPath"] = asset.Path
+            });
             throw new FileNotFoundException("Asset file was not found.", asset.Path);
         }
 
@@ -69,6 +89,7 @@ public sealed class GoogleDriveAssetStore
         progress?.Report($"Google Drive用に暗号化中: {asset.FileName}");
         var encryptedTempPath = Path.Combine(Path.GetTempPath(), "Audixa", "drive-encrypted", $"{Guid.NewGuid():N}.adb");
         Directory.CreateDirectory(Path.GetDirectoryName(encryptedTempPath)!);
+        var uploadFailed = false;
         try
         {
             await using (var input = File.OpenRead(asset.Path))
@@ -76,6 +97,15 @@ public sealed class GoogleDriveAssetStore
             {
                 await EncryptedDriveBlobCodec.EncryptAsync(input, output, key, cancellationToken);
             }
+            AppLog.Info("Google Drive Asset encrypted", new Dictionary<string, object?>
+            {
+                ["workId"] = work.Id,
+                ["assetId"] = asset.Id,
+                ["assetPath"] = asset.Path,
+                ["byteLength"] = asset.ByteLength,
+                ["encryptedTempPath"] = encryptedTempPath,
+                ["encryptedByteLength"] = new FileInfo(encryptedTempPath).Length
+            });
 
             progress?.Report($"Google Driveへ暗号化済みアセットをアップロード中: {asset.FileName}");
             await using var stream = File.OpenRead(encryptedTempPath);
@@ -107,13 +137,60 @@ public sealed class GoogleDriveAssetStore
                 await TrashDriveFileAsync(service, previousDriveFileId, cancellationToken);
             }
 
+            AppLog.Info("Google Drive Asset upload completed", new Dictionary<string, object?>
+            {
+                ["workId"] = work.Id,
+                ["assetId"] = asset.Id,
+                ["assetKind"] = asset.Kind,
+                ["byteLength"] = asset.ByteLength,
+                ["driveFileIdPresent"] = !string.IsNullOrWhiteSpace(asset.DriveFileId),
+                ["previousDriveFileIdPresent"] = !string.IsNullOrWhiteSpace(previousDriveFileId)
+            });
             return asset.DriveFileId;
+        }
+        catch (Exception ex)
+        {
+            uploadFailed = true;
+            AppLog.Error("Google Drive Asset upload failed", ex, new Dictionary<string, object?>
+            {
+                ["workId"] = work.Id,
+                ["assetId"] = asset.Id,
+                ["assetKind"] = asset.Kind,
+                ["assetPath"] = asset.Path,
+                ["encryptedTempPath"] = encryptedTempPath
+            });
+            throw;
         }
         finally
         {
             if (File.Exists(encryptedTempPath))
             {
-                File.Delete(encryptedTempPath);
+                try
+                {
+                    File.Delete(encryptedTempPath);
+                    AppLog.Info("Google Drive encrypted temp file deleted", new Dictionary<string, object?>
+                    {
+                        ["encryptedTempPath"] = encryptedTempPath
+                    });
+                }
+                catch (Exception ex)
+                {
+                    var context = new Dictionary<string, object?>
+                    {
+                        ["encryptedTempPath"] = encryptedTempPath,
+                        ["workId"] = work.Id,
+                        ["assetId"] = asset.Id
+                    };
+                    if (uploadFailed)
+                    {
+                        AppLog.Warn("Failed to delete Google Drive encrypted temp file after upload failure", ex, context);
+                    }
+                    else
+                    {
+                        AppLog.Error("Failed to delete Google Drive encrypted temp file after upload success", ex, context);
+                        throw new IOException($"Encrypted Google Drive upload temp file could not be deleted: {encryptedTempPath}", ex);
+                    }
+                }
             }
         }
     }
@@ -154,20 +231,35 @@ public sealed class GoogleDriveAssetStore
 
     public async Task<GoogleDriveAccountInfo> GetAccountInfoAsync(CancellationToken cancellationToken = default)
     {
+        AppLog.Info("Google Drive account info load started");
         var service = await GetDriveServiceAsync(cancellationToken);
-        return await GetAccountInfoAsync(service, cancellationToken);
+        var account = await GetAccountInfoAsync(service, cancellationToken);
+        AppLog.Info("Google Drive account info load completed", new Dictionary<string, object?>
+        {
+            ["emailPresent"] = !string.IsNullOrWhiteSpace(account.EmailAddress),
+            ["displayNamePresent"] = !string.IsNullOrWhiteSpace(account.DisplayName)
+        });
+        return account;
     }
 
     public async Task<GoogleDriveAccountInfo> SelectAccountAsync(CancellationToken cancellationToken = default)
     {
+        AppLog.Info("Google Drive account selection started");
         var service = await GetDriveServiceAsync(cancellationToken, forceAccountSelection: true);
-        return await GetAccountInfoAsync(service, cancellationToken);
+        var account = await GetAccountInfoAsync(service, cancellationToken);
+        AppLog.Info("Google Drive account selection completed", new Dictionary<string, object?>
+        {
+            ["emailPresent"] = !string.IsNullOrWhiteSpace(account.EmailAddress),
+            ["displayNamePresent"] = !string.IsNullOrWhiteSpace(account.DisplayName)
+        });
+        return account;
     }
 
     public async Task<int> CleanupLegacyPlaintextLayoutAsync(
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        AppLog.Info("Google Drive legacy plaintext cleanup started");
         var service = await GetDriveServiceAsync(cancellationToken);
         var rootFolderId = await GetRootFolderIdAsync(service, cancellationToken);
         var trashedCount = 0;
@@ -197,6 +289,10 @@ public sealed class GoogleDriveAssetStore
         }
         while (!string.IsNullOrWhiteSpace(pageToken));
 
+        AppLog.Info("Google Drive legacy plaintext cleanup completed", new Dictionary<string, object?>
+        {
+            ["trashedCount"] = trashedCount
+        });
         return trashedCount;
     }
 
@@ -263,6 +359,12 @@ public sealed class GoogleDriveAssetStore
                 ClientSecret = _options.GoogleClientSecret
             };
             var tokenStorePath = TokenStorePath();
+            AppLog.Info("Google Drive service authorization started", new Dictionary<string, object?>
+            {
+                ["tokenStorePath"] = tokenStorePath,
+                ["forceAccountSelection"] = forceAccountSelection,
+                ["rootFolderName"] = _options.GoogleDriveRootFolderName
+            });
             var initializer = new GoogleAuthorizationCodeFlow.Initializer
             {
                 ClientSecrets = secrets,
@@ -281,6 +383,11 @@ public sealed class GoogleDriveAssetStore
             {
                 HttpClientInitializer = credential,
                 ApplicationName = "Audixa"
+            });
+            AppLog.Info("Google Drive service authorization completed", new Dictionary<string, object?>
+            {
+                ["tokenStorePath"] = tokenStorePath,
+                ["forceAccountSelection"] = forceAccountSelection
             });
             return _driveService;
         }
@@ -384,10 +491,15 @@ public sealed class GoogleDriveAssetStore
         var existingKeyFileId = await FindFileAsync(service, versionFolderId, DriveKeyFileName, cancellationToken);
         if (!string.IsNullOrWhiteSpace(existingKeyFileId))
         {
+            AppLog.Info("Google Drive encryption key found", new Dictionary<string, object?>
+            {
+                ["keyFileIdPresent"] = true
+            });
             return await ReadDriveKeyAsync(service, existingKeyFileId, cancellationToken);
         }
 
         _driveKey = EncryptedDriveBlobCodec.CreateKey();
+        AppLog.Info("Google Drive encryption key creation started");
         using var stream = new MemoryStream(_driveKey, writable: false);
         var metadata = new DriveFile
         {
@@ -402,6 +514,10 @@ public sealed class GoogleDriveAssetStore
             throw result.Exception;
         }
 
+        AppLog.Info("Google Drive encryption key creation completed", new Dictionary<string, object?>
+        {
+            ["keyFileIdPresent"] = !string.IsNullOrWhiteSpace(request.ResponseBody?.Id)
+        });
         return _driveKey;
     }
 
@@ -429,6 +545,11 @@ public sealed class GoogleDriveAssetStore
         var existingKeyFileId = await FindFileAsync(service, versionFolderId, DriveKeyFileName, cancellationToken);
         if (string.IsNullOrWhiteSpace(existingKeyFileId))
         {
+            AppLog.Error("Google Drive encryption key missing", null, new Dictionary<string, object?>
+            {
+                ["rootFolderName"] = _options.GoogleDriveRootFolderName,
+                ["versionFolderName"] = DriveFormatVersionFolderName
+            });
             throw new InvalidOperationException($"Audixa Drive key was not found: {_options.GoogleDriveRootFolderName}/{DriveFormatVersionFolderName}/{DriveKeyFileName}");
         }
 
@@ -437,11 +558,19 @@ public sealed class GoogleDriveAssetStore
 
     private async Task<byte[]> ReadDriveKeyAsync(DriveService service, string fileId, CancellationToken cancellationToken)
     {
+        AppLog.Info("Google Drive encryption key read started", new Dictionary<string, object?>
+        {
+            ["keyFileIdPresent"] = !string.IsNullOrWhiteSpace(fileId)
+        });
         using var output = new MemoryStream();
         var download = service.Files.Get(fileId);
         await download.DownloadAsync(output, cancellationToken);
         _driveKey = output.ToArray();
         EncryptedDriveBlobCodec.ValidateKey(_driveKey);
+        AppLog.Info("Google Drive encryption key read completed", new Dictionary<string, object?>
+        {
+            ["keyByteLength"] = _driveKey.Length
+        });
         return _driveKey;
     }
 
@@ -487,9 +616,19 @@ public sealed class GoogleDriveAssetStore
         var folder = existing.Files?.FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(folder?.Id))
         {
+            AppLog.Info("Google Drive folder found", new Dictionary<string, object?>
+            {
+                ["folderName"] = folderName,
+                ["parentIdPresent"] = !string.IsNullOrWhiteSpace(parentId)
+            });
             return folder.Id;
         }
 
+        AppLog.Info("Google Drive folder creation started", new Dictionary<string, object?>
+        {
+            ["folderName"] = folderName,
+            ["parentIdPresent"] = !string.IsNullOrWhiteSpace(parentId)
+        });
         var create = service.Files.Create(new DriveFile
         {
             Name = folderName,
@@ -498,6 +637,11 @@ public sealed class GoogleDriveAssetStore
         });
         create.Fields = "id";
         var created = await create.ExecuteAsync(cancellationToken);
+        AppLog.Info("Google Drive folder creation completed", new Dictionary<string, object?>
+        {
+            ["folderName"] = folderName,
+            ["folderIdPresent"] = !string.IsNullOrWhiteSpace(created.Id)
+        });
         return created.Id;
     }
 
@@ -531,8 +675,9 @@ public sealed class GoogleDriveAssetStore
                     return true;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Warn("Google OAuth browser launch via WinUI failed", ex);
             }
 
             try
@@ -542,8 +687,9 @@ public sealed class GoogleDriveAssetStore
                     return true;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Warn("Google OAuth browser launch via default receiver failed", ex);
             }
 
             throw new InvalidOperationException("Googleログイン用のブラウザを開けませんでした。Windowsの既定のブラウザ設定を確認してください。");

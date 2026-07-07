@@ -143,13 +143,30 @@ public sealed class MusicBrainzDiscMetadataService
         CancellationToken cancellationToken = default)
     {
         var requestUri = BuildDiscIdLookupUri(_baseUri, toc);
+        AppLog.Info("MusicBrainz Disc ID lookup started", new Dictionary<string, object?>
+        {
+            ["discId"] = toc.DiscId,
+            ["trackCount"] = toc.TrackCount,
+            ["requestPath"] = requestUri.AbsolutePath
+        });
 
         using var response = await _httpClient.GetAsync(requestUri, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
+            AppLog.Info("MusicBrainz Disc ID lookup completed", new Dictionary<string, object?>
+            {
+                ["discId"] = toc.DiscId,
+                ["statusCode"] = (int)response.StatusCode,
+                ["candidateCount"] = 0
+            });
             return [];
         }
 
+        AppLog.Info("MusicBrainz Disc ID lookup response", new Dictionary<string, object?>
+        {
+            ["discId"] = toc.DiscId,
+            ["statusCode"] = (int)response.StatusCode
+        });
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
@@ -163,11 +180,25 @@ public sealed class MusicBrainzDiscMetadataService
         var parsedCandidates = MusicBrainzDiscMetadataParser.ParseCandidates(document.RootElement, toc);
         if (parsedCandidates.Count > 0)
         {
-            return MarkDefaultCandidates(parsedCandidates, allowDefault: true);
+            var marked = MarkDefaultCandidates(parsedCandidates, allowDefault: true);
+            AppLog.Info("MusicBrainz Disc ID lookup completed", new Dictionary<string, object?>
+            {
+                ["discId"] = toc.DiscId,
+                ["candidateCount"] = marked.Count,
+                ["hasDefault"] = marked.Any(candidate => candidate.IsDefault)
+            });
+            return marked;
         }
 
         var summaryCandidates = MusicBrainzDiscMetadataParser.ParseSummaryCandidates(releases);
-        return MarkDefaultCandidates(summaryCandidates, allowDefault: false);
+        var summary = MarkDefaultCandidates(summaryCandidates, allowDefault: false);
+        AppLog.Info("MusicBrainz Disc ID lookup completed", new Dictionary<string, object?>
+        {
+            ["discId"] = toc.DiscId,
+            ["candidateCount"] = summary.Count,
+            ["summaryOnly"] = true
+        });
+        return summary;
     }
 
     public async Task<DiscMetadata?> LookupReleaseAsync(
@@ -181,16 +212,40 @@ public sealed class MusicBrainzDiscMetadataService
         }
 
         var releaseUri = BuildReleaseLookupUri(_baseUri, releaseId, ReleaseLookupIncludes);
+        AppLog.Info("MusicBrainz release lookup started", new Dictionary<string, object?>
+        {
+            ["releaseId"] = releaseId,
+            ["discId"] = toc.DiscId,
+            ["requestPath"] = releaseUri.AbsolutePath
+        });
         using var releaseResponse = await _httpClient.GetAsync(releaseUri, cancellationToken);
         if (releaseResponse.StatusCode == HttpStatusCode.NotFound)
         {
+            AppLog.Info("MusicBrainz release lookup completed", new Dictionary<string, object?>
+            {
+                ["releaseId"] = releaseId,
+                ["statusCode"] = (int)releaseResponse.StatusCode,
+                ["found"] = false
+            });
             return null;
         }
 
+        AppLog.Info("MusicBrainz release lookup response", new Dictionary<string, object?>
+        {
+            ["releaseId"] = releaseId,
+            ["statusCode"] = (int)releaseResponse.StatusCode
+        });
         releaseResponse.EnsureSuccessStatusCode();
         await using var releaseStream = await releaseResponse.Content.ReadAsStreamAsync(cancellationToken);
         using var releaseDocument = await JsonDocument.ParseAsync(releaseStream, cancellationToken: cancellationToken);
-        return MusicBrainzDiscMetadataParser.ParseBest(releaseDocument.RootElement, toc);
+        var metadata = MusicBrainzDiscMetadataParser.ParseBest(releaseDocument.RootElement, toc);
+        AppLog.Info("MusicBrainz release lookup completed", new Dictionary<string, object?>
+        {
+            ["releaseId"] = releaseId,
+            ["found"] = metadata is not null,
+            ["trackCount"] = metadata?.Tracks.Count
+        });
+        return metadata;
     }
 
     public static Uri BuildDiscIdLookupUri(Uri baseUri, CdTableOfContents toc)

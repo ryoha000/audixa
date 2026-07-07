@@ -2,6 +2,10 @@ using System.Net;
 using System.Text.Json;
 using Audixa.Desktop.Services;
 
+Environment.SetEnvironmentVariable(
+    "AUDIXA_DATA_ROOT",
+    Path.Combine(Path.GetTempPath(), "Audixa.Desktop.Tests", Guid.NewGuid().ToString("n")));
+
 var tests = new (string Name, Func<Task> Body)[]
 {
     ("MusicBrainz Disc ID matches the documented CD-DA example", () => RunSync(DiscIdMatchesDocumentedExample)),

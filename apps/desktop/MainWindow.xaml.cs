@@ -1,3 +1,4 @@
+using Audixa.Desktop.Services;
 using Microsoft.UI.Xaml;
 
 // To learn more about WinUI, the WinUI project structure,
@@ -14,14 +15,23 @@ public sealed partial class MainWindow : Window
 {
     public MainWindow()
     {
+        AppLog.Info("MainWindow constructing");
         InitializeComponent();
+        AppLog.Info("MainWindow XAML initialized");
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+        AppLog.Info("MainWindow title bar configured");
 
         AppWindow.SetIcon("Assets/AppIcon.ico");
+        AppLog.Info("MainWindow icon configured");
 
         // Navigate the root frame to the main page on startup.
-        RootFrame.Navigate(typeof(MainPage));
+        var navigated = RootFrame.Navigate(typeof(MainPage));
+        AppLog.Info("MainWindow root frame navigation completed", new Dictionary<string, object?>
+        {
+            ["targetPage"] = nameof(MainPage),
+            ["navigated"] = navigated
+        });
     }
 }

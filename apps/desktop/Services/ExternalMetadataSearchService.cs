@@ -27,9 +27,19 @@ public sealed class ExternalMetadataSearchService
     {
         if (string.IsNullOrWhiteSpace(keyword))
         {
+            AppLog.Info("External metadata search skipped", new Dictionary<string, object?>
+            {
+                ["reason"] = "empty_keyword"
+            });
             return [];
         }
 
+        AppLog.Info("External metadata search started", new Dictionary<string, object?>
+        {
+            ["keywordLength"] = keyword.Trim().Length,
+            ["discId"] = toc.DiscId,
+            ["trackCount"] = toc.TrackCount
+        });
         progress?.Report("Audixa metadata APIを検索中");
         var token = await EnsureDeviceTokenAsync(cancellationToken);
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_apiBaseUri, "v1/metadata/search"))
@@ -44,28 +54,47 @@ public sealed class ExternalMetadataSearchService
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
 
         using var response = await _httpClient.SendAsync(request, cancellationToken);
+        AppLog.Info("External metadata search response", new Dictionary<string, object?>
+        {
+            ["statusCode"] = (int)response.StatusCode
+        });
         response.EnsureSuccessStatusCode();
         var result = await response.Content.ReadFromJsonAsync<MetadataSearchResponse>(cancellationToken: cancellationToken);
         progress?.Report("候補を整理中");
 
-        return (result?.Candidates ?? [])
+        var candidates = (result?.Candidates ?? [])
             .Select(candidate => ToDiscMetadataCandidate(candidate, toc))
             .OrderByDescending(candidate => candidate.Score)
             .ThenBy(candidate => candidate.Metadata.ReleaseTitle, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
+        AppLog.Info("External metadata search completed", new Dictionary<string, object?>
+        {
+            ["candidateCount"] = candidates.Count
+        });
+        return candidates;
     }
 
     private async Task<string> EnsureDeviceTokenAsync(CancellationToken cancellationToken)
     {
         if (!string.IsNullOrWhiteSpace(_deviceToken))
         {
+            AppLog.Info("External metadata device token reused");
             return _deviceToken;
         }
 
+        AppLog.Info("External metadata device registration started", new Dictionary<string, object?>
+        {
+            ["apiHost"] = _apiBaseUri.Host,
+            ["deviceName"] = Environment.MachineName
+        });
         using var response = await _httpClient.PostAsJsonAsync(
             new Uri(_apiBaseUri, "v1/devices/register"),
             new DeviceRegistrationRequest(Environment.MachineName, "desktop"),
             cancellationToken);
+        AppLog.Info("External metadata device registration response", new Dictionary<string, object?>
+        {
+            ["statusCode"] = (int)response.StatusCode
+        });
         response.EnsureSuccessStatusCode();
         var registration = await response.Content.ReadFromJsonAsync<DeviceRegistrationResponse>(cancellationToken: cancellationToken);
         _deviceToken = registration?.DeviceToken;
@@ -74,6 +103,10 @@ public sealed class ExternalMetadataSearchService
             throw new InvalidOperationException("Audixa metadata API did not return a device token.");
         }
 
+        AppLog.Info("External metadata device registration completed", new Dictionary<string, object?>
+        {
+            ["deviceTokenPresent"] = true
+        });
         return _deviceToken;
     }
 

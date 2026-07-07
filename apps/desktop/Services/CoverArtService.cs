@@ -61,6 +61,11 @@ public sealed class CoverArtArchiveService
         string? releaseGroupId = null,
         CancellationToken cancellationToken = default)
     {
+        AppLog.Info("Cover art candidates lookup started", new Dictionary<string, object?>
+        {
+            ["releaseIdPresent"] = !string.IsNullOrWhiteSpace(releaseId),
+            ["releaseGroupIdPresent"] = !string.IsNullOrWhiteSpace(releaseGroupId)
+        });
         var candidates = new List<CoverArtCandidate>();
         if (!string.IsNullOrWhiteSpace(releaseId))
         {
@@ -80,7 +85,13 @@ public sealed class CoverArtArchiveService
                 cancellationToken));
         }
 
-        return MarkDefaultCandidates(candidates);
+        var marked = MarkDefaultCandidates(candidates);
+        AppLog.Info("Cover art candidates lookup completed", new Dictionary<string, object?>
+        {
+            ["candidateCount"] = marked.Count,
+            ["hasDefault"] = marked.Any(candidate => candidate.IsDefault)
+        });
+        return marked;
     }
 
     public async Task<string> DownloadPreferredAsync(
@@ -88,15 +99,31 @@ public sealed class CoverArtArchiveService
         string destinationDirectory,
         CancellationToken cancellationToken = default)
     {
+        AppLog.Info("Cover art download started", new Dictionary<string, object?>
+        {
+            ["uriHost"] = image.PreferredDisplayUri.Host,
+            ["destinationDirectory"] = destinationDirectory
+        });
         Directory.CreateDirectory(destinationDirectory);
 
         using var response = await _httpClient.GetAsync(image.PreferredDisplayUri, cancellationToken);
+        AppLog.Info("Cover art download response", new Dictionary<string, object?>
+        {
+            ["uriHost"] = image.PreferredDisplayUri.Host,
+            ["statusCode"] = (int)response.StatusCode
+        });
         response.EnsureSuccessStatusCode();
 
         var extension = GetExtension(response.Content.Headers.ContentType?.MediaType, image.PreferredDisplayUri);
         var path = Path.Combine(destinationDirectory, "cover" + extension);
         await using var output = File.Create(path);
         await response.Content.CopyToAsync(output, cancellationToken);
+        AppLog.Info("Cover art download completed", new Dictionary<string, object?>
+        {
+            ["path"] = path,
+            ["byteLength"] = new FileInfo(path).Length,
+            ["contentType"] = response.Content.Headers.ContentType?.MediaType
+        });
         return path;
     }
 
@@ -116,16 +143,32 @@ public sealed class CoverArtArchiveService
         int sourcePriority,
         CancellationToken cancellationToken)
     {
+        AppLog.Info("Cover art endpoint lookup started", new Dictionary<string, object?>
+        {
+            ["source"] = source,
+            ["uriPath"] = uri.AbsolutePath
+        });
         using var response = await _httpClient.GetAsync(uri, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
+            AppLog.Info("Cover art endpoint lookup completed", new Dictionary<string, object?>
+            {
+                ["source"] = source,
+                ["statusCode"] = (int)response.StatusCode,
+                ["candidateCount"] = 0
+            });
             return [];
         }
 
+        AppLog.Info("Cover art endpoint lookup response", new Dictionary<string, object?>
+        {
+            ["source"] = source,
+            ["statusCode"] = (int)response.StatusCode
+        });
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-        return CoverArtArchiveParser.ParseAll(document.RootElement)
+        var candidates = CoverArtArchiveParser.ParseAll(document.RootElement)
             .Select(image => new CoverArtCandidate(
                 image,
                 source,
@@ -135,6 +178,12 @@ public sealed class CoverArtArchiveService
                     ? "フロント画像"
                     : "Cover Art Archive画像"))
             .ToList();
+        AppLog.Info("Cover art endpoint lookup completed", new Dictionary<string, object?>
+        {
+            ["source"] = source,
+            ["candidateCount"] = candidates.Count
+        });
+        return candidates;
     }
 
     private static string GetExtension(string? mediaType, Uri uri)

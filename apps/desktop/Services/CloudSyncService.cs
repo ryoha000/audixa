@@ -60,6 +60,10 @@ public sealed class CloudSyncService
         IReadOnlyCollection<LibraryWork> works,
         CancellationToken cancellationToken = default)
     {
+        AppLog.Info("Cloud sync plan creation started", new Dictionary<string, object?>
+        {
+            ["localWorkCount"] = works.Count
+        });
         var syncState = await LoadSyncStateAsync(cancellationToken);
         var workList = works
             .Select(work =>
@@ -94,7 +98,15 @@ public sealed class CloudSyncService
             .Select(id => new CloudSyncDeletedWorkPlanItem(id))
             .ToList();
 
-        return new CloudSyncPlan(workList, deleted);
+        var plan = new CloudSyncPlan(workList, deleted);
+        AppLog.Info("Cloud sync plan creation completed", new Dictionary<string, object?>
+        {
+            ["localWorkCount"] = works.Count,
+            ["uploadWorkCount"] = plan.Works.Count,
+            ["deletedWorkCount"] = plan.DeletedWorks.Count,
+            ["totalItems"] = plan.TotalItems
+        });
+        return plan;
     }
 
     public async Task SyncAsync(
@@ -103,6 +115,13 @@ public sealed class CloudSyncService
         Func<CloudSyncCheckpoint, CancellationToken, Task>? checkpointAsync = null,
         CancellationToken cancellationToken = default)
     {
+        AppLog.Info("Cloud sync started", new Dictionary<string, object?>
+        {
+            ["workCount"] = plan.Works.Count,
+            ["deletedWorkCount"] = plan.DeletedWorks.Count,
+            ["cleanupLegacyDriveLayout"] = plan.CleanupLegacyDriveLayout,
+            ["totalItems"] = plan.TotalItems
+        });
         var options = await DesktopSyncOptions.LoadAsync(cancellationToken);
         var drive = new GoogleDriveAssetStore(options);
         var token = await EnsureDeviceTokenAsync(options, cancellationToken);
@@ -114,6 +133,13 @@ public sealed class CloudSyncService
         {
             var work = item.Work;
             cancellationToken.ThrowIfCancellationRequested();
+            AppLog.Info("Cloud sync Work started", new Dictionary<string, object?>
+            {
+                ["workId"] = item.WorkId,
+                ["workTitle"] = work.WorkTitle,
+                ["trackCount"] = work.Tracks.Count,
+                ["assetCount"] = work.Assets.Count
+            });
             var currentItemNumber = Math.Min(completed + 1, total);
             progress?.Report(new CloudSyncProgress(
                 currentItemNumber,
@@ -147,12 +173,21 @@ public sealed class CloudSyncService
                 "ワーク",
                 work.WorkTitle,
                 "ワークを同期しました"));
+            AppLog.Info("Cloud sync Work completed", new Dictionary<string, object?>
+            {
+                ["workId"] = item.WorkId,
+                ["workTitle"] = work.WorkTitle
+            });
         }
 
         var deleted = new List<string>();
         foreach (var item in plan.DeletedWorks.Where(item => !publishedWorkIds.Contains(item.WorkId)).DistinctBy(item => item.WorkId))
         {
             var workId = item.WorkId;
+            AppLog.Info("Cloud sync deleted Work started", new Dictionary<string, object?>
+            {
+                ["workId"] = workId
+            });
             var currentItemNumber = Math.Min(completed + 1, total);
             progress?.Report(new CloudSyncProgress(
                 currentItemNumber,
@@ -172,6 +207,10 @@ public sealed class CloudSyncService
                 "削除",
                 workId,
                 "削除を同期しました"));
+            AppLog.Info("Cloud sync deleted Work completed", new Dictionary<string, object?>
+            {
+                ["workId"] = workId
+            });
         }
 
         if (deleted.Count > 0)
@@ -186,6 +225,7 @@ public sealed class CloudSyncService
         if (plan.CleanupLegacyDriveLayout)
         {
             var currentItemNumber = Math.Min(completed + 1, total);
+            AppLog.Info("Cloud sync legacy Drive cleanup started");
             var cleanupProgress = new InlineProgress<string>(detail => progress?.Report(new CloudSyncProgress(
                 currentItemNumber,
                 completed,
@@ -202,6 +242,10 @@ public sealed class CloudSyncService
                 "旧Drive配置を確認しています"));
             var trashedCount = await drive.CleanupLegacyPlaintextLayoutAsync(cleanupProgress, cancellationToken);
             completed++;
+            AppLog.Info("Cloud sync legacy Drive cleanup completed", new Dictionary<string, object?>
+            {
+                ["trashedCount"] = trashedCount
+            });
             progress?.Report(new CloudSyncProgress(
                 currentItemNumber,
                 completed,
@@ -220,6 +264,12 @@ public sealed class CloudSyncService
             "完了",
             "",
             "同期が完了しました"));
+        AppLog.Info("Cloud sync completed", new Dictionary<string, object?>
+        {
+            ["completedItems"] = completed,
+            ["totalItems"] = total,
+            ["deletedWorkCount"] = deleted.Count
+        });
     }
 
     public static string GetWorkId(LibraryWork work)
@@ -242,6 +292,13 @@ public sealed class CloudSyncService
         Func<CloudSyncCheckpoint, CancellationToken, Task>? checkpointAsync,
         CancellationToken cancellationToken)
     {
+        AppLog.Info("Build Work sync payload started", new Dictionary<string, object?>
+        {
+            ["workId"] = GetWorkId(work),
+            ["workTitle"] = work.WorkTitle,
+            ["trackCount"] = work.Tracks.Count,
+            ["assetCount"] = work.Assets.Count
+        });
         NormalizeLocalWork(work);
         var workId = GetWorkId(work);
         var assets = new List<AssetPayload>();
@@ -290,7 +347,7 @@ public sealed class CloudSyncService
         var creators = work.Creators.Count == 0
             ? [new LibraryCreator { Name = string.IsNullOrWhiteSpace(work.CreatorName) ? "Unknown creator" : work.CreatorName.Trim() }]
             : work.Creators.ToList();
-        return new WorkPayload(
+        var payload = new WorkPayload(
             workId,
             work.WorkTitle.Trim(),
             null,
@@ -306,6 +363,15 @@ public sealed class CloudSyncService
             work.Tags.Select(tag => tag.Trim()).Where(tag => tag.Length > 0).Distinct(StringComparer.CurrentCultureIgnoreCase).ToArray(),
             work.ImportedAt.ToUniversalTime().ToString("O"),
             DateTimeOffset.UtcNow.ToString("O"));
+        AppLog.Info("Build Work sync payload completed", new Dictionary<string, object?>
+        {
+            ["workId"] = workId,
+            ["trackCount"] = tracks.Count,
+            ["assetCount"] = assets.Count,
+            ["creatorCount"] = creators.Count,
+            ["tagCount"] = payload.Tags.Count
+        });
+        return payload;
     }
 
     private static async Task UploadAssetsAsync(
@@ -323,19 +389,53 @@ public sealed class CloudSyncService
             await transferSemaphore.WaitAsync(cancellationToken);
             try
             {
+                AppLog.Info("Cloud sync Asset upload started", new Dictionary<string, object?>
+                {
+                    ["workId"] = GetWorkId(work),
+                    ["workTitle"] = work.WorkTitle,
+                    ["assetId"] = asset.Id,
+                    ["assetKind"] = asset.Kind,
+                    ["assetPath"] = asset.Path,
+                    ["byteLength"] = asset.ByteLength,
+                    ["driveFileIdPresent"] = !string.IsNullOrWhiteSpace(asset.DriveFileId)
+                });
                 await drive.UploadAssetAsync(work, asset, progress, cancellationToken);
+                AppLog.Info("Cloud sync Asset upload completed", new Dictionary<string, object?>
+                {
+                    ["workId"] = GetWorkId(work),
+                    ["assetId"] = asset.Id,
+                    ["assetKind"] = asset.Kind,
+                    ["byteLength"] = asset.ByteLength,
+                    ["driveFileIdPresent"] = !string.IsNullOrWhiteSpace(asset.DriveFileId)
+                });
                 if (checkpointAsync is not null)
                 {
                     await checkpointSemaphore.WaitAsync(cancellationToken);
                     try
                     {
                         await checkpointAsync(new CloudSyncCheckpoint("asset", asset.Id), cancellationToken);
+                        AppLog.Info("Cloud sync Asset checkpoint completed", new Dictionary<string, object?>
+                        {
+                            ["assetId"] = asset.Id,
+                            ["workId"] = GetWorkId(work)
+                        });
                     }
                     finally
                     {
                         checkpointSemaphore.Release();
                     }
                 }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Cloud sync Asset upload failed", ex, new Dictionary<string, object?>
+                {
+                    ["workId"] = GetWorkId(work),
+                    ["assetId"] = asset.Id,
+                    ["assetKind"] = asset.Kind,
+                    ["assetPath"] = asset.Path
+                });
+                throw;
             }
             finally
             {
@@ -416,25 +516,50 @@ public sealed class CloudSyncService
     private async Task<string> EnsureDeviceTokenAsync(DesktopSyncOptions options, CancellationToken cancellationToken)
     {
         var path = DeviceTokenPath();
+        AppLog.Info("Device token load started", new Dictionary<string, object?>
+        {
+            ["deviceTokenPath"] = path
+        });
         if (File.Exists(path))
         {
             await using var stream = File.OpenRead(path);
             var saved = await JsonSerializer.DeserializeAsync<DeviceTokenFile>(stream, SerializerOptions, cancellationToken);
             if (!string.IsNullOrWhiteSpace(saved?.DeviceToken))
             {
+                AppLog.Info("Device token load completed", new Dictionary<string, object?>
+                {
+                    ["deviceTokenPath"] = path,
+                    ["deviceIdPresent"] = !string.IsNullOrWhiteSpace(saved.DeviceId),
+                    ["source"] = "cache"
+                });
                 return saved.DeviceToken;
             }
         }
 
+        AppLog.Info("Device token registration required", new Dictionary<string, object?>
+        {
+            ["deviceTokenPath"] = path
+        });
         var registration = await RegisterDeviceAsync(options, cancellationToken);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await using var output = File.Create(path);
         await JsonSerializer.SerializeAsync(output, registration, SerializerOptions, cancellationToken);
+        AppLog.Info("Device token saved", new Dictionary<string, object?>
+        {
+            ["deviceTokenPath"] = path,
+            ["deviceIdPresent"] = !string.IsNullOrWhiteSpace(registration.DeviceId)
+        });
         return registration.DeviceToken;
     }
 
     private async Task<DeviceTokenFile> RegisterDeviceAsync(DesktopSyncOptions options, CancellationToken cancellationToken)
     {
+        AppLog.Info("Device registration started", new Dictionary<string, object?>
+        {
+            ["apiBaseUrl"] = options.ApiBaseUrl,
+            ["deviceName"] = Environment.MachineName,
+            ["platform"] = "desktop"
+        });
         using var response = await _httpClient.PostAsJsonAsync(
             new Uri(new Uri(options.ApiBaseUrl.TrimEnd('/') + "/"), "v1/devices/register"),
             new { deviceName = Environment.MachineName, platform = "desktop" },
@@ -447,6 +572,11 @@ public sealed class CloudSyncService
             throw new InvalidOperationException("Worker did not return a device token.");
         }
 
+        AppLog.Info("Device registration completed", new Dictionary<string, object?>
+        {
+            ["statusCode"] = (int)response.StatusCode,
+            ["deviceIdPresent"] = !string.IsNullOrWhiteSpace(registration.DeviceId)
+        });
         return new DeviceTokenFile(registration.DeviceId, registration.DeviceToken);
     }
 
@@ -458,6 +588,11 @@ public sealed class CloudSyncService
 
     private async Task SendWithRetryAsync(DesktopSyncOptions options, string token, HttpMethod method, string path, HttpContent? content, CancellationToken cancellationToken)
     {
+        AppLog.Info("Worker API request started", new Dictionary<string, object?>
+        {
+            ["method"] = method.Method,
+            ["path"] = path
+        });
         using var request = new HttpRequestMessage(method, new Uri(new Uri(options.ApiBaseUrl.TrimEnd('/') + "/"), path.TrimStart('/')))
         {
             Content = content
@@ -466,9 +601,20 @@ public sealed class CloudSyncService
         using var response = await _httpClient.SendAsync(request, cancellationToken);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
+            AppLog.Warn("Worker API request unauthorized; deleting cached device token", new Dictionary<string, object?>
+            {
+                ["method"] = method.Method,
+                ["path"] = path
+            });
             File.Delete(DeviceTokenPath());
         }
 
+        AppLog.Info("Worker API request completed", new Dictionary<string, object?>
+        {
+            ["method"] = method.Method,
+            ["path"] = path,
+            ["statusCode"] = (int)response.StatusCode
+        });
         response.EnsureSuccessStatusCode();
     }
 
@@ -488,6 +634,18 @@ public sealed class CloudSyncService
         if (File.Exists(path))
         {
             File.Delete(path);
+            AppLog.Info("Sync state cleared", new Dictionary<string, object?>
+            {
+                ["syncStatePath"] = path
+            });
+        }
+        else
+        {
+            AppLog.Info("Sync state clear skipped", new Dictionary<string, object?>
+            {
+                ["syncStatePath"] = path,
+                ["reason"] = "missing_file"
+            });
         }
     }
 
@@ -496,12 +654,25 @@ public sealed class CloudSyncService
         var path = SyncStatePath();
         if (!File.Exists(path))
         {
+            AppLog.Info("Sync state load completed", new Dictionary<string, object?>
+            {
+                ["syncStatePath"] = path,
+                ["missing"] = true,
+                ["workSignatureCount"] = 0
+            });
             return new SyncStateFile();
         }
 
         await using var stream = File.OpenRead(path);
-        return await JsonSerializer.DeserializeAsync<SyncStateFile>(stream, SerializerOptions, cancellationToken)
+        var state = await JsonSerializer.DeserializeAsync<SyncStateFile>(stream, SerializerOptions, cancellationToken)
             ?? new SyncStateFile();
+        AppLog.Info("Sync state load completed", new Dictionary<string, object?>
+        {
+            ["syncStatePath"] = path,
+            ["missing"] = false,
+            ["workSignatureCount"] = state.WorkSignatures.Count
+        });
+        return state;
     }
 
     private static async Task SaveCompletedWorkSyncStateAsync(string workId, string signature, CancellationToken cancellationToken)
@@ -524,12 +695,23 @@ public sealed class CloudSyncService
         var path = SyncStatePath();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var tempPath = path + ".tmp";
+        AppLog.Info("Sync state save started", new Dictionary<string, object?>
+        {
+            ["syncStatePath"] = path,
+            ["workSignatureCount"] = state.WorkSignatures.Count
+        });
         await using (var stream = File.Create(tempPath))
         {
             await JsonSerializer.SerializeAsync(stream, state, SerializerOptions, cancellationToken);
         }
 
         File.Move(tempPath, path, overwrite: true);
+        AppLog.Info("Sync state save completed", new Dictionary<string, object?>
+        {
+            ["syncStatePath"] = path,
+            ["workSignatureCount"] = state.WorkSignatures.Count,
+            ["byteLength"] = new FileInfo(path).Length
+        });
     }
 
     private static void NormalizeLocalWork(LibraryWork work)

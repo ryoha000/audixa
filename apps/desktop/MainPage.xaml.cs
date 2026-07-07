@@ -103,6 +103,7 @@ public sealed partial class MainPage : Page
 
     public MainPage()
     {
+        AppLog.Info("MainPage constructing");
         InitializeComponent();
         _cloudSyncService = new CloudSyncService(_libraryStore);
 
@@ -123,33 +124,127 @@ public sealed partial class MainPage : Page
         UpdatePlaybackUi();
 
         Loaded += MainPage_Loaded;
+        AppLog.Info("MainPage constructed");
     }
 
     private async void MainPage_Loaded(object sender, RoutedEventArgs e)
     {
-        await LoadLibraryAsync();
+        await RunUiOperationAsync("MainPage loaded", LoadLibraryAsync, showError: true);
     }
 
     private async Task LoadLibraryAsync()
     {
-        SetStatus("ライブラリを読み込み中");
-        _works.Clear();
-
-        var works = await _libraryStore.LoadAsync();
-        foreach (var work in works)
+        await AppLog.OperationAsync("Load library", async () =>
         {
-            _works.Add(work);
+            SetStatus("ライブラリを読み込み中");
+            _works.Clear();
+
+            var works = await _libraryStore.LoadAsync();
+            foreach (var work in works)
+            {
+                _works.Add(work);
+            }
+
+            AppLog.Info("Library works loaded into UI", LibrarySummaryContext(_works));
+
+            var updatedDurations = await BackfillLocalImportDurationsAsync(_works);
+            if (updatedDurations > 0)
+            {
+                AppLog.Info("Saving duration backfill", new Dictionary<string, object?>
+                {
+                    ["updatedDurations"] = updatedDurations
+                });
+                await _libraryStore.SaveAsync(_works);
+            }
+
+            ApplyLibraryFilters(selectFirstIfNeeded: true);
+            UpdateLibrarySummary();
+            SetStatus(updatedDurations > 0 ? "ローカルファイルの再生時間を更新しました" : "待機中");
+            AppLog.Info("Library UI ready", LibrarySummaryContext(_works));
+        });
+    }
+
+    private async Task RunUiOperationAsync(
+        string operationName,
+        Func<Task> operation,
+        IReadOnlyDictionary<string, object?>? context = null,
+        bool showError = false)
+    {
+        try
+        {
+            await AppLog.OperationAsync(operationName, operation, context);
+        }
+        catch (Exception ex)
+        {
+            if (showError)
+            {
+                await ShowErrorAsync("操作に失敗しました", ex.Message);
+            }
+        }
+    }
+
+    private void LogFireAndForget(Task task, string operationName, IReadOnlyDictionary<string, object?>? context = null)
+    {
+        _ = ObserveAsync(task);
+
+        async Task ObserveAsync(Task observed)
+        {
+            try
+            {
+                await observed;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error($"{operationName} failed", ex, context);
+            }
+        }
+    }
+
+    private static IReadOnlyDictionary<string, object?> LibrarySummaryContext(IEnumerable<LibraryWork> works)
+    {
+        var workList = works.ToList();
+        return new Dictionary<string, object?>
+        {
+            ["workCount"] = workList.Count,
+            ["trackCount"] = workList.Sum(work => work.Tracks.Count),
+            ["assetCount"] = workList.Sum(work => work.Assets.Count),
+            ["creatorCount"] = workList.Sum(work => work.Creators.Count),
+            ["tagCount"] = workList.Sum(work => work.Tags.Count)
+        };
+    }
+
+    private static IReadOnlyDictionary<string, object?> WorkContext(LibraryWork? work, IReadOnlyDictionary<string, object?>? extra = null)
+    {
+        var context = extra is null
+            ? new Dictionary<string, object?>()
+            : new Dictionary<string, object?>(extra);
+        if (work is not null)
+        {
+            context["workId"] = work.Id;
+            context["workTitle"] = work.WorkTitle;
+            context["workKind"] = work.WorkKind;
+            context["trackCount"] = work.Tracks.Count;
+            context["assetCount"] = work.Assets.Count;
         }
 
-        var updatedDurations = await BackfillLocalImportDurationsAsync(_works);
-        if (updatedDurations > 0)
+        return context;
+    }
+
+    private static IReadOnlyDictionary<string, object?> TrackContext(LibraryTrack? track, LibraryWork? work = null, IReadOnlyDictionary<string, object?>? extra = null)
+    {
+        var context = new Dictionary<string, object?>(WorkContext(work, extra));
+        if (track is not null)
         {
-            await _libraryStore.SaveAsync(_works);
+            context["trackId"] = track.Id;
+            context["trackTitle"] = track.Title;
+            context["discNumber"] = track.DiscNumber;
+            context["trackNumber"] = track.TrackNumber;
+            context["assetPath"] = track.AssetPath;
+            context["durationSeconds"] = track.DurationSeconds;
+            context["playbackPositionSeconds"] = track.PlaybackPositionSeconds;
         }
 
-        ApplyLibraryFilters(selectFirstIfNeeded: true);
-        UpdateLibrarySummary();
-        SetStatus(updatedDurations > 0 ? "ローカルファイルの再生時間を更新しました" : "待機中");
+        return context;
     }
 
     private void RecentWorksView_ItemClick(object sender, ItemClickEventArgs e)
@@ -188,7 +283,11 @@ public sealed partial class MainPage : Page
     {
         if (sender is MenuFlyoutItem { Tag: LibraryWork work })
         {
-            await ConfirmDeleteWorkAsync(work);
+            await RunUiOperationAsync(
+                "Delete Work menu",
+                () => ConfirmDeleteWorkAsync(work),
+                WorkContext(work),
+                showError: true);
         }
     }
 
@@ -208,7 +307,7 @@ public sealed partial class MainPage : Page
 
         try
         {
-            await ImportCdAsync();
+            await AppLog.OperationAsync("CD import button", ImportCdAsync);
         }
         finally
         {
@@ -230,7 +329,7 @@ public sealed partial class MainPage : Page
 
         try
         {
-            await ImportLocalFilesAsync();
+            await AppLog.OperationAsync("Local file import button", ImportLocalFilesAsync);
         }
         finally
         {
@@ -245,7 +344,7 @@ public sealed partial class MainPage : Page
     {
         if (_isStoreImporting)
         {
-            await ShowStoreImportProgressDialogAsync();
+            await RunUiOperationAsync("Show store import progress", ShowStoreImportProgressDialogAsync, showError: true);
             return;
         }
 
@@ -256,10 +355,11 @@ public sealed partial class MainPage : Page
 
         try
         {
-            await ShowStoreImportDialogAsync();
+            await AppLog.OperationAsync("Store import dialog", ShowStoreImportDialogAsync);
         }
         catch (Exception ex)
         {
+            AppLog.Error("Store import failed", ex);
             SetStatus("DMM/DLsite連携に失敗しました");
             await ShowErrorAsync("DMM/DLsite連携に失敗しました", ex.Message);
         }
@@ -403,13 +503,20 @@ public sealed partial class MainPage : Page
     {
         if (_isSyncing)
         {
-            await ShowSyncProgressDialogAsync();
+            await RunUiOperationAsync("Show sync progress", ShowSyncProgressDialogAsync, showError: true);
             return;
         }
 
         try
         {
             var plan = await _cloudSyncService.CreatePlanAsync(_works.ToList());
+            AppLog.Info("Sync plan created", new Dictionary<string, object?>
+            {
+                ["workCount"] = plan.Works.Count,
+                ["deletedWorkCount"] = plan.DeletedWorks.Count,
+                ["cleanupLegacyDriveLayout"] = plan.CleanupLegacyDriveLayout,
+                ["totalItems"] = plan.TotalItems
+            });
             var dialogResult = await ShowSyncPlanDialogAsync(plan);
             if (dialogResult != AppDialogResult.Primary)
             {
@@ -430,15 +537,21 @@ public sealed partial class MainPage : Page
                 async (_, cancellationToken) => await _libraryStore.SaveAsync(_works, cancellationToken),
                 syncCancellation.Token);
             await _libraryStore.SaveAsync(_works, syncCancellation.Token);
+            AppLog.Info("Sync completed", new Dictionary<string, object?>
+            {
+                ["totalItems"] = plan.TotalItems
+            });
             SetStatus("同期完了");
         }
         catch (OperationCanceledException)
         {
+            AppLog.Warn("Sync canceled");
             HideSyncProgressDialog();
             SetStatus("同期を中断しました。次回は保存済みの進捗から再開します。");
         }
         catch (Exception ex)
         {
+            AppLog.Error("Sync failed", ex);
             HideSyncProgressDialog();
             SetStatus("同期に失敗しました");
             await ShowErrorAsync("同期に失敗しました", ex.Message);
@@ -456,11 +569,12 @@ public sealed partial class MainPage : Page
 
     private async void GoogleAccountButton_Click(object sender, RoutedEventArgs e)
     {
-        await ShowGoogleDriveAccountDialogAsync();
+        await RunUiOperationAsync("Google Drive account dialog", ShowGoogleDriveAccountDialogAsync, showError: true);
     }
 
     private async Task ImportLocalFilesAsync()
     {
+        using var operation = AppLog.Operation("Import local files");
         var choiceDialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -488,11 +602,17 @@ public sealed partial class MainPage : Page
             var folder = await picker.PickSingleFolderAsync();
             if (folder is null)
             {
+                AppLog.Info("Local folder import canceled before selection");
                 return;
             }
 
             sourcePath = folder.Path;
             sourceName = folder.Name;
+            AppLog.Info("Local folder selected", new Dictionary<string, object?>
+            {
+                ["sourcePath"] = sourcePath,
+                ["sourceName"] = sourceName
+            });
         }
         else
         {
@@ -502,11 +622,17 @@ public sealed partial class MainPage : Page
             var file = await picker.PickSingleFileAsync();
             if (file is null)
             {
+                AppLog.Info("Local ZIP import canceled before selection");
                 return;
             }
 
             tempExtractPath = Path.Combine(Path.GetTempPath(), "Audixa", "zip-import", Guid.NewGuid().ToString("n"));
             Directory.CreateDirectory(tempExtractPath);
+            AppLog.Info("Extracting local ZIP import", new Dictionary<string, object?>
+            {
+                ["zipPath"] = file.Path,
+                ["tempExtractPath"] = tempExtractPath
+            });
             System.IO.Compression.ZipFile.ExtractToDirectory(file.Path, tempExtractPath);
             sourcePath = tempExtractPath;
             sourceName = Path.GetFileNameWithoutExtension(file.Name);
@@ -515,8 +641,20 @@ public sealed partial class MainPage : Page
         try
         {
             var importPlan = CreateLocalFileImportPlan(sourcePath, sourceName);
+            AppLog.Info("Local import plan created", new Dictionary<string, object?>
+            {
+                ["sourcePath"] = importPlan.SourcePath,
+                ["sourceName"] = importPlan.SourceName,
+                ["audioFileCount"] = importPlan.AudioFiles.Count,
+                ["companionFileCount"] = importPlan.CompanionFiles.Count
+            });
             if (choice == ContentDialogResult.Primary && !await ShowLocalFileImportPreviewAsync(importPlan))
             {
+                AppLog.Info("Local file import canceled at preview", new Dictionary<string, object?>
+                {
+                    ["sourcePath"] = importPlan.SourcePath,
+                    ["audioFileCount"] = importPlan.AudioFiles.Count
+                });
                 SetStatus("ローカルファイル取り込みをキャンセルしました");
                 return;
             }
@@ -527,17 +665,38 @@ public sealed partial class MainPage : Page
             ApplyLibraryFilters(selectFirstIfNeeded: false);
             UpdateLibrarySummary();
             SelectWork(imported);
+            AppLog.Info("Local files imported", WorkContext(imported));
             SetStatus("ローカルファイルを取り込みました");
         }
         catch (Exception ex)
         {
+            AppLog.Error("Local file import failed", ex, new Dictionary<string, object?>
+            {
+                ["sourcePath"] = sourcePath,
+                ["sourceName"] = sourceName,
+                ["tempExtractPath"] = tempExtractPath
+            });
             await ShowErrorAsync("ローカルファイルを取り込めませんでした", ex.Message);
         }
         finally
         {
             if (tempExtractPath is not null && Directory.Exists(tempExtractPath))
             {
-                Directory.Delete(tempExtractPath, recursive: true);
+                try
+                {
+                    Directory.Delete(tempExtractPath, recursive: true);
+                    AppLog.Info("Deleted local import temp directory", new Dictionary<string, object?>
+                    {
+                        ["tempExtractPath"] = tempExtractPath
+                    });
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("Failed to delete local import temp directory", ex, new Dictionary<string, object?>
+                    {
+                        ["tempExtractPath"] = tempExtractPath
+                    });
+                }
             }
         }
     }
@@ -569,6 +728,14 @@ public sealed partial class MainPage : Page
         int? limit,
         bool force)
     {
+        using var operation = AppLog.Operation("Store import workflow", new Dictionary<string, object?>
+        {
+            ["provider"] = provider.Id,
+            ["refreshCandidates"] = refreshCandidates,
+            ["downloadAudio"] = downloadAudio,
+            ["limit"] = limit,
+            ["force"] = force
+        });
         _isStoreImporting = true;
         _lastStoreDownloadSplitSkippedCount = 0;
         var totalSteps = (refreshCandidates ? 1 : 0) + (downloadAudio ? 1 : 0) + 3;
@@ -605,6 +772,11 @@ public sealed partial class MainPage : Page
 
     private async Task RefreshStoreAudioExportAsync(StoreProviderOption provider, int stepNumber)
     {
+        using var operation = AppLog.Operation("Refresh store audio export", new Dictionary<string, object?>
+        {
+            ["provider"] = provider.Id,
+            ["stepNumber"] = stepNumber
+        });
         var repositoryRoot = FindRepositoryRoot();
         if (repositoryRoot is null)
         {
@@ -619,12 +791,25 @@ public sealed partial class MainPage : Page
         var exportResult = await RunStoreBrowserCommandAsync(repositoryRoot, provider, "export-audio", limit: null, force: false, QueueStoreBrowserProgress);
         if (exportResult.ExitCode != 0)
         {
+            AppLog.Error("Store audio export command failed", null, new Dictionary<string, object?>
+            {
+                ["provider"] = provider.Id,
+                ["exitCode"] = exportResult.ExitCode,
+                ["output"] = exportResult.GetDisplayOutput()
+            });
             throw new InvalidOperationException($"{provider.Label}音声候補の更新に失敗しました。\n{exportResult.GetDisplayOutput()}");
         }
     }
 
     private async Task<StoreDownloadBatch> DownloadStoreAudioAsync(StoreProviderOption provider, int stepNumber, int? limit, bool force)
     {
+        using var operation = AppLog.Operation("Download store audio", new Dictionary<string, object?>
+        {
+            ["provider"] = provider.Id,
+            ["stepNumber"] = stepNumber,
+            ["limit"] = limit,
+            ["force"] = force
+        });
         var repositoryRoot = FindRepositoryRoot();
         if (repositoryRoot is null)
         {
@@ -644,6 +829,12 @@ public sealed partial class MainPage : Page
         var downloadResult = await RunStoreBrowserCommandAsync(repositoryRoot, provider, "download-audio", limit, force, QueueStoreBrowserProgress);
         if (downloadResult.ExitCode != 0)
         {
+            AppLog.Error("Store audio download command failed", null, new Dictionary<string, object?>
+            {
+                ["provider"] = provider.Id,
+                ["exitCode"] = downloadResult.ExitCode,
+                ["output"] = downloadResult.GetDisplayOutput()
+            });
             throw new InvalidOperationException($"{provider.Label}音声のダウンロードに失敗しました。\n{downloadResult.GetDisplayOutput()}");
         }
 
@@ -656,7 +847,15 @@ public sealed partial class MainPage : Page
             });
         }
 
-        return ReadLatestStoreDownloadBatch(provider);
+        var batch = ReadLatestStoreDownloadBatch(provider);
+        AppLog.Info("Store audio download batch read", new Dictionary<string, object?>
+        {
+            ["provider"] = provider.Id,
+            ["attempted"] = batch.Attempted,
+            ["downloadedCount"] = batch.DownloadedExternalWorkIds.Count,
+            ["splitSkippedCount"] = _lastStoreDownloadSplitSkippedCount
+        });
+        return batch;
     }
 
     private async Task ImportStoreAudioExportAsync(
@@ -666,6 +865,14 @@ public sealed partial class MainPage : Page
         IReadOnlySet<string>? targetExternalWorkIds = null,
         bool resetExistingTracks = false)
     {
+        using var operation = AppLog.Operation("Import store audio export", new Dictionary<string, object?>
+        {
+            ["provider"] = provider.Id,
+            ["showResultDialog"] = showResultDialog,
+            ["firstStepNumber"] = firstStepNumber,
+            ["targetExternalWorkIdCount"] = targetExternalWorkIds?.Count,
+            ["resetExistingTracks"] = resetExistingTracks
+        });
         var exportPath = FindStoreExportPath(provider);
         if (exportPath is null || !File.Exists(exportPath))
         {
@@ -692,11 +899,23 @@ public sealed partial class MainPage : Page
             SetStatus($"{provider.Label}音声候補を読み込み中");
             var json = await File.ReadAllTextAsync(exportPath);
             var metadataWorks = DlsiteAudioExportParser.Parse(json);
+            AppLog.Info("Store audio export parsed", new Dictionary<string, object?>
+            {
+                ["provider"] = provider.Id,
+                ["exportPath"] = exportPath,
+                ["metadataWorkCount"] = metadataWorks.Count,
+                ["targetExternalWorkIdCount"] = targetExternalWorkIds?.Count
+            });
             if (targetExternalWorkIds is not null)
             {
                 metadataWorks = metadataWorks
                     .Where(metadata => targetExternalWorkIds.Contains(metadata.ExternalWorkId))
                     .ToList();
+                AppLog.Info("Store audio export filtered", new Dictionary<string, object?>
+                {
+                    ["provider"] = provider.Id,
+                    ["metadataWorkCount"] = metadataWorks.Count
+                });
             }
 
             if (metadataWorks.Count == 0)
@@ -792,6 +1011,21 @@ public sealed partial class MainPage : Page
             }
 
             CopyStoreTrackImportDiagnosticsToClipboard(provider, metadataWorks.Count, attachResult, cleanupResult);
+            AppLog.Info("Store audio export import completed", new Dictionary<string, object?>
+            {
+                ["provider"] = provider.Id,
+                ["addedWorkCount"] = added.Count,
+                ["skippedWorkCount"] = skipped,
+                ["coversAdded"] = coversAdded,
+                ["worksUpdated"] = attachResult.WorksUpdated,
+                ["tracksAdded"] = attachResult.TracksAdded,
+                ["missingDownloads"] = attachResult.MissingDownloads,
+                ["unsupportedDownloads"] = attachResult.UnsupportedDownloads,
+                ["duplicateAudioSkipped"] = attachResult.DuplicateAudioSkipped,
+                ["alreadyRegisteredDownloads"] = attachResult.AlreadyRegisteredDownloads,
+                ["removedArchiveCount"] = cleanupResult.RemovedArchiveCount,
+                ["failedArchiveRemovalCount"] = cleanupResult.FailedRemovalCount
+            });
 
             UpdateStoreImportProgress(new StoreImportProgress(totalSteps, totalSteps, totalSteps, "完了", provider.Label, $"追加 {added.Count} 件 / 既存 {skipped} 件 / カバー {coversAdded} 件 / Track追加 {attachResult.TracksAdded} 件")
             {
@@ -825,6 +1059,12 @@ public sealed partial class MainPage : Page
         }
         catch (Exception ex)
         {
+            AppLog.Error("Store audio export import failed", ex, new Dictionary<string, object?>
+            {
+                ["provider"] = provider.Id,
+                ["exportPath"] = exportPath,
+                ["showResultDialog"] = showResultDialog
+            });
             SetStatus($"{provider.Label}音声候補を取り込めませんでした");
             if (showResultDialog)
             {
@@ -916,8 +1156,15 @@ public sealed partial class MainPage : Page
                     results.Add(new StoreCoverDownloadResult(candidate.Index, candidate.Work, coverPath));
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Warn("Store cover download skipped after failure", ex, new Dictionary<string, object?>
+                {
+                    ["sourceKind"] = candidate.Metadata.SourceKind,
+                    ["externalWorkId"] = candidate.Metadata.ExternalWorkId,
+                    ["workId"] = candidate.Work.Id,
+                    ["coverImageUri"] = candidate.Metadata.CoverImageUri
+                });
                 // Store cover art is enrichment data. A missing image should not fail audio import.
             }
             finally
@@ -1418,8 +1665,13 @@ public sealed partial class MainPage : Page
                     return manifestElement.GetString()!;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Warn("Failed to read store archive marker", ex, new Dictionary<string, object?>
+                {
+                    ["markerPath"] = markerPath,
+                    ["workId"] = work.Id
+                });
                 // Fall back to the conventional manifest path below.
             }
         }
@@ -1463,8 +1715,13 @@ public sealed partial class MainPage : Page
                     File.Delete(fullPath);
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Warn("Failed to delete unreferenced Work audio files", ex, new Dictionary<string, object?>
+                {
+                    ["workId"] = work.Id,
+                    ["directory"] = directory
+                });
                 // Best-effort cleanup. A stale file should not fail import.
             }
         }
@@ -1492,8 +1749,9 @@ public sealed partial class MainPage : Page
 
                 File.Delete(fullPath);
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Warn("Failed to delete existing store Track audio file", ex, TrackContext(track, work));
                 // Best-effort reset. A locked stale file should not fail re-import.
             }
         }
@@ -1548,8 +1806,16 @@ public sealed partial class MainPage : Page
                         targetRemovedArchiveCount++;
                         targetRemovedArchiveBytes += byteLength;
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        AppLog.Warn("Failed to delete imported store ZIP", ex, new Dictionary<string, object?>
+                        {
+                            ["provider"] = provider.Id,
+                            ["sourceKind"] = target.SourceKind,
+                            ["externalWorkId"] = target.ExternalWorkId,
+                            ["workId"] = target.WorkId,
+                            ["zipFile"] = zipFile
+                        });
                         failedRemovalCount++;
                     }
                 }
@@ -1570,8 +1836,16 @@ public sealed partial class MainPage : Page
                     JsonSerializer.Serialize(marker, StoreImportJsonOptions),
                     StoreImportTextEncoding);
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Warn("Failed to clean imported store archive directory", ex, new Dictionary<string, object?>
+                {
+                    ["provider"] = provider.Id,
+                    ["sourceKind"] = target.SourceKind,
+                    ["externalWorkId"] = target.ExternalWorkId,
+                    ["workId"] = target.WorkId,
+                    ["downloadDirectory"] = target.DownloadDirectory
+                });
                 failedRemovalCount++;
             }
         }
@@ -1636,8 +1910,13 @@ public sealed partial class MainPage : Page
             Clipboard.SetContent(package);
             Clipboard.Flush();
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Failed to copy store Track import diagnostics to clipboard", ex, new Dictionary<string, object?>
+            {
+                ["provider"] = provider.Id,
+                ["totalCandidates"] = totalCandidates
+            });
             // Diagnostics must never make the import itself fail.
         }
     }
@@ -2118,8 +2397,12 @@ public sealed partial class MainPage : Page
             var json = File.ReadAllText(exportPath);
             return DlsiteAudioExportParser.Parse(json).Count;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Store audio export count read failed", ex, new Dictionary<string, object?>
+            {
+                ["exportPath"] = exportPath
+            });
             return null;
         }
     }
@@ -2208,6 +2491,17 @@ public sealed partial class MainPage : Page
         }
 
         process.StartInfo.Environment["AUDIXA_STORE_BROWSER_ROOT"] = storeBrowserRoot;
+        var commandContext = new Dictionary<string, object?>
+        {
+            ["repositoryRoot"] = repositoryRoot,
+            ["scriptPath"] = Path.Combine(repositoryRoot, "tools", "store-browser.ps1"),
+            ["command"] = command,
+            ["provider"] = provider.Id,
+            ["providerUrlHost"] = new Uri(provider.LibraryUrl).Host,
+            ["limit"] = limit,
+            ["force"] = force,
+            ["storeBrowserRoot"] = storeBrowserRoot
+        };
 
         process.OutputDataReceived += (_, args) =>
         {
@@ -2235,13 +2529,30 @@ public sealed partial class MainPage : Page
             }
         };
 
-        process.Start();
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-        await process.WaitForExitAsync();
-        lock (outputLock)
+        AppLog.Info("Store browser command started", commandContext);
+        try
         {
-            return new StoreBrowserCommandResult(process.ExitCode, output.ToString(), error.ToString());
+            process.Start();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            await process.WaitForExitAsync();
+            lock (outputLock)
+            {
+                var result = new StoreBrowserCommandResult(process.ExitCode, output.ToString(), error.ToString());
+                var completedContext = new Dictionary<string, object?>(commandContext)
+                {
+                    ["exitCode"] = process.ExitCode,
+                    ["stdoutLength"] = result.StandardOutput.Length,
+                    ["stderrLength"] = result.StandardError.Length
+                };
+                AppLog.Info("Store browser command completed", completedContext);
+                return result;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Store browser command failed", ex, commandContext);
+            throw;
         }
     }
 
@@ -2267,8 +2578,12 @@ public sealed partial class MainPage : Page
                 GetJsonString(root, "reason") ?? "");
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Store browser progress parse failed", ex, new Dictionary<string, object?>
+            {
+                ["line"] = line.Length <= 500 ? line : line[..500]
+            });
             return false;
         }
     }
@@ -2628,25 +2943,39 @@ public sealed partial class MainPage : Page
 
         trackPreviewList.SelectionChanged += async (_, _) =>
         {
-            if (trackPreviewList.SelectedItem is ImportTrackPreview track)
+            try
             {
-                await PlayImportTrackPreviewAsync(track);
+                if (trackPreviewList.SelectedItem is ImportTrackPreview track)
+                {
+                    await PlayImportTrackPreviewAsync(track);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Import Track preview selection failed", ex);
             }
         };
 
         metadataList.SelectionChanged += async (_, _) =>
         {
-            if (suppressMetadataSelectionChanged)
+            try
             {
-                return;
-            }
+                if (suppressMetadataSelectionChanged)
+                {
+                    return;
+                }
 
-            if (metadataList.SelectedItem is not MetadataOption option)
+                if (metadataList.SelectedItem is not MetadataOption option)
+                {
+                    return;
+                }
+
+                await ApplyMetadataOptionAsync(option);
+            }
+            catch (Exception ex)
             {
-                return;
+                AppLog.Error("Import metadata selection failed", ex);
             }
-
-            await ApplyMetadataOptionAsync(option);
         };
 
         coverBox.SelectionChanged += (_, _) =>
@@ -2663,53 +2992,74 @@ public sealed partial class MainPage : Page
 
         driveBox.SelectionChanged += async (_, _) =>
         {
-            if (driveBox.SelectedItem is not CompactDiscDrive drive ||
-                ReferenceEquals(drive, selectedDrive))
-            {
-                return;
-            }
-
-            selectedDrive = drive;
-            defaultTitle = $"CDワーク {DateTimeOffset.Now:yyyyMMdd HHmm}";
-            userEditedFields = false;
-            metadataList.IsEnabled = false;
-            metadataSearchButton.IsEnabled = false;
-            metadataSearchStatusText.Text = "選択したドライブのメタデータ候補を取得中";
-            metadataCandidates = await LookupDiscMetadataCandidatesAsync(selectedDrive);
-            if (!dialogIsOpen)
-            {
-                return;
-            }
-
-            metadataOptions.Clear();
-            foreach (var option in CreateMetadataOptions(metadataCandidates))
-            {
-                metadataOptions.Add(option);
-            }
-
-            var optionToApply = SelectDefaultMetadataOption(metadataOptions);
             try
             {
-                suppressMetadataSelectionChanged = true;
-                metadataList.SelectedItem = optionToApply;
-            }
-            finally
-            {
-                suppressMetadataSelectionChanged = false;
-            }
+                if (driveBox.SelectedItem is not CompactDiscDrive drive ||
+                    ReferenceEquals(drive, selectedDrive))
+                {
+                    return;
+                }
 
-            metadataList.ScrollIntoView(optionToApply);
-            await ApplyMetadataOptionAsync(optionToApply);
-            if (!dialogIsOpen)
+                selectedDrive = drive;
+                defaultTitle = $"CDワーク {DateTimeOffset.Now:yyyyMMdd HHmm}";
+                userEditedFields = false;
+                metadataList.IsEnabled = false;
+                metadataSearchButton.IsEnabled = false;
+                metadataSearchStatusText.Text = "選択したドライブのメタデータ候補を取得中";
+                metadataCandidates = await LookupDiscMetadataCandidatesAsync(selectedDrive);
+            }
+            catch (Exception ex)
             {
+                AppLog.Error("CD drive selection failed", ex);
+                metadataSearchStatusText.Text = $"ドライブ選択の処理に失敗しました: {ex.Message}";
+                metadataList.IsEnabled = true;
+                metadataSearchButton.IsEnabled = true;
                 return;
             }
+            try
+            {
+                if (!dialogIsOpen)
+                {
+                    return;
+                }
 
-            metadataSearchButton.IsEnabled = true;
-            metadataList.IsEnabled = true;
-            metadataSearchStatusText.Text = metadataCandidates.Count == 0
-                ? "このDisc IDの候補は見つかりませんでした。検索で追加できます。"
-                : $"{metadataCandidates.Count} 件の候補を読み込みました。";
+                metadataOptions.Clear();
+                foreach (var option in CreateMetadataOptions(metadataCandidates))
+                {
+                    metadataOptions.Add(option);
+                }
+
+                var optionToApply = SelectDefaultMetadataOption(metadataOptions);
+                try
+                {
+                    suppressMetadataSelectionChanged = true;
+                    metadataList.SelectedItem = optionToApply;
+                }
+                finally
+                {
+                    suppressMetadataSelectionChanged = false;
+                }
+
+                metadataList.ScrollIntoView(optionToApply);
+                await ApplyMetadataOptionAsync(optionToApply);
+                if (!dialogIsOpen)
+                {
+                    return;
+                }
+
+                metadataSearchButton.IsEnabled = true;
+                metadataList.IsEnabled = true;
+                metadataSearchStatusText.Text = metadataCandidates.Count == 0
+                    ? "このDisc IDの候補は見つかりませんでした。検索で追加できます。"
+                    : $"{metadataCandidates.Count} 件の候補を読み込みました。";
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("CD drive metadata refresh failed", ex);
+                metadataSearchStatusText.Text = $"候補の更新に失敗しました: {ex.Message}";
+                metadataSearchButton.IsEnabled = true;
+                metadataList.IsEnabled = true;
+            }
         };
 
         async Task LoadInitialMetadataAsync()
@@ -2830,6 +3180,7 @@ public sealed partial class MainPage : Page
             }
             catch (Exception ex)
             {
+                AppLog.Error("Import metadata search failed", ex);
                 metadataSearchStatusText.Text = $"検索に失敗しました: {ex.Message}";
             }
             finally
@@ -2844,18 +3195,32 @@ public sealed partial class MainPage : Page
 
         metadataSearchBox.KeyDown += async (_, args) =>
         {
-            if (args.Key != Windows.System.VirtualKey.Enter)
+            try
             {
-                return;
-            }
+                if (args.Key != Windows.System.VirtualKey.Enter)
+                {
+                    return;
+                }
 
-            args.Handled = true;
-            await SearchMetadataAsync();
+                args.Handled = true;
+                await SearchMetadataAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Import metadata search key handler failed", ex);
+            }
         };
 
         metadataSearchButton.Click += async (_, _) =>
         {
-            await SearchMetadataAsync();
+            try
+            {
+                await SearchMetadataAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Import metadata search button handler failed", ex);
+            }
         };
 
         var availableWidth = ActualWidth > 0 ? ActualWidth : 1280;
@@ -2991,6 +3356,7 @@ public sealed partial class MainPage : Page
             }
             catch (Exception ex)
             {
+                AppLog.Error("Initial CD metadata load failed", ex);
                 if (dialogIsOpen)
                 {
                     metadataSearchStatusText.Text = $"候補の読み込みに失敗しました: {ex.Message}";
@@ -3073,11 +3439,24 @@ public sealed partial class MainPage : Page
         }
         catch (OperationCanceledException)
         {
+            AppLog.Warn("CD import canceled", new Dictionary<string, object?>
+            {
+                ["workId"] = workId,
+                ["workTitle"] = request.WorkTitle,
+                ["driveLetter"] = selectedDrive.DriveLetter
+            });
             SetStatus("CD取り込みをキャンセルしました");
             await ShowMessageAsync("CD取り込みをキャンセルしました", "途中まで作成されたファイルはワーク保存フォルダに残る場合があります。");
         }
         catch (Exception ex)
         {
+            AppLog.Error("CD import failed", ex, new Dictionary<string, object?>
+            {
+                ["workId"] = workId,
+                ["workTitle"] = request.WorkTitle,
+                ["driveLetter"] = selectedDrive.DriveLetter,
+                ["workDirectory"] = workDirectory
+            });
             await ShowErrorAsync("CD取り込みに失敗しました", ex.Message);
             SetStatus("待機中");
         }
@@ -3102,8 +3481,12 @@ public sealed partial class MainPage : Page
             UpdateImportJobStep("カバー画像を取得中", "ワーク画像を保存しています", 1);
             work.CoverAssetPath = await _coverArtService.DownloadPreferredAsync(coverArt, workDirectory);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("CD cover download skipped after failure", ex, WorkContext(work, new Dictionary<string, object?>
+            {
+                ["coverUri"] = coverArt.PreferredDisplayUri
+            }));
             // Cover art is enrichment data; a missing or unavailable image should not fail the CD import.
         }
     }
@@ -3202,8 +3585,14 @@ public sealed partial class MainPage : Page
             SetStatus("カバー候補を取得中");
             return await _coverArtService.LookupCandidatesAsync(metadata.SourceId, metadata.ReleaseGroupId);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Cover art candidate lookup failed", ex, new Dictionary<string, object?>
+            {
+                ["source"] = metadata.Source,
+                ["sourceId"] = metadata.SourceId,
+                ["releaseTitle"] = metadata.ReleaseTitle
+            });
             return [];
         }
         finally
@@ -3258,8 +3647,13 @@ public sealed partial class MainPage : Page
             SetStatus("CDメタデータ候補を取得中");
             return await _discMetadataService.LookupCandidatesAsync(drive.TableOfContents);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Disc metadata candidate lookup failed", ex, new Dictionary<string, object?>
+            {
+                ["discId"] = drive.TableOfContents.DiscId,
+                ["driveLetter"] = drive.DriveLetter
+            });
             return [];
         }
         finally
@@ -3278,8 +3672,14 @@ public sealed partial class MainPage : Page
             SetStatus("外部メタデータ候補を検索中");
             return await _externalMetadataSearchService.SearchAsync(keyword, drive.TableOfContents, progress);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("External metadata search failed", ex, new Dictionary<string, object?>
+            {
+                ["keyword"] = keyword,
+                ["discId"] = drive.TableOfContents.DiscId,
+                ["driveLetter"] = drive.DriveLetter
+            });
             return [];
         }
         finally
@@ -3341,8 +3741,15 @@ public sealed partial class MainPage : Page
             SetStatus("選択したメタデータ候補の詳細を取得中");
             return await _discMetadataService.LookupReleaseAsync(metadata.SourceId, drive.TableOfContents) ?? metadata;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Selected metadata detail lookup failed", ex, new Dictionary<string, object?>
+            {
+                ["source"] = metadata.Source,
+                ["sourceId"] = metadata.SourceId,
+                ["releaseTitle"] = metadata.ReleaseTitle,
+                ["discId"] = drive.TableOfContents.DiscId
+            });
             return metadata;
         }
         finally
@@ -3892,7 +4299,12 @@ public sealed partial class MainPage : Page
 
         try
         {
-            await ChangeWorkCoverImageAsync(work);
+            await AppLog.OperationAsync("Edit cover image", () => ChangeWorkCoverImageAsync(work), WorkContext(work));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Edit cover image failed", ex, WorkContext(work));
+            await ShowErrorAsync("カバー画像を変更できませんでした", ex.Message);
         }
         finally
         {
@@ -4053,6 +4465,7 @@ public sealed partial class MainPage : Page
             }
             catch (Exception ex)
             {
+                AppLog.Error("Cover metadata search failed", ex, WorkContext(work));
                 statusText.Text = $"検索に失敗しました: {ex.Message}";
             }
             finally
@@ -4065,14 +4478,21 @@ public sealed partial class MainPage : Page
 
         metadataList.SelectionChanged += async (_, _) =>
         {
-            if (suppressMetadataSelectionChanged)
+            try
             {
-                return;
-            }
+                if (suppressMetadataSelectionChanged)
+                {
+                    return;
+                }
 
-            if (metadataList.SelectedItem is MetadataOption option)
+                if (metadataList.SelectedItem is MetadataOption option)
+                {
+                    await ApplyMetadataOptionAsync(option);
+                }
+            }
+            catch (Exception ex)
             {
-                await ApplyMetadataOptionAsync(option);
+                AppLog.Error("Cover metadata selection failed", ex, WorkContext(work));
             }
         };
         coverBox.SelectionChanged += (_, _) =>
@@ -4081,15 +4501,32 @@ public sealed partial class MainPage : Page
         };
         searchBox.KeyDown += async (_, args) =>
         {
-            if (args.Key != Windows.System.VirtualKey.Enter)
+            try
             {
-                return;
-            }
+                if (args.Key != Windows.System.VirtualKey.Enter)
+                {
+                    return;
+                }
 
-            args.Handled = true;
-            await SearchAsync();
+                args.Handled = true;
+                await SearchAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Cover metadata search key handler failed", ex, WorkContext(work));
+            }
         };
-        searchButton.Click += async (_, _) => await SearchAsync();
+        searchButton.Click += async (_, _) =>
+        {
+            try
+            {
+                await SearchAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Cover metadata search button handler failed", ex, WorkContext(work));
+            }
+        };
 
         var availableWidth = ActualWidth > 0 ? ActualWidth : 1100;
         var availableHeight = ActualHeight > 0 ? ActualHeight : 720;
@@ -4187,8 +4624,16 @@ public sealed partial class MainPage : Page
         dialog.Resources["ContentDialogMaxHeight"] = dialogHeight;
         dialog.Opened += async (_, _) =>
         {
-            dialogIsOpen = true;
-            await SearchAsync();
+            try
+            {
+                dialogIsOpen = true;
+                await SearchAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Cover dialog initial search failed", ex, WorkContext(work));
+                statusText.Text = $"候補の読み込みに失敗しました: {ex.Message}";
+            }
         };
         dialog.Closed += (_, _) =>
         {
@@ -4247,7 +4692,18 @@ public sealed partial class MainPage : Page
         {
             if (tempDirectory is not null && Directory.Exists(tempDirectory))
             {
-                Directory.Delete(tempDirectory, recursive: true);
+                try
+                {
+                    Directory.Delete(tempDirectory, recursive: true);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("Failed to delete cover edit temp directory", ex, new Dictionary<string, object?>
+                    {
+                        ["workId"] = work.Id,
+                        ["tempDirectory"] = tempDirectory
+                    });
+                }
             }
         }
     }
@@ -4337,7 +4793,11 @@ public sealed partial class MainPage : Page
     {
         if (_SelectedWork is not null)
         {
-            await ShowWorkMetadataEditorAsync(_SelectedWork);
+            await RunUiOperationAsync(
+                "Edit selected Work metadata",
+                () => ShowWorkMetadataEditorAsync(_SelectedWork),
+                WorkContext(_SelectedWork),
+                showError: true);
         }
     }
 
@@ -4345,7 +4805,11 @@ public sealed partial class MainPage : Page
     {
         if (sender is MenuFlyoutItem { Tag: LibraryWork work })
         {
-            await ShowWorkMetadataEditorAsync(work);
+            await RunUiOperationAsync(
+                "Edit Work metadata menu",
+                () => ShowWorkMetadataEditorAsync(work),
+                WorkContext(work),
+                showError: true);
         }
     }
 
@@ -4356,10 +4820,13 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        _SelectedWork.IsFavorite = !_SelectedWork.IsFavorite;
-        await SaveLibraryStateAsync();
-        SelectWork(_SelectedWork);
-        ApplyLibraryFilters(selectFirstIfNeeded: false);
+        await RunUiOperationAsync("Toggle Work favorite", async () =>
+        {
+            _SelectedWork.IsFavorite = !_SelectedWork.IsFavorite;
+            await SaveLibraryStateAsync();
+            SelectWork(_SelectedWork);
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
+        }, WorkContext(_SelectedWork), showError: true);
     }
 
     private async void FavoriteTrackMenuItem_Click(object sender, RoutedEventArgs e)
@@ -4369,10 +4836,14 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        track.IsFavorite = !track.IsFavorite;
-        await SaveLibraryStateAsync();
-        SelectWork(FindWorkForTrack(track) ?? _SelectedWork);
-        ApplyLibraryFilters(selectFirstIfNeeded: false);
+        var work = FindWorkForTrack(track);
+        await RunUiOperationAsync("Toggle Track favorite", async () =>
+        {
+            track.IsFavorite = !track.IsFavorite;
+            await SaveLibraryStateAsync();
+            SelectWork(work ?? _SelectedWork);
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
+        }, TrackContext(track, work), showError: true);
     }
 
     private async void SkipTrackMenuItem_Click(object sender, RoutedEventArgs e)
@@ -4383,37 +4854,44 @@ public sealed partial class MainPage : Page
         }
 
         var work = FindWorkForTrack(track);
-        track.SkipCount++;
-        track.LastSkippedAt = DateTimeOffset.Now;
-        track.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
+        await RunUiOperationAsync("Skip Track", async () =>
         {
-            TrackId = track.Id,
-            PositionSeconds = track.PlaybackPositionSeconds,
-            Kind = "skip"
-        });
-
-        if (work is not null)
-        {
-            work.SkipCount++;
-            work.LastSkippedAt = DateTimeOffset.Now;
-            work.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
+            track.SkipCount++;
+            track.LastSkippedAt = DateTimeOffset.Now;
+            track.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
             {
                 TrackId = track.Id,
                 PositionSeconds = track.PlaybackPositionSeconds,
                 Kind = "skip"
             });
-        }
 
-        await SaveLibraryStateAsync();
-        SetStatus("スキップ履歴を記録しました");
-        SelectWork(work ?? _SelectedWork);
+            if (work is not null)
+            {
+                work.SkipCount++;
+                work.LastSkippedAt = DateTimeOffset.Now;
+                work.PlaybackHistory.Insert(0, new LibraryPlaybackEvent
+                {
+                    TrackId = track.Id,
+                    PositionSeconds = track.PlaybackPositionSeconds,
+                    Kind = "skip"
+                });
+            }
+
+            await SaveLibraryStateAsync();
+            SetStatus("スキップ履歴を記録しました");
+            SelectWork(work ?? _SelectedWork);
+        }, TrackContext(track, work), showError: true);
     }
 
     private async void AddBookmarkMenuItem_Click(object sender, RoutedEventArgs e)
     {
         if (sender is MenuFlyoutItem { Tag: LibraryTrack track })
         {
-            await AddBookmarkAsync(track);
+            await RunUiOperationAsync(
+                "Add Track bookmark",
+                () => AddBookmarkAsync(track),
+                TrackContext(track, FindWorkForTrack(track)),
+                showError: true);
         }
     }
 
@@ -4424,7 +4902,11 @@ public sealed partial class MainPage : Page
             : _SelectedWork?.Tracks.FirstOrDefault();
         if (track is not null)
         {
-            await AddBookmarkAsync(track);
+            await RunUiOperationAsync(
+                "Add Work bookmark",
+                () => AddBookmarkAsync(track),
+                TrackContext(track, FindWorkForTrack(track)),
+                showError: true);
         }
     }
 
@@ -4432,13 +4914,22 @@ public sealed partial class MainPage : Page
     {
         if (sender is MenuFlyoutItem { Tag: LibraryTrack track })
         {
-            await ShowBookmarksAsync(FindWorkForTrack(track), track);
+            var work = FindWorkForTrack(track);
+            await RunUiOperationAsync(
+                "Show Track bookmarks",
+                () => ShowBookmarksAsync(work, track),
+                TrackContext(track, work),
+                showError: true);
         }
     }
 
     private async void ShowWorkBookmarksButton_Click(object sender, RoutedEventArgs e)
     {
-        await ShowBookmarksAsync(_SelectedWork, null);
+        await RunUiOperationAsync(
+            "Show Work bookmarks",
+            () => ShowBookmarksAsync(_SelectedWork, null),
+            WorkContext(_SelectedWork),
+            showError: true);
     }
 
     private async Task AddBookmarkAsync(LibraryTrack track)
@@ -4959,6 +5450,10 @@ public sealed partial class MainPage : Page
         }
         catch (Exception ex)
         {
+            AppLog.Error("Undo Work delete failed", ex, WorkContext(pending.Work, new Dictionary<string, object?>
+            {
+                ["pendingIndex"] = pending.Index
+            }));
             _works.Remove(pending.Work);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
             UpdateLibrarySummary();
@@ -5229,20 +5724,39 @@ public sealed partial class MainPage : Page
 
     private void MediaPlayer_MediaEnded(MediaPlayer sender, object args)
     {
-        DispatcherQueue.TryEnqueue(() =>
+        var enqueued = DispatcherQueue.TryEnqueue(() =>
         {
-            CompleteCurrentPlaybackItem();
-            if (_playQueueIndex + 1 >= _playQueue.Count)
+            try
             {
-                SetStatus("待機中");
-                UpdatePlaybackUi();
-                _ = SaveLibraryStateAsync();
-                return;
-            }
+                CompleteCurrentPlaybackItem();
+                if (_playQueueIndex + 1 >= _playQueue.Count)
+                {
+                    SetStatus("待機中");
+                    UpdatePlaybackUi();
+                    LogFireAndForget(SaveLibraryStateAsync(), "Save library state after media ended", TrackContext(_nowPlayingTrack, _NowPlayingWork));
+                    return;
+                }
 
-            _playQueueIndex++;
-            PlayCurrentQueueItem();
+                _playQueueIndex++;
+                PlayCurrentQueueItem();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Media ended handler failed", ex, TrackContext(_nowPlayingTrack, _NowPlayingWork, new Dictionary<string, object?>
+                {
+                    ["playQueueIndex"] = _playQueueIndex,
+                    ["playQueueCount"] = _playQueue.Count
+                }));
+            }
         });
+        if (!enqueued)
+        {
+            AppLog.Error("Media ended handler enqueue failed", null, TrackContext(_nowPlayingTrack, _NowPlayingWork, new Dictionary<string, object?>
+            {
+                ["playQueueIndex"] = _playQueueIndex,
+                ["playQueueCount"] = _playQueue.Count
+            }));
+        }
     }
 
     private void PlayCurrentQueueItem()
@@ -5256,7 +5770,8 @@ public sealed partial class MainPage : Page
         var work = FindWorkForTrack(track);
         if (!File.Exists(track.AssetPath))
         {
-            _ = ShowErrorAsync("トラックファイルが見つかりません", track.AssetPath);
+            AppLog.Error("Track Asset file missing for playback", null, TrackContext(track, work));
+            LogFireAndForget(ShowErrorAsync("トラックファイルが見つかりません", track.AssetPath), "Show missing Track Asset dialog", TrackContext(track, work));
             return;
         }
 
@@ -5279,7 +5794,12 @@ public sealed partial class MainPage : Page
         UpdateNowPlayingSourceLink(work);
         UpdatePlaybackUi();
         SetStatus("再生中");
-        _ = SaveLibraryStateAsync();
+        AppLog.Info("Playback started", TrackContext(track, work, new Dictionary<string, object?>
+        {
+            ["playQueueIndex"] = _playQueueIndex,
+            ["playQueueCount"] = _playQueue.Count
+        }));
+        LogFireAndForget(SaveLibraryStateAsync(), "Save library state after playback start", TrackContext(track, work));
     }
 
     private void PlayPauseButton_Click(object sender, RoutedEventArgs e)
@@ -5370,13 +5890,20 @@ public sealed partial class MainPage : Page
 
     private async void NowPlayingSourceLinkButton_Click(object sender, RoutedEventArgs e)
     {
-        var uri = FindStoreWorkUri(_NowPlayingWork ?? _SelectedWork);
-        if (uri is null)
+        await RunUiOperationAsync("Open now playing source link", async () =>
         {
-            return;
-        }
+            var uri = FindStoreWorkUri(_NowPlayingWork ?? _SelectedWork);
+            if (uri is null)
+            {
+                return;
+            }
 
-        await Launcher.LaunchUriAsync(uri);
+            AppLog.Info("Opening source link", WorkContext(_NowPlayingWork ?? _SelectedWork, new Dictionary<string, object?>
+            {
+                ["uri"] = uri
+            }));
+            await Launcher.LaunchUriAsync(uri);
+        }, WorkContext(_NowPlayingWork ?? _SelectedWork), showError: true);
     }
 
     private void UpdateNowPlayingSourceLink(LibraryWork? work)
@@ -5504,22 +6031,29 @@ public sealed partial class MainPage : Page
 
     private void PlaybackProgressTimer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
     {
-        UpdatePlaybackUi();
-        if (_nowPlayingTrack is null ||
-            PlayerElement.MediaPlayer.PlaybackSession.PlaybackState != MediaPlaybackState.Playing)
+        try
         {
-            return;
-        }
+            UpdatePlaybackUi();
+            if (_nowPlayingTrack is null ||
+                PlayerElement.MediaPlayer.PlaybackSession.PlaybackState != MediaPlaybackState.Playing)
+            {
+                return;
+            }
 
-        _playbackPersistenceTicks++;
-        if (_playbackPersistenceTicks < 5)
+            _playbackPersistenceTicks++;
+            if (_playbackPersistenceTicks < 5)
+            {
+                return;
+            }
+
+            _playbackPersistenceTicks = 0;
+            SaveCurrentPlaybackPosition();
+            LogFireAndForget(SaveLibraryStateAsync(), "Save periodic playback position", TrackContext(_nowPlayingTrack, _NowPlayingWork));
+        }
+        catch (Exception ex)
         {
-            return;
+            AppLog.Error("Playback progress timer failed", ex, TrackContext(_nowPlayingTrack, _NowPlayingWork));
         }
-
-        _playbackPersistenceTicks = 0;
-        SaveCurrentPlaybackPosition();
-        _ = SaveLibraryStateAsync();
     }
 
     private void SaveCurrentPlaybackPosition()
@@ -5599,8 +6133,9 @@ public sealed partial class MainPage : Page
             await _libraryStore.SaveAsync(_works);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Playback library state save failed", ex, TrackContext(_nowPlayingTrack, _NowPlayingWork));
             // Playback state is useful but should not interrupt playback.
         }
     }
@@ -5625,7 +6160,7 @@ public sealed partial class MainPage : Page
 
     private async void AutoplaySettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        await ShowAutoplaySettingsDialogAsync();
+        await RunUiOperationAsync("Autoplay settings dialog", ShowAutoplaySettingsDialogAsync, showError: true);
     }
 
     private async Task ShowAutoplaySettingsDialogAsync()
@@ -5664,8 +6199,9 @@ public sealed partial class MainPage : Page
                 return;
             }
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Windows autoplay settings launch failed", ex);
             // Fall through to the manual navigation guidance below.
         }
 
@@ -6211,6 +6747,10 @@ public sealed partial class MainPage : Page
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
+            AppLog.Warn("Sync settings validation failed", ex, new Dictionary<string, object?>
+            {
+                ["settingsPath"] = DesktopSyncOptions.SettingsPath
+            });
             return ex.Message;
         }
     }
@@ -6227,8 +6767,9 @@ public sealed partial class MainPage : Page
             var options = await DesktopSyncOptions.LoadAsync();
             return await new GoogleDriveAssetStore(options).GetAccountInfoAsync();
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Warn("Google Drive account info load failed", ex);
             return null;
         }
     }
@@ -6278,6 +6819,7 @@ public sealed partial class MainPage : Page
         }
         catch (Exception ex)
         {
+            AppLog.Error("Google Drive account change failed", ex);
             SetStatus("Googleアカウントの変更に失敗しました");
             await ShowAppDialogAsync(
                 "Googleアカウントを変更できませんでした",
@@ -7518,6 +8060,7 @@ public sealed partial class MainPage : Page
 
         private readonly TimeSpan _scrollDuration = TimeSpan.FromMilliseconds(Math.Max(1, scrollDistance / scrollSpeedPixelsPerSecond * 1000));
         private DateTimeOffset _startedAt;
+        private bool _timerFailureLogged;
 
         public void Start()
         {
@@ -7538,14 +8081,25 @@ public sealed partial class MainPage : Page
 
         private void Timer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
         {
-            if (viewport.ActualWidth <= 0)
+            try
             {
-                return;
-            }
+                if (viewport.ActualWidth <= 0)
+                {
+                    return;
+                }
 
-            var cycleDuration = InitialDelay + _scrollDuration + EndPause + FadeOutDuration + FadeInDuration + RestartDelay;
-            var elapsed = (DateTimeOffset.UtcNow - _startedAt).TotalMilliseconds % cycleDuration.TotalMilliseconds;
-            ApplyFrame(elapsed);
+                var cycleDuration = InitialDelay + _scrollDuration + EndPause + FadeOutDuration + FadeInDuration + RestartDelay;
+                var elapsed = (DateTimeOffset.UtcNow - _startedAt).TotalMilliseconds % cycleDuration.TotalMilliseconds;
+                ApplyFrame(elapsed);
+            }
+            catch (Exception ex)
+            {
+                if (!_timerFailureLogged)
+                {
+                    _timerFailureLogged = true;
+                    AppLog.Error("Track title animation timer failed", ex);
+                }
+            }
         }
 
         private void ApplyFrame(double elapsedMilliseconds)

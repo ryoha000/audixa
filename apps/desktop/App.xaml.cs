@@ -2,6 +2,7 @@
 using Windows.ApplicationModel.Activation;
 using Windows.Foundation;
 using Windows.Foundation.Collections;
+using Audixa.Desktop.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -30,7 +31,14 @@ public partial class App : Application
     /// </summary>
     public App()
     {
+        AppLog.Initialize();
+        AppLog.Info("App constructing");
+        UnhandledException += App_UnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
+        TaskScheduler.UnobservedTaskException += TaskScheduler_UnobservedTaskException;
+        AppDomain.CurrentDomain.ProcessExit += CurrentDomain_ProcessExit;
         InitializeComponent();
+        AppLog.Info("App constructed");
     }
 
     /// <summary>
@@ -39,8 +47,44 @@ public partial class App : Application
     /// <param name="args">Details about the launch request and process.</param>
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
+        AppLog.Info("App launch started", new Dictionary<string, object?>
+        {
+            ["arguments"] = args.Arguments
+        });
         _window = new MainWindow();
         MainWindow = _window;
         _window.Activate();
+        AppLog.Info("App launch completed");
+    }
+
+    private static void App_UnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
+    {
+        AppLog.Fatal("Application unhandled exception", e.Exception, new Dictionary<string, object?>
+        {
+            ["handled"] = e.Handled,
+            ["message"] = e.Message
+        });
+    }
+
+    private static void CurrentDomain_UnhandledException(object sender, System.UnhandledExceptionEventArgs e)
+    {
+        AppLog.Fatal("AppDomain unhandled exception", e.ExceptionObject as Exception, new Dictionary<string, object?>
+        {
+            ["isTerminating"] = e.IsTerminating,
+            ["exceptionObject"] = e.ExceptionObject?.ToString()
+        });
+    }
+
+    private static void TaskScheduler_UnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        AppLog.Error("TaskScheduler unobserved task exception", e.Exception, new Dictionary<string, object?>
+        {
+            ["observed"] = e.Observed
+        });
+    }
+
+    private static void CurrentDomain_ProcessExit(object? sender, EventArgs e)
+    {
+        AppLog.Info("Process exiting");
     }
 }
