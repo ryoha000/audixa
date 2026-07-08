@@ -48,6 +48,8 @@ public sealed partial class MainPage : Page
     private readonly ObservableCollection<LibraryTrack> _leftTracks = [];
     private readonly ObservableCollection<LibraryTrack> _rightTracks = [];
     private readonly Dictionary<TextBlock, TrackTitleAnimationState> _trackTitleAnimations = [];
+    private readonly Dictionary<string, BitmapImage> _coverImageCache = new(StringComparer.OrdinalIgnoreCase);
+    private string? _nowPlayingCoverPath;
 
     private LibraryWork? _SelectedWork;
     private LibraryWork? _NowPlayingWork;
@@ -564,7 +566,6 @@ public sealed partial class MainPage : Page
             _activeSyncCancellation = null;
             _activeSyncPlan = null;
             _activeSyncProgress = null;
-            SyncProgressText.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -767,7 +768,6 @@ public sealed partial class MainPage : Page
         finally
         {
             _isStoreImporting = false;
-            StoreImportProgressText.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -1195,7 +1195,9 @@ public sealed partial class MainPage : Page
                 result.Work.Assets.Add(asset);
             }
 
+            ClearCachedCoverImage(result.Work.CoverAssetPath);
             result.Work.CoverAssetPath = result.CoverPath;
+            ClearCachedCoverImage(result.Work.CoverAssetPath);
             added++;
             RefreshStoreCoverDisplay(result.Work, refreshList: added <= 3 || lastListRefresh.Elapsed >= TimeSpan.FromMilliseconds(750));
             if (lastListRefresh.Elapsed >= TimeSpan.FromMilliseconds(750))
@@ -2838,7 +2840,7 @@ public sealed partial class MainPage : Page
             importPlaybackStatusText.Text = statusText;
             NowPlayingTitleText.Text = "停止中";
             NowPlayingWorkText.Text = "ワークまたはトラックを選択";
-            NowPlayingCoverImage.Source = null;
+            SetNowPlayingCoverImageSource(null);
             UpdateNowPlayingSourceLink(null);
             UpdatePlaybackUi();
             SetStatus("待機中");
@@ -2889,7 +2891,7 @@ public sealed partial class MainPage : Page
                 PlayerElement.MediaPlayer.Play();
                 NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
                 NowPlayingWorkText.Text = "CDプレビュー";
-                NowPlayingCoverImage.Source = null;
+                SetNowPlayingCoverImageSource(null);
                 UpdateNowPlayingSourceLink(null);
                 UpdatePlaybackUi();
                 importPlaybackStatusText.Text = $"再生中: {track.TrackNumber:00}. {track.Title}";
@@ -3480,7 +3482,9 @@ public sealed partial class MainPage : Page
         {
             SetStatus("カバー画像を取得中");
             UpdateImportJobStep("カバー画像を取得中", "ワーク画像を保存しています", 1);
+            ClearCachedCoverImage(work.CoverAssetPath);
             work.CoverAssetPath = await _coverArtService.DownloadPreferredAsync(coverArt, workDirectory);
+            ClearCachedCoverImage(work.CoverAssetPath);
         }
         catch (Exception ex)
         {
@@ -4209,7 +4213,7 @@ public sealed partial class MainPage : Page
 
         if (ReferenceEquals(_NowPlayingWork, work))
         {
-            NowPlayingCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
+            SetNowPlayingCoverImageSource(work.CoverAssetPath, force: true);
         }
 
         if (refreshList)
@@ -4741,12 +4745,14 @@ public sealed partial class MainPage : Page
             }
 
             await _libraryStore.SaveAsync(_works);
+            ClearCachedCoverImage(originalCoverPath);
+            ClearCachedCoverImage(copiedCoverPath);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
             RefreshRecentWorkBindings();
             SelectWork(work);
             if (ReferenceEquals(_NowPlayingWork, work))
             {
-                NowPlayingCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
+                SetNowPlayingCoverImageSource(work.CoverAssetPath, force: true);
             }
 
             SetStatus("カバー画像を変更しました");
@@ -5574,13 +5580,13 @@ public sealed partial class MainPage : Page
         if (_SelectedWork is { } work)
         {
             NowPlayingWorkText.Text = work.WorkTitle;
-            NowPlayingCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
+            SetNowPlayingCoverImageSource(work.CoverAssetPath);
             UpdateNowPlayingSourceLink(work);
         }
         else
         {
             NowPlayingWorkText.Text = _works.Count == 0 ? "ワークを追加" : "ワークを選択";
-            NowPlayingCoverImage.Source = null;
+            SetNowPlayingCoverImageSource(null);
             UpdateNowPlayingSourceLink(null);
         }
 
@@ -5734,7 +5740,7 @@ public sealed partial class MainPage : Page
                 {
                     SetStatus("待機中");
                     UpdatePlaybackUi();
-                    LogFireAndForget(SaveLibraryStateAsync(), "Save library state after media ended", TrackContext(_nowPlayingTrack, _NowPlayingWork));
+                    LogFireAndForget(SaveLibraryStateAsync(refreshLibraryView: true), "Save library state after media ended", TrackContext(_nowPlayingTrack, _NowPlayingWork));
                     return;
                 }
 
@@ -5791,7 +5797,7 @@ public sealed partial class MainPage : Page
         NowPlayingWorkText.Text = work is null
             ? "ローカルライブラリ"
             : $"{work.WorkTitle} · {work.CreatorLine}";
-        NowPlayingCoverImage.Source = CreateBitmapImage(work?.CoverAssetPath);
+        SetNowPlayingCoverImageSource(work?.CoverAssetPath);
         UpdateNowPlayingSourceLink(work);
         UpdatePlaybackUi();
         SetStatus("再生中");
@@ -5800,7 +5806,7 @@ public sealed partial class MainPage : Page
             ["playQueueIndex"] = _playQueueIndex,
             ["playQueueCount"] = _playQueue.Count
         }));
-        LogFireAndForget(SaveLibraryStateAsync(), "Save library state after playback start", TrackContext(track, work));
+        LogFireAndForget(SaveLibraryStateAsync(refreshLibraryView: true), "Save library state after playback start", TrackContext(track, work));
     }
 
     private void PlayPauseButton_Click(object sender, RoutedEventArgs e)
@@ -6049,7 +6055,7 @@ public sealed partial class MainPage : Page
 
             _playbackPersistenceTicks = 0;
             SaveCurrentPlaybackPosition();
-            LogFireAndForget(SaveLibraryStateAsync(), "Save periodic playback position", TrackContext(_nowPlayingTrack, _NowPlayingWork));
+            LogFireAndForget(SaveLibraryStateAsync(refreshLibraryView: false), "Save periodic playback position", TrackContext(_nowPlayingTrack, _NowPlayingWork));
         }
         catch (Exception ex)
         {
@@ -6127,12 +6133,15 @@ public sealed partial class MainPage : Page
         return _works.FirstOrDefault(work => work.Tracks.Any(candidate => candidate.Id == track.Id));
     }
 
-    private async Task SaveLibraryStateAsync()
+    private async Task SaveLibraryStateAsync(bool refreshLibraryView = false)
     {
         try
         {
             await _libraryStore.SaveAsync(_works);
-            ApplyLibraryFilters(selectFirstIfNeeded: false);
+            if (refreshLibraryView)
+            {
+                ApplyLibraryFilters(selectFirstIfNeeded: false);
+            }
         }
         catch (Exception ex)
         {
@@ -6219,10 +6228,7 @@ public sealed partial class MainPage : Page
 
     private void SetStatus(string text)
     {
-        StatusText.Text = text;
-        StatusText.Visibility = string.IsNullOrWhiteSpace(text) || text is "待機中" or "再生中"
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        // Operation progress is shown in the dialog or panel that owns the operation.
     }
 
     private async Task<AppDialogResult> ShowSyncPlanDialogAsync(CloudSyncPlan plan)
@@ -6385,14 +6391,6 @@ public sealed partial class MainPage : Page
     private void UpdateSyncProgress(CloudSyncProgress progress)
     {
         _activeSyncProgress = progress;
-        var displayNumber = progress.CompletedItems >= progress.TotalItems
-            ? progress.TotalItems
-            : progress.CurrentItemNumber;
-        displayNumber = Math.Clamp(displayNumber, 0, progress.TotalItems);
-        SyncProgressText.Text = FormatSidebarProgressText(progress.Operation, $"{displayNumber}/{progress.TotalItems}");
-        SyncProgressText.Visibility = _isSyncing && progress.TotalItems > 0
-            ? Visibility.Visible
-            : Visibility.Collapsed;
         SetStatus(progress.Detail);
         UpdateSyncProgressDialogContent();
     }
@@ -6459,15 +6457,6 @@ public sealed partial class MainPage : Page
     private void UpdateStoreImportProgress(StoreImportProgress progress)
     {
         _activeStoreImportProgress = progress;
-        var displayNumber = progress.CompletedItems >= progress.TotalItems
-            ? progress.TotalItems
-            : progress.CurrentItemNumber;
-        displayNumber = Math.Clamp(displayNumber, 0, progress.TotalItems);
-        var progressText = progress.BadgeText ?? $"{displayNumber}/{progress.TotalItems}";
-        StoreImportProgressText.Text = FormatSidebarProgressText(progress.Operation, progressText);
-        StoreImportProgressText.Visibility = _isStoreImporting && progress.TotalItems > 0
-            ? Visibility.Visible
-            : Visibility.Collapsed;
         SetStatus(progress.Detail);
         UpdateStoreImportProgressDialogContent();
     }
@@ -6644,44 +6633,6 @@ public sealed partial class MainPage : Page
             "Track紐づけ" => "Track",
             "完了" => "OK",
             _ => "..."
-        };
-    }
-
-    private static string FormatSidebarProgressText(string operation, string progressText)
-    {
-        if (string.IsNullOrWhiteSpace(progressText) || progressText == "...")
-        {
-            return FormatSidebarProgressOperation(operation, hasProgress: false);
-        }
-
-        if (progressText == "完了")
-        {
-            return operation switch
-            {
-                "ダウンロード" => "ダウンロード完了",
-                "取り込み" => "取り込み完了",
-                "カバー" => "カバー画像完了",
-                "Track紐づけ" => "トラック抽出完了",
-                _ => FormatSidebarProgressOperation(operation, hasProgress: true)
-            };
-        }
-
-        var label = FormatSidebarProgressOperation(operation, hasProgress: true);
-        return label == "完了" ? label : $"{label} {progressText}";
-    }
-
-    private static string FormatSidebarProgressOperation(string operation, bool hasProgress)
-    {
-        return operation switch
-        {
-            "準備" => "処理開始中",
-            "候補更新" => "購入履歴更新中",
-            "ダウンロード" => hasProgress ? "ダウンロード中" : "ダウンロード中",
-            "取り込み" => hasProgress ? "取り込み中" : "取り込み中",
-            "カバー" => hasProgress ? "カバー画像" : "カバー画像",
-            "Track紐づけ" => hasProgress ? "トラック抽出" : "トラック抽出",
-            "完了" => "完了",
-            _ => operation
         };
     }
 
@@ -6909,11 +6860,53 @@ public sealed partial class MainPage : Page
         completion?.TrySetResult(result);
     }
 
-    private static BitmapImage? CreateBitmapImage(string? path)
+    private void SetNowPlayingCoverImageSource(string? path, bool force = false)
+    {
+        var normalizedPath = NormalizeExistingPath(path);
+        if (!force && string.Equals(_nowPlayingCoverPath, normalizedPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _nowPlayingCoverPath = normalizedPath;
+        NowPlayingCoverImage.Source = normalizedPath is null
+            ? null
+            : CreateBitmapImage(normalizedPath);
+    }
+
+    private BitmapImage? CreateBitmapImage(string? path)
+    {
+        var fullPath = NormalizeExistingPath(path);
+        if (fullPath is null)
+        {
+            return null;
+        }
+
+        if (_coverImageCache.TryGetValue(fullPath, out var image))
+        {
+            return image;
+        }
+
+        image = new BitmapImage(new Uri(fullPath));
+        _coverImageCache[fullPath] = image;
+        return image;
+    }
+
+    private void ClearCachedCoverImage(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        _coverImageCache.Remove(Path.GetFullPath(path));
+    }
+
+    private static string? NormalizeExistingPath(string? path)
     {
         return string.IsNullOrWhiteSpace(path) || !File.Exists(path)
             ? null
-            : new BitmapImage(new Uri(path));
+            : Path.GetFullPath(path);
     }
 
     private async Task ShowMessageAsync(string title, string message)

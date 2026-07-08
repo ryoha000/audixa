@@ -289,33 +289,17 @@
                         Style="{StaticResource SidebarButtonStyle}">
                         <Grid
                             HorizontalAlignment="Stretch"
-                            ColumnSpacing="10"
-                            RowSpacing="2">
+                            ColumnSpacing="10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
                             <FontIcon FontSize="15" Glyph="&#xE8A5;" />
-                                <TextBlock
-                                    Grid.Column="1"
-                                    Text="DMM/DLsite"
-                                    TextTrimming="CharacterEllipsis"
-                                    TextWrapping="NoWrap" />
                             <TextBlock
-                                x:Name="StoreImportProgressText"
-                                Grid.Row="1"
                                 Grid.Column="1"
-                                HorizontalAlignment="Stretch"
-                                FontSize="12"
-                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                Text="0/0"
+                                Text="DMM/DLsite"
                                 TextTrimming="CharacterEllipsis"
-                                TextWrapping="NoWrap"
-                                Visibility="Collapsed" />
+                                TextWrapping="NoWrap" />
                         </Grid>
                     </Button>
                     <Grid
@@ -353,29 +337,13 @@
                         Style="{StaticResource SidebarButtonStyle}">
                         <Grid
                             HorizontalAlignment="Stretch"
-                            ColumnSpacing="10"
-                            RowSpacing="2">
+                            ColumnSpacing="10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
                             <FontIcon FontSize="15" Glyph="&#xE895;" />
                             <TextBlock Grid.Column="1" Text="同期" />
-                            <TextBlock
-                                x:Name="SyncProgressText"
-                                Grid.Row="1"
-                                Grid.Column="1"
-                                HorizontalAlignment="Stretch"
-                                FontSize="12"
-                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                Text="0/0"
-                                TextTrimming="CharacterEllipsis"
-                                TextWrapping="NoWrap"
-                                Visibility="Collapsed" />
                         </Grid>
                     </Button>
                     <Button
@@ -499,16 +467,6 @@
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                             Text="0 件" />
                     </StackPanel>
-                    <TextBlock
-                        x:Name="StatusText"
-                        Grid.Row="1"
-                        Grid.ColumnSpan="4"
-                        Margin="0,8,0,0"
-                        FontSize="12"
-                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Text=""
-                        TextTrimming="CharacterEllipsis"
-                        Visibility="Collapsed" />
                 </Grid>
 
                 <Border
@@ -1082,6 +1040,7 @@
                                     Glyph="&#xE8D6;" />
                                 <Image
                                     x:Name="NowPlayingCoverImage"
+                                    CacheMode="BitmapCache"
                                     Stretch="UniformToFill" />
                             </Grid>
                         </Border>
