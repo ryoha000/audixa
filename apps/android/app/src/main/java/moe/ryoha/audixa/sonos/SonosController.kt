@@ -3,6 +3,7 @@ package moe.ryoha.audixa.sonos
 import android.util.Log
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -53,14 +54,7 @@ class SonosController {
             action = "Play",
             parameters = mapOf("InstanceID" to "0", "Speed" to "1")
         )
-        runCatching {
-            val transportInfo = getTransportInfo(device)
-            Log.i(TAG, "After Play transport state=${transportInfo.state} status=${transportInfo.status} speed=${transportInfo.speed}")
-        }.onFailure { Log.w(TAG, "Could not read transport state after Play", it) }
-        runCatching {
-            val positionInfo = getPositionInfo(device)
-            Log.i(TAG, "After Play position uri=${positionInfo.trackUri} rel=${positionInfo.relativeTime} duration=${positionInfo.trackDuration}")
-        }.onFailure { Log.w(TAG, "Could not read position after Play", it) }
+        waitForPlaybackStart(device, uri)
     }
 
     suspend fun play(device: SonosDevice) = withContext(Dispatchers.IO) {
@@ -168,6 +162,35 @@ class SonosController {
                 "CurrentURIMetaData" to metadata
             )
         )
+
+    private suspend fun waitForPlaybackStart(device: SonosDevice, expectedUri: String) {
+        var lastTransportInfo: SonosTransportInfo? = null
+        var lastPositionInfo: SonosPositionInfo? = null
+        repeat(10) { attempt ->
+            val transportInfo = getTransportInfo(device)
+            lastTransportInfo = transportInfo
+            val transportState = SonosTransportState.from(transportInfo.state)
+            val positionInfo = runCatching { getPositionInfo(device) }
+                .onFailure { Log.w(TAG, "Could not read position after Play", it) }
+                .getOrNull()
+            if (positionInfo != null) lastPositionInfo = positionInfo
+            Log.i(
+                TAG,
+                "After Play transport state=${transportInfo.state} status=${transportInfo.status} speed=${transportInfo.speed} " +
+                    "uriMatches=${positionInfo?.trackUri == expectedUri} rel=${positionInfo?.relativeTime} duration=${positionInfo?.trackDuration}"
+            )
+            if (transportState == SonosTransportState.Playing) return
+            if (attempt < 9) delay(500)
+        }
+        val transportInfo = lastTransportInfo
+        val positionInfo = lastPositionInfo
+        error(
+            "Sonosが音源を開始できませんでした: " +
+                "state=${transportInfo?.state ?: "unknown"} " +
+                "status=${transportInfo?.status ?: "unknown"} " +
+                "uriMatches=${positionInfo?.trackUri == expectedUri}"
+        )
+    }
 
     private fun soap(
         device: SonosDevice,

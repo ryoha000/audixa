@@ -1,8 +1,12 @@
 package moe.ryoha.audixa
 
 import moe.ryoha.audixa.data.TrackEntity
+import moe.ryoha.audixa.sonos.SonosAudioCompatibility
 import moe.ryoha.audixa.sonos.SonosTransportState
 import moe.ryoha.audixa.sonos.shouldAdvanceSonosQueue
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.file.Files
 import org.junit.Test
 
 import org.junit.Assert.*
@@ -161,6 +165,30 @@ class ExampleUnitTest {
         assertTrue(shouldAdvance)
     }
 
+    @Test
+    fun sonosCompatibility_convertsHighResolutionWavToSupportedPcm() {
+        val directory = Files.createTempDirectory("audixa-sonos-test").toFile()
+        try {
+            val source = File(directory, "source.wav")
+            writePcmWav(source, channels = 2, sampleRate = 96_000, bitsPerSample = 24, frameCount = 8)
+
+            val converted = SonosAudioCompatibility.prepare(source, File(directory, "cache"))
+
+            assertNotEquals(source.absolutePath, converted.absolutePath)
+            RandomAccessFile(converted, "r").use { input ->
+                assertEquals("RIFF", input.readAscii(4))
+                input.seek(20)
+                assertEquals(1, input.readLeShort())
+                assertEquals(2, input.readLeShort())
+                assertEquals(48_000, input.readLeInt())
+                input.seek(34)
+                assertEquals(16, input.readLeShort())
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     private fun tracks(vararg ids: String): List<TrackEntity> {
         return ids.mapIndexed { index, id ->
             TrackEntity(
@@ -173,5 +201,68 @@ class ExampleUnitTest {
                 audioAssetId = "asset-$id"
             )
         }
+    }
+
+    private fun writePcmWav(file: File, channels: Int, sampleRate: Int, bitsPerSample: Int, frameCount: Int) {
+        val bytesPerSample = bitsPerSample / 8
+        val dataBytes = frameCount * channels * bytesPerSample
+        RandomAccessFile(file, "rw").use { output ->
+            output.setLength(0)
+            output.writeAscii("RIFF")
+            output.writeLeInt(36 + dataBytes)
+            output.writeAscii("WAVE")
+            output.writeAscii("fmt ")
+            output.writeLeInt(16)
+            output.writeLeShort(1)
+            output.writeLeShort(channels)
+            output.writeLeInt(sampleRate)
+            output.writeLeInt(sampleRate * channels * bytesPerSample)
+            output.writeLeShort(channels * bytesPerSample)
+            output.writeLeShort(bitsPerSample)
+            output.writeAscii("data")
+            output.writeLeInt(dataBytes)
+            repeat(frameCount * channels) { sample ->
+                val value = sample * 1024
+                output.write(value and 0xff)
+                output.write((value ushr 8) and 0xff)
+                output.write((value ushr 16) and 0xff)
+            }
+        }
+    }
+
+    private fun RandomAccessFile.readAscii(length: Int): String {
+        val bytes = ByteArray(length)
+        readFully(bytes)
+        return bytes.toString(Charsets.US_ASCII)
+    }
+
+    private fun RandomAccessFile.writeAscii(value: String) {
+        write(value.toByteArray(Charsets.US_ASCII))
+    }
+
+    private fun RandomAccessFile.readLeShort(): Int {
+        val b0 = read()
+        val b1 = read()
+        return (b1 shl 8) or b0
+    }
+
+    private fun RandomAccessFile.readLeInt(): Int {
+        val b0 = read()
+        val b1 = read()
+        val b2 = read()
+        val b3 = read()
+        return (b3 shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+    }
+
+    private fun RandomAccessFile.writeLeShort(value: Int) {
+        write(value and 0xff)
+        write((value ushr 8) and 0xff)
+    }
+
+    private fun RandomAccessFile.writeLeInt(value: Int) {
+        write(value and 0xff)
+        write((value ushr 8) and 0xff)
+        write((value ushr 16) and 0xff)
+        write((value ushr 24) and 0xff)
     }
 }

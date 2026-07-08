@@ -1076,11 +1076,19 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val state = repository.sync { progress ->
                     updateAppAndPlayer {
+                        val syncPercent = ((progress.progress * 100).roundToInt()).coerceIn(0, 100)
+                        val phaseStatus = progress.phase?.let { phase ->
+                            val phasePercent = progress.phaseProgress
+                                ?.let { value -> " ${((value * 100).roundToInt()).coerceIn(0, 100)}%" }
+                                .orEmpty()
+                            val assetName = progress.activeAssetName?.let { name -> " $name" }.orEmpty()
+                            "$phase$phasePercent$assetName"
+                        }
                         it.copy(
-                            syncProgress = progress.progress,
+                            syncProgress = progress.phaseProgress ?: progress.progress,
                             syncTransferProgress = progress,
                             coverRefreshKey = progress.completedAssets.toLong(),
-                            status = "同期中 ${((progress.progress * 100).roundToInt()).coerceIn(0, 100)}%"
+                            status = phaseStatus ?: "同期中 $syncPercent%"
                         )
                     }
                 }

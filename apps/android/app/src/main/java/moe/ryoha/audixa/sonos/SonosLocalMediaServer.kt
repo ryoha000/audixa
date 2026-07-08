@@ -31,22 +31,28 @@ class SonosLocalMediaServer(
     private val random = SecureRandom()
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
+    private val compatibleAudioDirectory: File by lazy { File(context.cacheDir, "sonos-compatible-audio") }
 
     fun serve(file: File, reachableFromHost: String): ServedSonosAsset {
         require(file.exists() && file.length() > 0L) { "音源ファイルが見つかりません" }
         ensureStarted()
+        val servedFile = SonosAudioCompatibility.prepare(file, compatibleAudioDirectory)
         val token = randomToken()
-        val contentType = contentTypeFor(file)
-        val encodedName = URLEncoder.encode(file.name, Charsets.UTF_8.name()).replace("+", "%20")
+        val contentType = contentTypeFor(servedFile)
+        val encodedName = URLEncoder.encode(servedFile.name, Charsets.UTF_8.name()).replace("+", "%20")
         val localAddress = localIpv4Address(reachableFromHost)
         val port = serverSocket?.localPort ?: error("Sonos配信サーバーを開始できませんでした")
         val served = ServedSonosAsset(
             url = "http://$localAddress:$port/sonos/$token/$encodedName",
-            file = file,
+            file = servedFile,
             contentType = contentType
         )
         routes[token] = served
-        Log.i(TAG, "Serving ${file.name} (${file.length()} bytes, $contentType) at ${served.url} for $reachableFromHost")
+        Log.i(
+            TAG,
+            "Serving ${servedFile.name} (${servedFile.length()} bytes, $contentType) at ${served.url} for $reachableFromHost " +
+                "source=${file.name} sourceBytes=${file.length()}"
+        )
         return served
     }
 

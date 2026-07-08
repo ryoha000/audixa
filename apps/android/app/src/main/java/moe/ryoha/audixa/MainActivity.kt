@@ -1,7 +1,10 @@
 package moe.ryoha.audixa
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.StatFs
 import android.view.KeyEvent
@@ -117,6 +120,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -319,6 +323,35 @@ fun AudixaHome(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playerUiState by viewModel.playerUiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var pendingLocalNetworkAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val localNetworkPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val action = pendingLocalNetworkAction
+        pendingLocalNetworkAction = null
+        if (granted) {
+            action?.invoke()
+        } else {
+            viewModel.reportPlaybackError("Sonosの探索と再生にはNearby devices権限が必要です")
+        }
+    }
+    val runWithLocalNetworkPermission: (() -> Unit) -> Unit = { action ->
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
+        ) {
+            action()
+        } else {
+            pendingLocalNetworkAction = action
+            localNetworkPermissionLauncher.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
+        }
+    }
+    val runPlaybackWithSonosPermission: (() -> Unit) -> Unit = { action ->
+        if (uiState.playbackOutput == PlaybackOutput.Sonos) {
+            runWithLocalNetworkPermission(action)
+        } else {
+            action()
+        }
+    }
     LaunchedEffect(playerUiState.isPlaying, playerUiState.nowPlayingTrackId) {
         while (playerUiState.isPlaying && playerUiState.nowPlayingTrackId != null) {
             viewModel.updateCurrentPlaybackPosition(onCurrentPosition())
@@ -345,9 +378,15 @@ fun AudixaHome(
             onQueueFilteredWorks = viewModel::queueFilteredWorks,
             onQueueSelectedWork = viewModel::queueSelectedWork,
             onMoveQueueTrack = viewModel::moveQueueTrack,
-            onPlay = { track -> viewModel.playTrack(track, onPlayTrack) },
-            onPlayLibraryTrack = { track -> viewModel.playLibraryTrack(track, onPlayTrack) },
-            onPlaySelected = { viewModel.playSelected(onPlayTrack) },
+            onPlay = { track -> runPlaybackWithSonosPermission { viewModel.playTrack(track, onPlayTrack) } },
+            onPlayLibraryTrack = { track -> runPlaybackWithSonosPermission { viewModel.playLibraryTrack(track, onPlayTrack) } },
+            onPlaySelected = {
+                if (uiState.playbackOutput == PlaybackOutput.Sonos) {
+                    runWithLocalNetworkPermission { viewModel.playSelected(onPlayTrack) }
+                } else {
+                    viewModel.playSelected(onPlayTrack)
+                }
+            },
             onFavorite = viewModel::toggleFavorite,
             onQueueWork = viewModel::queueWork,
             onQueueTrack = viewModel::queueTrack,
@@ -359,14 +398,44 @@ fun AudixaHome(
             },
             onSeekToPosition = onSeekToPosition,
             onSetPlaybackVolume = onSetPlaybackVolume,
-            onPlayNext = { viewModel.playNext(onCurrentPosition(), onPlayTrack) },
+            onPlayNext = {
+                if (uiState.playbackOutput == PlaybackOutput.Sonos) {
+                    runWithLocalNetworkPermission { viewModel.playNext(onCurrentPosition(), onPlayTrack) }
+                } else {
+                    viewModel.playNext(onCurrentPosition(), onPlayTrack)
+                }
+            },
             onSleepTimer = { minutes -> viewModel.setSleepTimer(minutes, onPause) },
             onResumePlayback = { viewModel.resumeCurrent(onResumePlayback, onPlayTrack) },
-            onPreviousOrRestart = { viewModel.playPreviousOrRestart(onCurrentPosition(), onSeekToStart, onPlayTrack) },
+            onPreviousOrRestart = {
+                if (uiState.playbackOutput == PlaybackOutput.Sonos) {
+                    runWithLocalNetworkPermission { viewModel.playPreviousOrRestart(onCurrentPosition(), onSeekToStart, onPlayTrack) }
+                } else {
+                    viewModel.playPreviousOrRestart(onCurrentPosition(), onSeekToStart, onPlayTrack)
+                }
+            },
             onDownloadWork = viewModel::downloadWork,
-            onPlayWork = { workId -> viewModel.playWork(workId, onPlayTrack) },
-            onPlayWorkFromTrack = { workId, trackId -> viewModel.playWorkFromTrack(workId, trackId, onPlayTrack) },
-            onPlayCreatorFromTrack = { creatorId, trackId -> viewModel.playCreatorFromTrack(creatorId, trackId, onPlayTrack) },
+            onPlayWork = { workId ->
+                if (uiState.playbackOutput == PlaybackOutput.Sonos) {
+                    runWithLocalNetworkPermission { viewModel.playWork(workId, onPlayTrack) }
+                } else {
+                    viewModel.playWork(workId, onPlayTrack)
+                }
+            },
+            onPlayWorkFromTrack = { workId, trackId ->
+                if (uiState.playbackOutput == PlaybackOutput.Sonos) {
+                    runWithLocalNetworkPermission { viewModel.playWorkFromTrack(workId, trackId, onPlayTrack) }
+                } else {
+                    viewModel.playWorkFromTrack(workId, trackId, onPlayTrack)
+                }
+            },
+            onPlayCreatorFromTrack = { creatorId, trackId ->
+                if (uiState.playbackOutput == PlaybackOutput.Sonos) {
+                    runWithLocalNetworkPermission { viewModel.playCreatorFromTrack(creatorId, trackId, onPlayTrack) }
+                } else {
+                    viewModel.playCreatorFromTrack(creatorId, trackId, onPlayTrack)
+                }
+            },
             onSetLibraryDisplayUnit = viewModel::setLibraryDisplayUnit,
             onSetLibrarySortMode = viewModel::setLibrarySortMode,
             onSetLibraryLayoutPreset = viewModel::setLibraryLayoutPreset,
@@ -375,9 +444,15 @@ fun AudixaHome(
                 onSetPlaybackSpeed(speed)
                 viewModel.setPlaybackSpeed(speed)
             },
-            onDiscoverSonosDevices = viewModel::discoverSonosDevices,
-            onSelectSonosDevice = viewModel::selectSonosDevice,
-            onSetPlaybackOutput = viewModel::setPlaybackOutput,
+            onDiscoverSonosDevices = { runWithLocalNetworkPermission { viewModel.discoverSonosDevices() } },
+            onSelectSonosDevice = { device -> runWithLocalNetworkPermission { viewModel.selectSonosDevice(device) } },
+            onSetPlaybackOutput = { output ->
+                if (output == PlaybackOutput.Sonos) {
+                    runWithLocalNetworkPermission { viewModel.setPlaybackOutput(output) }
+                } else {
+                    viewModel.setPlaybackOutput(output)
+                }
+            },
             onSetThemeMode = viewModel::setThemeMode,
             onSetListDensity = viewModel::setListDensity,
             onSetArtworkSize = viewModel::setArtworkSize,
