@@ -22,13 +22,13 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +64,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -657,7 +661,6 @@ private fun AudixaHomeContent(
         openPlayerForUserPlayback()
     }
     val libraryListState = rememberLazyListState()
-    val workShelfListState = rememberLazyListState()
     val libraryDisplayBackEnabled = !showPlayer &&
         !showSettings &&
         detailWorkId == null &&
@@ -875,7 +878,6 @@ private fun AudixaHomeContent(
                 state = state,
                 contentPadding = innerPadding,
                 listState = libraryListState,
-                workShelfListState = workShelfListState,
                 onSetQuery = onSetQuery,
                 onToggleFilter = onToggleFilter,
                 onSelectWork = onSelectWork,
@@ -1547,7 +1549,6 @@ private fun LibraryScreen(
     state: AudixaUiState,
     contentPadding: PaddingValues,
     listState: LazyListState,
-    workShelfListState: LazyListState,
     onSetQuery: (String) -> Unit,
     onToggleFilter: (LibraryFilter) -> Unit,
     onSelectWork: (String) -> Unit,
@@ -1707,7 +1708,6 @@ private fun LibraryScreen(
                     layoutPreset = state.libraryLayoutPreset,
                     densityMetrics = densityMetrics,
                     artworkDeltaDp = artworkDeltaDp,
-                    listState = workShelfListState,
                     onItemClick = onLibraryItemClick
                 )
             }
@@ -1945,13 +1945,13 @@ private fun LibraryLayoutPreset.workShelfRowCount(): Int =
 private fun LibraryLayoutPreset.workShelfColumnCount(): Int =
     if (isGrid) columns else 1
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WorkShelfPager(
     items: List<LibraryItemUi>,
     layoutPreset: LibraryLayoutPreset,
     densityMetrics: LibraryDensityMetrics,
     artworkDeltaDp: Int,
-    listState: LazyListState,
     onItemClick: (LibraryItemUi) -> Unit
 ) {
     val rowCount = layoutPreset.workShelfRowCount()
@@ -1960,28 +1960,37 @@ private fun WorkShelfPager(
     val pages = remember(items, pageSize) {
         items.chunked(pageSize)
     }
+    if (pages.isEmpty()) return
+    val pagerState = rememberPagerState(pageCount = { pages.size })
+    LaunchedEffect(pages.size) {
+        if (pagerState.currentPage > pages.lastIndex) {
+            pagerState.scrollToPage(pages.lastIndex)
+        }
+    }
     val listArtworkSizeDp = densityMetrics.listArtworkSizeDp(layoutPreset.artworkSizeDp + artworkDeltaDp)
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val pageWidth = (maxWidth - 48.dp).coerceAtLeast(1.dp)
-        val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
-        LazyRow(
-            state = listState,
+        val flingBehavior = PagerDefaults.flingBehavior(
+            state = pagerState,
+            pagerSnapDistance = PagerSnapDistance.atMost(1)
+        )
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            pageSpacing = 14.dp,
             flingBehavior = flingBehavior
-        ) {
-            items(pages, key = { page -> page.joinToString("|") { it.id } }) { page ->
-                WorkShelfPage(
-                    items = page,
-                    layoutPreset = layoutPreset,
-                    rowCount = rowCount,
-                    columns = columns,
-                    listArtworkSizeDp = listArtworkSizeDp,
-                    densityMetrics = densityMetrics,
-                    onItemClick = onItemClick,
-                    modifier = Modifier.width(pageWidth)
-                )
-            }
+        ) { pageIndex ->
+            WorkShelfPage(
+                items = pages[pageIndex],
+                layoutPreset = layoutPreset,
+                rowCount = rowCount,
+                columns = columns,
+                listArtworkSizeDp = listArtworkSizeDp,
+                densityMetrics = densityMetrics,
+                onItemClick = onItemClick,
+                modifier = Modifier.width(pageWidth)
+            )
         }
     }
 }
@@ -6294,6 +6303,27 @@ private fun UpNextBottomSheet(
     val rowSlot = rowHeight + rowSpacing
     val rowSlotPx = with(density) { rowSlot.toPx() }
     val listScrollState = rememberScrollState()
+    val queueBoundaryScrollConnection = remember(listScrollState) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                val boundaryY = when {
+                    available.y < 0f && listScrollState.value >= listScrollState.maxValue -> available.y
+                    available.y > 0f && listScrollState.value <= 0 -> available.y
+                    else -> 0f
+                }
+                return Offset(x = 0f, y = boundaryY)
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val boundaryY = when {
+                    available.y < 0f && listScrollState.value >= listScrollState.maxValue -> available.y
+                    available.y > 0f && listScrollState.value <= 0 -> available.y
+                    else -> 0f
+                }
+                return Velocity(x = 0f, y = boundaryY)
+            }
+        }
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val displayedQueue = remember { mutableStateListOf<TrackEntity>().also { it.addAll(queue) } }
     val queueSignature = queue.joinToString("|") { it.id }
@@ -6388,42 +6418,49 @@ private fun UpNextBottomSheet(
                         .fillMaxWidth()
                         .weight(1f)
                         .padding(top = 8.dp)
-                        .verticalScroll(listScrollState)
+                        .nestedScroll(queueBoundaryScrollConnection)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(queueStackHeight(displayedQueue.size, rowHeight, rowSpacing))
+                            .fillMaxHeight()
+                            .verticalScroll(listScrollState)
                     ) {
-                        displayedQueue.forEachIndexed { index, track ->
-                            key(track.id) {
-                                val isDragging = draggedTrackId == track.id
-                                val targetY = rowSlot * index.toFloat()
-                                val animatedY by animateDpAsState(targetY, label = "queue-sheet-row-y-${track.id}")
-                                val dragOffsetDp = with(density) { draggedOffsetY.toDp() }
-                                QueueSheetTrackRow(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(rowHeight)
-                                        .offset(y = if (isDragging) targetY + dragOffsetDp else animatedY),
-                                    track = track,
-                                    isPlaying = track.id == state.nowPlayingTrackId,
-                                    isDragging = isDragging,
-                                    state = state,
-                                    onClick = {
-                                        onPlay(track)
-                                        onDismiss()
-                                    },
-                                    onDragStart = {
-                                        draggedTrackId = track.id
-                                        draggedOffsetY = 0f
-                                    },
-                                    onDragDelta = { delta -> applyDragDelta(track.id, delta) },
-                                    onDragEnd = {
-                                        draggedTrackId = null
-                                        draggedOffsetY = 0f
-                                    },
-                                )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(queueStackHeight(displayedQueue.size, rowHeight, rowSpacing))
+                        ) {
+                            displayedQueue.forEachIndexed { index, track ->
+                                key(track.id) {
+                                    val isDragging = draggedTrackId == track.id
+                                    val targetY = rowSlot * index.toFloat()
+                                    val animatedY by animateDpAsState(targetY, label = "queue-sheet-row-y-${track.id}")
+                                    val dragOffsetDp = with(density) { draggedOffsetY.toDp() }
+                                    QueueSheetTrackRow(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(rowHeight)
+                                            .offset(y = if (isDragging) targetY + dragOffsetDp else animatedY),
+                                        track = track,
+                                        isPlaying = track.id == state.nowPlayingTrackId,
+                                        isDragging = isDragging,
+                                        state = state,
+                                        onClick = {
+                                            onPlay(track)
+                                            onDismiss()
+                                        },
+                                        onDragStart = {
+                                            draggedTrackId = track.id
+                                            draggedOffsetY = 0f
+                                        },
+                                        onDragDelta = { delta -> applyDragDelta(track.id, delta) },
+                                        onDragEnd = {
+                                            draggedTrackId = null
+                                            draggedOffsetY = 0f
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
