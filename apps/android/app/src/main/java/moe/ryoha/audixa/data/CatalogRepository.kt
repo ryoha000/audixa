@@ -17,6 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -52,6 +54,31 @@ data class CatalogSyncProgress(
         }
 }
 
+data class WorkAssetDownloadStatus(
+    val isStoreDerived: Boolean,
+    val audioAssetCount: Int,
+    val downloadedAudioAssetCount: Int,
+    val totalAudioBytes: Long,
+    val downloadedAudioBytes: Long
+) {
+    val isAudioDownloaded: Boolean =
+        audioAssetCount > 0 && downloadedAudioAssetCount >= audioAssetCount
+
+    val progress: Float =
+        if (totalAudioBytes > 0L) {
+            (downloadedAudioBytes.toDouble() / totalAudioBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        } else if (audioAssetCount > 0) {
+            (downloadedAudioAssetCount.toFloat() / audioAssetCount.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+    }
+}
+
+private data class GoogleOpenIdAccount(
+    val subject: String,
+    val email: String?
+)
+
 class CatalogRepository(
     private val context: Context,
     private val database: AudixaDatabase = AudixaDatabase.get(context)
@@ -64,6 +91,14 @@ class CatalogRepository(
     private val driveObjectsFolderName = "objects"
     private val driveTransferConcurrency = 5
     private val driveMetadataLock = Any()
+    private val explicitDownloadSourceKinds = setOf("dlsite", "dmm")
+    private val googleDriveScopes = listOf(
+        "openid",
+        "email",
+        "profile",
+        "https://www.googleapis.com/auth/drive.file",
+        "https://www.googleapis.com/auth/drive.readonly"
+    )
     private var cachedDriveKey: ByteArray? = null
 
     suspend fun sync(onProgress: (CatalogSyncProgress) -> Unit = {}): SyncStateEntity {
@@ -86,10 +121,10 @@ class CatalogRepository(
                 database.applySyncChanges(response, startedAt)
                 lastSeq = response.latestSeq
             }
-            downloadAllAssets(onProgress)
+            val syncWarning = downloadAutomaticallySyncedAssets(onProgress)
             val completed = (dao.getSyncState() ?: SyncStateEntity()).copy(
                 lastSyncFinishedAt = System.currentTimeMillis(),
-                lastError = null
+                lastError = syncWarning
             )
             dao.upsertSyncState(completed)
             completed
@@ -128,6 +163,8 @@ class CatalogRepository(
 
     fun observeTracks(workId: String): Flow<List<TrackEntity>> = dao.observeTracks(workId)
 
+    fun observeAssets(workId: String): Flow<List<AssetEntity>> = dao.observeAssets(workId)
+
     fun observePlaybackStates(workId: String): Flow<List<PlaybackStateEntity>> = dao.observePlaybackStates(workId)
 
     fun observeTrackUserMark(trackId: String): Flow<TrackUserMarkEntity?> = dao.observeTrackUserMark(trackId)
@@ -159,7 +196,7 @@ class CatalogRepository(
             .put("trackCount", trackCount)
             .put("trackDurationsSeconds", JSONArray(trackDurationsSeconds))
             .toString()
-        return CatalogJson.parseMetadataSearchResult(post("/v1/metadata/search", body)).candidates
+        return CatalogJson.parseMetadataSearchResult(post("/v1/metadata/search", body, authorized = false)).candidates
     }
 
     suspend fun updateWorkMetadata(
@@ -749,6 +786,47 @@ class CatalogRepository(
         )
     }
 
+    suspend fun getWorkAssetDownloadStatus(workId: String): WorkAssetDownloadStatus {
+        val work = dao.getWork(workId) ?: error("Work not found: $workId")
+        return workAssetDownloadStatus(work, dao.getAssets(workId))
+    }
+
+    fun workAssetDownloadStatus(work: WorkEntity, assets: List<AssetEntity>): WorkAssetDownloadStatus {
+        val audioAssets = assets.filter { it.kind == "audio" }
+        var downloadedAudioAssetCount = 0
+        var downloadedAudioBytes = 0L
+        for (asset in audioAssets) {
+            val cached = resolvedCachedFile(asset)
+            if (cached != null) {
+                downloadedAudioAssetCount += 1
+                downloadedAudioBytes += asset.byteLength.coerceAtLeast(cached.length())
+            }
+        }
+        return WorkAssetDownloadStatus(
+            isStoreDerived = work.requiresExplicitAssetDownload(),
+            audioAssetCount = audioAssets.size,
+            downloadedAudioAssetCount = downloadedAudioAssetCount,
+            totalAudioBytes = audioAssets.sumOf { it.byteLength.coerceAtLeast(0L) },
+            downloadedAudioBytes = downloadedAudioBytes
+        )
+    }
+
+    suspend fun downloadWorkAssets(workId: String, onProgress: (CatalogSyncProgress) -> Unit = {}) {
+        val work = dao.getWork(workId) ?: error("Work not found: $workId")
+        val assets = dao.getAssets(workId).filter { it.kind == "audio" || it.kind == "cover_image" }
+        if (assets.none { it.kind == "audio" }) {
+            error("このワークにはダウンロードできる音声アセットがありません: $workId")
+        }
+        ensureDeviceToken()
+        val accessToken = getGoogleDriveAccessToken()
+        downloadAssets(
+            assets = assets,
+            works = mapOf(work.id to work),
+            accessToken = accessToken,
+            onProgress = onProgress
+        )
+    }
+
     suspend fun downloadAsset(assetId: String): File {
         val asset = dao.getAsset(assetId) ?: error("Asset not found: $assetId")
         asset.localPath?.let { path ->
@@ -790,12 +868,13 @@ class CatalogRepository(
             connection.setRequestProperty("Authorization", "Bearer $accessToken")
             try {
                 if (connection.responseCode !in 200..299) {
-                    error("Asset download failed: HTTP ${connection.responseCode}")
+                    error("Asset download failed: HTTP ${connection.responseCode} (${asset.kind} ${asset.id}, file=${asset.fileName ?: "-"}, driveFileId=${asset.driveFileId})")
                 }
                 connection.inputStream.use { input ->
                     encryptedDownload.outputStream().use { output ->
                         val buffer = ByteArray(512 * 1024)
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val read = input.read(buffer)
                             if (read < 0) break
                             output.write(buffer, 0, read)
@@ -834,15 +913,51 @@ class CatalogRepository(
         return target
     }
 
-    private suspend fun downloadAllAssets(onProgress: (CatalogSyncProgress) -> Unit) {
+    private suspend fun downloadAutomaticallySyncedAssets(onProgress: (CatalogSyncProgress) -> Unit): String? {
+        val works = dao.getWorks().associateBy { it.id }
+        val allAssets = dao.getAllAssets()
+        val coverAssets = allAssets.filter { it.kind == "cover_image" }
+        val automaticallySyncedMediaAssets = allAssets.filter { asset ->
+            asset.kind != "cover_image" && works[asset.workId]?.requiresExplicitAssetDownload() != true
+        }
+        if (coverAssets.isEmpty() && automaticallySyncedMediaAssets.isEmpty()) {
+            onProgress(CatalogSyncProgress(0, 0, 0L, 0L, emptyList()))
+            return null
+        }
         ensureDeviceToken()
         val accessToken = getGoogleDriveAccessToken()
-        val assets = dao.getAllAssets()
-        val works = dao.getWorks().associateBy { it.id }
+        val coverFailures = mutableListOf<String>()
+        if (coverAssets.isNotEmpty()) {
+            coverFailures += downloadAssets(
+                assets = coverAssets,
+                works = works,
+                accessToken = accessToken,
+                onProgress = onProgress,
+                continueOnAssetError = true
+            )
+        }
+        if (automaticallySyncedMediaAssets.isNotEmpty()) {
+            downloadAssets(automaticallySyncedMediaAssets, works, accessToken, onProgress)
+        }
+        return if (coverFailures.isEmpty()) {
+            null
+        } else {
+            "一部のカバー画像を同期できませんでした: ${coverFailures.first()}${if (coverFailures.size > 1) " ほか${coverFailures.size - 1}件" else ""}"
+        }
+    }
+
+    private suspend fun downloadAssets(
+        assets: List<AssetEntity>,
+        works: Map<String, WorkEntity>,
+        accessToken: String,
+        onProgress: (CatalogSyncProgress) -> Unit,
+        continueOnAssetError: Boolean = false
+    ): List<String> {
         val progressByAsset = assets.associate { asset ->
             val cached = resolvedCachedFile(asset)
             asset.id to (cached?.length()?.takeIf { it > 0L } ?: 0L)
         }.toMutableMap()
+        val failures = mutableListOf<String>()
         val progressLock = Any()
 
         fun reportLocked() {
@@ -915,22 +1030,37 @@ class CatalogRepository(
                 async {
                     transferSemaphore.withPermit {
                         var downloadedBytes = 0L
-                        downloadAsset(asset, accessToken) { bytes ->
-                            downloadedBytes += bytes
+                        try {
+                            downloadAsset(asset, accessToken) { bytes ->
+                                downloadedBytes += bytes
+                                synchronized(progressLock) {
+                                    progressByAsset[asset.id] = downloadedBytes.coerceAtMost(asset.byteLength.coerceAtLeast(downloadedBytes))
+                                    reportLocked()
+                                }
+                            }
                             synchronized(progressLock) {
-                                progressByAsset[asset.id] = downloadedBytes.coerceAtMost(asset.byteLength.coerceAtLeast(downloadedBytes))
+                                progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(downloadedBytes)
                                 reportLocked()
                             }
-                        }
-                        synchronized(progressLock) {
-                            progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(downloadedBytes)
-                            reportLocked()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            if (!continueOnAssetError) throw error
+                            synchronized(progressLock) {
+                                failures += error.message ?: "Asset download failed: ${asset.id}"
+                                progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(1L)
+                                reportLocked()
+                            }
                         }
                     }
                 }
             }.awaitAll()
         }
+        return failures
     }
+
+    private fun WorkEntity.requiresExplicitAssetDownload(): Boolean =
+        sourceKind.lowercase() in explicitDownloadSourceKinds
 
     private fun resolvedCachedFile(asset: AssetEntity): File? {
         asset.localPath?.let { path ->
@@ -978,18 +1108,51 @@ class CatalogRepository(
     }
 
     private suspend fun ensureDeviceToken(): String {
-        prefs.getString("deviceToken", null)?.let { return it }
+        val googleAccessToken = getGoogleDriveAccessToken()
+        val googleAccount = getGoogleOpenIdAccount(googleAccessToken)
+        val savedToken = prefs.getString("deviceToken", null)
+        val savedAccountId = prefs.getString("accountId", null)
+        if (!savedToken.isNullOrBlank() && savedAccountId == googleAccount.subject) {
+            return savedToken
+        }
+        if (!savedToken.isNullOrBlank() && (savedAccountId.isNullOrBlank() || savedAccountId != googleAccount.subject)) {
+            clearLocalCatalogForAccountChange()
+        }
+        clearSavedDeviceRegistration()
         val body = JSONObject()
             .put("deviceName", android.os.Build.MODEL ?: "Android")
             .put("platform", "android")
+            .put("googleAccessToken", googleAccessToken)
             .toString()
         val registration = CatalogJson.parseDeviceRegistration(post("/v1/devices/register", body, authorized = false))
         val token = registration.deviceToken ?: error("Device registration did not return a token.")
+        val accountId = registration.accountId ?: error("Device registration did not return a Google account id.")
+        if (accountId != googleAccount.subject) {
+            error("Device registration returned a different Google account id.")
+        }
         prefs.edit {
             putString("deviceId", registration.deviceId)
             putString("deviceToken", token)
+            putString("accountId", accountId)
         }
         return token
+    }
+
+    private suspend fun clearLocalCatalogForAccountChange() {
+        clearCachedAssets()
+        database.withTransaction {
+            dao.clearSyncState()
+            dao.clearWorks()
+            dao.clearCreators()
+        }
+    }
+
+    private fun clearSavedDeviceRegistration() {
+        prefs.edit {
+            remove("deviceId")
+            remove("deviceToken")
+            remove("accountId")
+        }
     }
 
     suspend fun ensureDefaultSmartCollections() {
@@ -1010,7 +1173,32 @@ class CatalogRepository(
         val account = GoogleSignIn.getLastSignedInAccount(context)
             ?: error("Google Drive is not connected.")
         val androidAccount = account.account ?: error("Google account is not available.")
-        GoogleAuthUtil.getToken(context, androidAccount, "oauth2:https://www.googleapis.com/auth/drive.file")
+        GoogleAuthUtil.getToken(context, androidAccount, "oauth2:${googleDriveScopes.joinToString(" ")}")
+    }
+
+    private suspend fun getGoogleOpenIdAccount(accessToken: String): GoogleOpenIdAccount = withContext(Dispatchers.IO) {
+        val connection = URL("https://openidconnect.googleapis.com/v1/userinfo").openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Authorization", "Bearer $accessToken")
+            val text = (if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()
+                ?.use { it.readText() }
+                .orEmpty()
+            if (connection.responseCode !in 200..299) {
+                error("Google account info failed: HTTP ${connection.responseCode} $text")
+            }
+            val root = JSONObject(text)
+            GoogleOpenIdAccount(
+                subject = root.optString("sub").takeIf { it.isNotBlank() } ?: error("Google account info did not include sub."),
+                email = root.optString("email").takeIf { it.isNotBlank() }
+            )
+        } finally {
+            connection.disconnect()
+        }
     }
 
     private suspend fun get(path: String): String {
@@ -1019,7 +1207,7 @@ class CatalogRepository(
             request("GET", path, token = token)
         } catch (error: IllegalStateException) {
             if (error.message?.contains("HTTP 401") != true) throw error
-            prefs.edit { remove("deviceToken") }
+            clearSavedDeviceRegistration()
             request("GET", path, token = ensureDeviceToken())
         }
     }
@@ -1034,7 +1222,7 @@ class CatalogRepository(
             request("POST", path, body = body, token = token)
         } catch (error: IllegalStateException) {
             if (error.message?.contains("HTTP 401") != true) throw error
-            prefs.edit { remove("deviceToken") }
+            clearSavedDeviceRegistration()
             request("POST", path, body = body, token = ensureDeviceToken())
         }
     }
@@ -1045,7 +1233,7 @@ class CatalogRepository(
             request("PUT", path, body = body, token = token)
         } catch (error: IllegalStateException) {
             if (error.message?.contains("HTTP 401") != true) throw error
-            prefs.edit { remove("deviceToken") }
+            clearSavedDeviceRegistration()
             request("PUT", path, body = body, token = ensureDeviceToken())
         }
     }

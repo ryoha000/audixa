@@ -27,6 +27,7 @@ data class WorkSearchRow(
 data class TrackLibraryRow(
     @Embedded val track: TrackEntity,
     val workTitle: String,
+    val workSourceKind: String,
     val searchText: String?,
     val createdAt: String,
     val updatedAt: String,
@@ -48,7 +49,8 @@ data class CreatorLibraryRow(
     val playCount: Long,
     val lastPlayedAt: Long?,
     val favorite: Boolean,
-    val inProgress: Boolean
+    val inProgress: Boolean,
+    val hasStoreWork: Boolean
 )
 
 data class BookmarkRow(
@@ -67,6 +69,15 @@ interface CatalogDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSyncState(state: SyncStateEntity)
+
+    @Query("DELETE FROM sync_state")
+    suspend fun clearSyncState()
+
+    @Query("DELETE FROM works")
+    suspend fun clearWorks()
+
+    @Query("DELETE FROM creators")
+    suspend fun clearCreators()
 
     @Query("SELECT * FROM works ORDER BY updatedAt DESC, title COLLATE NOCASE")
     suspend fun getWorks(): List<WorkEntity>
@@ -127,6 +138,7 @@ interface CatalogDao {
         SELECT
             tracks.*,
             works.title AS workTitle,
+            works.sourceKind AS workSourceKind,
             work_search_index.searchText AS searchText,
             works.importedAt AS createdAt,
             works.updatedAt AS updatedAt,
@@ -155,6 +167,7 @@ interface CatalogDao {
         SELECT
             tracks.*,
             works.title AS workTitle,
+            works.sourceKind AS workSourceKind,
             work_search_index.searchText AS searchText,
             works.importedAt AS createdAt,
             works.updatedAt AS updatedAt,
@@ -192,7 +205,8 @@ interface CatalogDao {
             COALESCE(creator_playback.playCount, 0) AS playCount,
             creator_playback.lastPlayedAt AS lastPlayedAt,
             COALESCE(creator_playback.favorite, 0) AS favorite,
-            COALESCE(creator_playback.inProgress, 0) AS inProgress
+            COALESCE(creator_playback.inProgress, 0) AS inProgress,
+            COALESCE(MAX(CASE WHEN works.sourceKind IN ('dlsite', 'dmm') THEN 1 ELSE 0 END), 0) AS hasStoreWork
         FROM creators
         INNER JOIN work_creators ON work_creators.creatorId = creators.id
         INNER JOIN works ON works.id = work_creators.workId
@@ -241,7 +255,8 @@ interface CatalogDao {
             COALESCE(creator_playback.playCount, 0) AS playCount,
             creator_playback.lastPlayedAt AS lastPlayedAt,
             COALESCE(creator_playback.favorite, 0) AS favorite,
-            COALESCE(creator_playback.inProgress, 0) AS inProgress
+            COALESCE(creator_playback.inProgress, 0) AS inProgress,
+            COALESCE(MAX(CASE WHEN works.sourceKind IN ('dlsite', 'dmm') THEN 1 ELSE 0 END), 0) AS hasStoreWork
         FROM creators
         INNER JOIN work_creators ON work_creators.creatorId = creators.id
         INNER JOIN works ON works.id = work_creators.workId
@@ -333,6 +348,7 @@ interface CatalogDao {
         SELECT
             tracks.*,
             works.title AS workTitle,
+            works.sourceKind AS workSourceKind,
             work_search_index.searchText AS searchText,
             works.importedAt AS createdAt,
             works.updatedAt AS updatedAt,
@@ -363,6 +379,7 @@ interface CatalogDao {
         SELECT
             tracks.*,
             works.title AS workTitle,
+            works.sourceKind AS workSourceKind,
             work_search_index.searchText AS searchText,
             works.importedAt AS createdAt,
             works.updatedAt AS updatedAt,
@@ -418,6 +435,9 @@ interface CatalogDao {
 
     @Query("SELECT * FROM assets WHERE workId = :workId ORDER BY id")
     suspend fun getAssets(workId: String): List<AssetEntity>
+
+    @Query("SELECT * FROM assets WHERE workId = :workId ORDER BY id")
+    fun observeAssets(workId: String): Flow<List<AssetEntity>>
 
     @Query("SELECT * FROM tracks WHERE id = :trackId")
     suspend fun getTrack(trackId: String): TrackEntity?

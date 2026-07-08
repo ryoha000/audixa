@@ -123,7 +123,8 @@ data class WorkTagRow(
 
 data class DeviceRegistration(
     val deviceId: String,
-    val deviceToken: String?
+    val deviceToken: String?,
+    val accountId: String?
 )
 
 data class MetadataSearchResult(

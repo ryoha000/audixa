@@ -7,28 +7,49 @@ using Google.Apis.Services;
 using Google.Apis.Util.Store;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Windows.System;
 using DriveFile = Google.Apis.Drive.v3.Data.File;
 
 namespace Audixa.Desktop.Services;
 
-public sealed record GoogleDriveAccountInfo(string DisplayName, string EmailAddress)
+public sealed record GoogleDriveAccountInfo(string DisplayName, string EmailAddress, string? GoogleSubject = null)
 {
     public string Label => string.IsNullOrWhiteSpace(DisplayName) || string.Equals(DisplayName, EmailAddress, StringComparison.OrdinalIgnoreCase)
         ? EmailAddress
         : $"{DisplayName} <{EmailAddress}>";
 }
 
+internal sealed record GoogleOpenIdUserInfo(
+    [property: JsonPropertyName("sub")] string? Subject,
+    [property: JsonPropertyName("name")] string? Name,
+    [property: JsonPropertyName("email")] string? Email);
+
 public sealed class GoogleDriveAssetStore
 {
     private const string DriveFormatVersionFolderName = "v1";
     private const string DriveKeyFileName = "key.bin";
     private const string DriveObjectsFolderName = "objects";
+    private static readonly string[] GoogleOauthScopes =
+    [
+        DriveService.Scope.DriveFile,
+        DriveService.Scope.DriveReadonly,
+        "openid",
+        "email",
+        "profile"
+    ];
+    private static readonly string[] RequiredSavedConsentScopes =
+    [
+        DriveService.Scope.DriveFile,
+        "openid"
+    ];
 
     private readonly DesktopSyncOptions _options;
     private readonly SemaphoreSlim _serviceSemaphore = new(1);
     private readonly SemaphoreSlim _metadataSemaphore = new(1);
     private DriveService? _driveService;
+    private UserCredential? _credential;
     private string? _rootFolderId;
     private string? _versionFolderId;
     private byte[]? _driveKey;
@@ -242,6 +263,31 @@ public sealed class GoogleDriveAssetStore
         return account;
     }
 
+    public async Task<string> GetOpenIdAccessTokenAsync(CancellationToken cancellationToken = default)
+    {
+        await GetDriveServiceAsync(cancellationToken);
+        if (_credential is null)
+        {
+            throw new InvalidOperationException("Google認可情報を取得できませんでした。");
+        }
+
+        if (_credential.Token.IsStale)
+        {
+            var refreshed = await _credential.RefreshTokenAsync(cancellationToken);
+            if (!refreshed)
+            {
+                throw new InvalidOperationException("Googleアクセストークンを更新できませんでした。再ログインしてください。");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(_credential.Token.AccessToken))
+        {
+            throw new InvalidOperationException("Googleアクセストークンが取得できませんでした。再ログインしてください。");
+        }
+
+        return _credential.Token.AccessToken;
+    }
+
     public async Task<GoogleDriveAccountInfo> SelectAccountAsync(CancellationToken cancellationToken = default)
     {
         AppLog.Info("Google Drive account selection started");
@@ -253,6 +299,18 @@ public sealed class GoogleDriveAssetStore
             ["displayNamePresent"] = !string.IsNullOrWhiteSpace(account.DisplayName)
         });
         return account;
+    }
+
+    public async Task<bool> IsEncryptedObjectAvailableAsync(string? driveFileId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(driveFileId))
+        {
+            return false;
+        }
+
+        var service = await GetDriveServiceAsync(cancellationToken);
+        var existingName = await GetDriveFileNameOrNullAsync(service, driveFileId.Trim(), cancellationToken);
+        return EncryptedDriveBlobCodec.IsOpaqueObjectName(existingName);
     }
 
     public async Task<int> CleanupLegacyPlaintextLayoutAsync(
@@ -302,13 +360,34 @@ public sealed class GoogleDriveAssetStore
         request.Fields = "user(displayName,emailAddress)";
         var about = await request.ExecuteAsync(cancellationToken);
         var user = about.User;
-        var email = string.IsNullOrWhiteSpace(user?.EmailAddress)
+        var openIdUser = await GetOpenIdUserInfoAsync(service, cancellationToken);
+        var email = !string.IsNullOrWhiteSpace(openIdUser?.Email)
+            ? openIdUser.Email.Trim()
+            : string.IsNullOrWhiteSpace(user?.EmailAddress)
             ? "Googleアカウント"
             : user.EmailAddress.Trim();
-        var name = string.IsNullOrWhiteSpace(user?.DisplayName)
+        var name = !string.IsNullOrWhiteSpace(openIdUser?.Name)
+            ? openIdUser.Name.Trim()
+            : string.IsNullOrWhiteSpace(user?.DisplayName)
             ? email
             : user.DisplayName.Trim();
-        return new GoogleDriveAccountInfo(name, email);
+        return new GoogleDriveAccountInfo(name, email, string.IsNullOrWhiteSpace(openIdUser?.Subject) ? null : openIdUser.Subject.Trim());
+    }
+
+    private static async Task<GoogleOpenIdUserInfo?> GetOpenIdUserInfoAsync(DriveService service, CancellationToken cancellationToken)
+    {
+        using var response = await service.HttpClient.GetAsync("https://openidconnect.googleapis.com/v1/userinfo", cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            AppLog.Warn("Google OpenID userinfo load failed", new Dictionary<string, object?>
+            {
+                ["statusCode"] = (int)response.StatusCode
+            });
+            return null;
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        return await JsonSerializer.DeserializeAsync<GoogleOpenIdUserInfo>(stream, cancellationToken: cancellationToken);
     }
 
     public static bool HasSavedAccount()
@@ -359,6 +438,16 @@ public sealed class GoogleDriveAssetStore
                 ClientSecret = _options.GoogleClientSecret
             };
             var tokenStorePath = TokenStorePath();
+            if (!forceAccountSelection && SavedAccountRequiresOpenIdConsent(tokenStorePath))
+            {
+                AppLog.Info("Google saved account requires OpenID consent; clearing token store", new Dictionary<string, object?>
+                {
+                    ["tokenStorePath"] = tokenStorePath
+                });
+                ClearSavedAccount();
+                _driveService = null;
+            }
+
             AppLog.Info("Google Drive service authorization started", new Dictionary<string, object?>
             {
                 ["tokenStorePath"] = tokenStorePath,
@@ -372,12 +461,13 @@ public sealed class GoogleDriveAssetStore
             };
             var credential = await GoogleWebAuthorizationBroker.AuthorizeAsync(
                 initializer,
-                [DriveService.Scope.DriveFile],
+                GoogleOauthScopes,
                 "audixa-desktop",
                 usePkce: true,
                 taskCancellationToken: cancellationToken,
                 dataStore: new FileDataStore(tokenStorePath, fullPath: true),
                 codeReceiver: new WinUiLocalServerCodeReceiver());
+            _credential = credential;
 
             _driveService = new DriveService(new BaseClientService.Initializer
             {
@@ -395,6 +485,45 @@ public sealed class GoogleDriveAssetStore
         {
             _serviceSemaphore.Release();
         }
+    }
+
+    private static bool SavedAccountRequiresOpenIdConsent(string tokenStorePath)
+    {
+        if (!Directory.Exists(tokenStorePath))
+        {
+            return false;
+        }
+
+        foreach (var filePath in Directory.EnumerateFiles(tokenStorePath, "*", SearchOption.AllDirectories))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(filePath));
+                if (!document.RootElement.TryGetProperty("scope", out var scopeElement) ||
+                    scopeElement.ValueKind != JsonValueKind.String)
+                {
+                    return true;
+                }
+
+                var grantedScopes = scopeElement.GetString()
+                    ?.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
+                if (RequiredSavedConsentScopes.Any(scope => !grantedScopes.Contains(scope)))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                AppLog.Warn("Google saved account scope inspection failed", ex, new Dictionary<string, object?>
+                {
+                    ["tokenStorePath"] = tokenStorePath
+                });
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string TokenStorePath()

@@ -37,6 +37,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
+import moe.ryoha.audixa.data.AssetEntity
 import moe.ryoha.audixa.data.BookmarkRow
 import moe.ryoha.audixa.data.CatalogRepository
 import moe.ryoha.audixa.data.CatalogSyncProgress
@@ -50,6 +51,7 @@ import moe.ryoha.audixa.data.SmartCollectionEntity
 import moe.ryoha.audixa.data.SyncStateEntity
 import moe.ryoha.audixa.data.TrackEntity
 import moe.ryoha.audixa.data.TrackLibraryRow
+import moe.ryoha.audixa.data.WorkAssetDownloadStatus
 import moe.ryoha.audixa.data.WorkEntity
 import moe.ryoha.audixa.data.WorkSearchRow
 import moe.ryoha.audixa.sonos.SonosController
@@ -216,7 +218,7 @@ data class AudixaUserPreferences(
     val themeMode: String = "System",
     val listDensity: String = "Comfortable",
     val artworkSize: String = "Medium",
-    val explicitContent: Boolean = false,
+    val showStoreWorks: Boolean = false,
     val autoUpdateMetadata: Boolean = true
 )
 
@@ -226,7 +228,8 @@ private const val PREF_PLAYBACK_SPEED = "playbackSpeed"
 private const val PREF_THEME_MODE = "themeMode"
 private const val PREF_LIST_DENSITY = "listDensity"
 private const val PREF_ARTWORK_SIZE = "artworkSize"
-private const val PREF_EXPLICIT_CONTENT = "explicitContent"
+private const val PREF_EXPLICIT_CONTENT_LEGACY = "explicitContent"
+private const val PREF_SHOW_STORE_WORKS = "showStoreWorks"
 private const val PREF_AUTO_UPDATE_METADATA = "autoUpdateMetadata"
 private const val PREF_PLAYBACK_OUTPUT = "playbackOutput"
 private const val PREF_SONOS_HOST = "sonosHost"
@@ -247,7 +250,11 @@ private fun SharedPreferences.loadAudixaUserPreferences(): AudixaUserPreferences
         themeMode = getString(PREF_THEME_MODE, defaults.themeMode) ?: defaults.themeMode,
         listDensity = getString(PREF_LIST_DENSITY, defaults.listDensity) ?: defaults.listDensity,
         artworkSize = getString(PREF_ARTWORK_SIZE, defaults.artworkSize) ?: defaults.artworkSize,
-        explicitContent = getBoolean(PREF_EXPLICIT_CONTENT, defaults.explicitContent),
+        showStoreWorks = if (contains(PREF_SHOW_STORE_WORKS)) {
+            getBoolean(PREF_SHOW_STORE_WORKS, defaults.showStoreWorks)
+        } else {
+            getBoolean(PREF_EXPLICIT_CONTENT_LEGACY, defaults.showStoreWorks)
+        },
         autoUpdateMetadata = getBoolean(PREF_AUTO_UPDATE_METADATA, defaults.autoUpdateMetadata)
     )
 }
@@ -259,7 +266,7 @@ private fun SharedPreferences.saveAudixaUserPreferences(preferences: AudixaUserP
         .putString(PREF_THEME_MODE, preferences.themeMode)
         .putString(PREF_LIST_DENSITY, preferences.listDensity)
         .putString(PREF_ARTWORK_SIZE, preferences.artworkSize)
-        .putBoolean(PREF_EXPLICIT_CONTENT, preferences.explicitContent)
+        .putBoolean(PREF_SHOW_STORE_WORKS, preferences.showStoreWorks)
         .putBoolean(PREF_AUTO_UPDATE_METADATA, preferences.autoUpdateMetadata)
         .apply()
 }
@@ -330,6 +337,12 @@ data class WorkEditDraft(
     val searchKeyword: String
 )
 
+data class WorkDownloadUiState(
+    val status: WorkAssetDownloadStatus? = null,
+    val isDownloading: Boolean = false,
+    val progress: Float? = null
+)
+
 data class AudixaUiState(
     val workRows: List<WorkSearchRow> = emptyList(),
     val trackRows: List<TrackLibraryRow> = emptyList(),
@@ -340,6 +353,7 @@ data class AudixaUiState(
     val selectedWorkCreators: List<CreatorEntity> = emptyList(),
     val creatorLabelsByWorkId: Map<String, String> = emptyMap(),
     val tracks: List<TrackPlaybackUi> = emptyList(),
+    val selectedWorkDownload: WorkDownloadUiState = WorkDownloadUiState(),
     val bookmarks: List<BookmarkRow> = emptyList(),
     val smartCollections: List<SmartCollectionEntity> = emptyList(),
     val selectedSmartCollectionId: String? = null,
@@ -378,9 +392,11 @@ data class AudixaUiState(
     val filteredLibraryItems: List<LibraryItemUi>
         get() {
             val source = when (libraryDisplayUnit) {
-                LibraryDisplayUnit.Works -> workRows.map { it.toLibraryItem() }
-                LibraryDisplayUnit.Tracks -> trackRows.map { it.toLibraryItem() }
-                LibraryDisplayUnit.Creators -> creatorRows.map { it.toLibraryItem() }
+                LibraryDisplayUnit.Works -> visibleWorkRows().map { it.toLibraryItem() }
+                LibraryDisplayUnit.Tracks -> visibleTrackRows.map { it.toLibraryItem() }
+                LibraryDisplayUnit.Creators -> creatorRows
+                    .filter { preferences.showStoreWorks || !it.hasStoreWork }
+                    .map { it.toLibraryItem() }
             }
             val queryFiltered = if (query.isBlank()) {
                 source
@@ -407,11 +423,12 @@ data class AudixaUiState(
 
     val filteredRows: List<WorkSearchRow>
         get() {
+            val sourceRows = visibleWorkRows()
             val queryFiltered = if (query.isBlank()) {
-                workRows
+                sourceRows
             } else {
                 val terms = query.split(Regex("\\s+")).filter(String::isNotBlank)
-                workRows.filter { row ->
+                sourceRows.filter { row ->
                     val haystack = row.searchText.orEmpty()
                     terms.all { term -> SearchNormalizer.tokens(term).any(haystack::contains) }
                 }
@@ -440,11 +457,48 @@ data class AudixaUiState(
     val filteredWorks: List<WorkEntity>
         get() = filteredRows.map { it.work }
 
+    val visibleTrackRows: List<TrackLibraryRow>
+        get() =
+            if (preferences.showStoreWorks) {
+                trackRows
+            } else {
+                trackRows.filterNot { it.isStoreSourceTrack() }
+            }
+
+    val visibleSelectedCreatorWorks: List<WorkSearchRow>
+        get() =
+            if (preferences.showStoreWorks) {
+                selectedCreatorWorks
+            } else {
+                selectedCreatorWorks.filterNot { it.work.isStoreSourceWork() }
+            }
+
+    val visibleSelectedCreatorTracks: List<TrackLibraryRow>
+        get() =
+            if (preferences.showStoreWorks) {
+                selectedCreatorTracks
+            } else {
+                selectedCreatorTracks.filterNot { it.isStoreSourceTrack() }
+            }
+
     val nowPlayingTrack: TrackEntity?
         get() = tracks.firstOrNull { it.track.id == nowPlayingTrackId }?.track
             ?: trackQueue.firstOrNull { it.id == nowPlayingTrackId }
             ?: trackRows.firstOrNull { it.track.id == nowPlayingTrackId }?.track
+
+    private fun visibleWorkRows(): List<WorkSearchRow> =
+        if (preferences.showStoreWorks) {
+            workRows
+        } else {
+            workRows.filterNot { it.work.isStoreSourceWork() }
+        }
 }
+
+private fun WorkEntity.isStoreSourceWork(): Boolean =
+    sourceKind.equals("dlsite", ignoreCase = true) || sourceKind.equals("dmm", ignoreCase = true)
+
+private fun TrackLibraryRow.isStoreSourceTrack(): Boolean =
+    workSourceKind.equals("dlsite", ignoreCase = true) || workSourceKind.equals("dmm", ignoreCase = true)
 
 private fun List<LibraryItemUi>.applyLibraryItemFilter(filter: LibraryFilter): List<LibraryItemUi> =
     when (filter) {
@@ -477,7 +531,8 @@ private data class SelectedWorkSnapshot(
     val tracks: List<TrackEntity>,
     val playbackStates: List<PlaybackStateEntity>,
     val bookmarks: List<BookmarkRow>,
-    val creators: List<CreatorEntity>
+    val creators: List<CreatorEntity>,
+    val assets: List<AssetEntity>
 )
 
 private data class SelectedCreatorSnapshot(
@@ -574,9 +629,10 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
     private val mediaSession = MediaSession.Builder(application, mediaSessionPlayer)
-        .setId("audixa_playback")
+        .setId("audixa_playback_${android.os.Process.myPid()}_${System.identityHashCode(this)}")
         .build()
     private var syncJob: Job? = null
+    private var resumeSyncAfterCancellation = false
     private var sleepTimerJob: Job? = null
     private var sonosPlaybackJob: Job? = null
     private var playbackOutputSwitchJob: Job? = null
@@ -882,21 +938,28 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 .distinctUntilChanged()
                 .flatMapLatest { workId ->
                     if (workId == null) {
-                        flowOf(SelectedWorkSnapshot(null, emptyList(), emptyList(), emptyList(), emptyList()))
+                        flowOf(SelectedWorkSnapshot(null, emptyList(), emptyList(), emptyList(), emptyList(), emptyList()))
                     } else {
                         combine(
                             repository.observeTracks(workId),
                             repository.observePlaybackStates(workId),
                             repository.observeBookmarks(workId),
-                            repository.observeWorkCreators(workId)
-                        ) { tracks, playbackStates, bookmarks, creators ->
-                            SelectedWorkSnapshot(workId, tracks, playbackStates, bookmarks, creators)
+                            repository.observeWorkCreators(workId),
+                            repository.observeAssets(workId)
+                        ) { tracks, playbackStates, bookmarks, creators, assets ->
+                            SelectedWorkSnapshot(workId, tracks, playbackStates, bookmarks, creators, assets)
                         }
                     }
                 }
                 .collect { snapshot ->
                     val playbackByTrackId = snapshot.playbackStates.associateBy { it.trackId }
                     val trackPlayback = snapshot.tracks.map { track -> TrackPlaybackUi(track, playbackByTrackId[track.id]) }
+                    val work = snapshot.workId?.let { workId ->
+                        _uiState.value.workRows.firstOrNull { it.work.id == workId }?.work
+                            ?: _uiState.value.selectedCreatorWorks.firstOrNull { it.work.id == workId }?.work
+                            ?: repository.getWork(workId)
+                    }
+                    val downloadStatus = work?.let { repository.workAssetDownloadStatus(it, snapshot.assets) }
                     _uiState.update {
                         it.copy(
                             selectedWorkId = snapshot.workId ?: it.selectedWorkId,
@@ -907,6 +970,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                                 it.creatorLabelsByWorkId + (snapshot.workId to snapshot.creators.creatorLabel())
                             },
                             tracks = trackPlayback,
+                            selectedWorkDownload = it.selectedWorkDownload.copy(status = downloadStatus),
                             bookmarks = snapshot.bookmarks
                         )
                     }
@@ -1006,6 +1070,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun sync() {
         if (syncJob?.isActive == true) return
+        resumeSyncAfterCancellation = false
         syncJob = viewModelScope.launch {
             updateAppAndPlayer { it.copy(isSyncing = true, isSyncPaused = false, syncProgress = null, syncTransferProgress = null, status = "同期中") }
             try {
@@ -1031,7 +1096,16 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             } catch (_: CancellationException) {
-                updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, syncTransferProgress = null, status = "同期を一時停止") }
+                if (!resumeSyncAfterCancellation) {
+                    updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, status = "同期を一時停止") }
+                }
+            } finally {
+                val shouldResume = resumeSyncAfterCancellation
+                resumeSyncAfterCancellation = false
+                syncJob = null
+                if (shouldResume) {
+                    sync()
+                }
             }
         }
     }
@@ -1081,15 +1155,22 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun pauseSync() {
         if (syncJob?.isActive == true) {
-            updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, syncTransferProgress = null, status = "同期を一時停止") }
+            resumeSyncAfterCancellation = false
+            updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, status = "同期を一時停止") }
             syncJob?.cancel()
         } else if (_uiState.value.isSyncing) {
-            updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, syncTransferProgress = null, status = "同期を一時停止") }
+            updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, status = "同期を一時停止") }
         }
     }
 
     fun resumeSync() {
-        sync()
+        if (syncJob?.isActive == true) {
+            resumeSyncAfterCancellation = true
+            updateAppAndPlayer { it.copy(isSyncing = true, isSyncPaused = false, status = "同期を再開中") }
+            syncJob?.cancel()
+        } else {
+            sync()
+        }
     }
 
     fun retrySync() {
@@ -1245,6 +1326,55 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     fun queueSelectedWork() {
         val selectedWork = _uiState.value.selectedWorkId ?: return
         queueWork(selectedWork)
+    }
+
+    fun downloadWork(workId: String) {
+        if (_uiState.value.selectedWorkDownload.isDownloading) return
+        viewModelScope.launch {
+            updateAppAndPlayer {
+                it.copy(
+                    selectedWorkDownload = it.selectedWorkDownload.copy(isDownloading = true, progress = 0f),
+                    status = "ワークをダウンロード中"
+                )
+            }
+            try {
+                repository.downloadWorkAssets(workId) { progress ->
+                    val workProgress = progress.works.firstOrNull { it.workId == workId }?.progress ?: progress.progress
+                    updateAppAndPlayer {
+                        it.copy(
+                            selectedWorkDownload = it.selectedWorkDownload.copy(progress = workProgress),
+                            syncTransferProgress = progress,
+                            status = "ワークをダウンロード中 ${((workProgress * 100).roundToInt()).coerceIn(0, 100)}%"
+                        )
+                    }
+                }
+                val downloadStatus = repository.getWorkAssetDownloadStatus(workId)
+                updateAppAndPlayer {
+                    it.copy(
+                        selectedWorkDownload = WorkDownloadUiState(status = downloadStatus),
+                        syncTransferProgress = null,
+                        coverRefreshKey = it.coverRefreshKey + 1,
+                        status = "ワークをダウンロードしました"
+                    )
+                }
+            } catch (error: CancellationException) {
+                updateAppAndPlayer {
+                    it.copy(
+                        selectedWorkDownload = it.selectedWorkDownload.copy(isDownloading = false, progress = null),
+                        syncTransferProgress = null,
+                        status = "ダウンロードを中断しました"
+                    )
+                }
+            } catch (error: Exception) {
+                updateAppAndPlayer {
+                    it.copy(
+                        selectedWorkDownload = it.selectedWorkDownload.copy(isDownloading = false, progress = null),
+                        syncTransferProgress = null,
+                        status = error.message ?: "ワークをダウンロードできませんでした"
+                    )
+                }
+            }
+        }
     }
 
     fun playSelected(playFile: (File, TrackEntity, Long) -> Unit) {
@@ -1813,8 +1943,10 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         updateUserPreferences(status = "カバーサイズ: ${artworkSizeStatusLabel(value)}") { it.copy(artworkSize = value) }
     }
 
-    fun setExplicitContent(value: Boolean) {
-        updateUserPreferences { it.copy(explicitContent = value) }
+    fun setShowStoreWorks(value: Boolean) {
+        updateUserPreferences(status = if (value) "ストア作品を表示" else "ストア作品を非表示") {
+            it.copy(showStoreWorks = value)
+        }
     }
 
     fun setAutoUpdateMetadata(value: Boolean) {
@@ -1833,12 +1965,14 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         val states = repository.getPlaybackStates(workId).associateBy { it.trackId }
         val bookmarks = repository.getBookmarks(workId)
         val creators = repository.getWorkCreators(workId)
+        val downloadStatus = repository.getWorkAssetDownloadStatus(workId)
         _uiState.update {
             it.copy(
                 selectedWorkId = workId,
                 selectedWorkCreators = creators,
                 creatorLabelsByWorkId = it.creatorLabelsByWorkId + (workId to creators.creatorLabel()),
                 tracks = tracks.map { track -> TrackPlaybackUi(track, states[track.id]) },
+                selectedWorkDownload = it.selectedWorkDownload.copy(status = downloadStatus),
                 bookmarks = bookmarks
             )
         }
@@ -1862,6 +1996,22 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }.filterValues { it.isNotBlank() }
 
     private suspend fun startPlayback(track: TrackEntity, playFile: (File, TrackEntity, Long) -> Unit) {
+        val downloadStatus = repository.getWorkAssetDownloadStatus(track.workId)
+        if (downloadStatus.isStoreDerived && !downloadStatus.isAudioDownloaded) {
+            updateAppAndPlayer {
+                it.copy(
+                    selectedWorkDownload = it.selectedWorkDownload.copy(status = downloadStatus),
+                    isPreparingPlayback = false,
+                    isPlaying = false,
+                    status = if (downloadStatus.audioAssetCount == 0) {
+                        "このワークには再生できる音声アセットがありません"
+                    } else {
+                        "このワークは未ダウンロードです"
+                    }
+                )
+            }
+            return
+        }
         val previousPlayerState = _playerUiState.value
         updateAppAndPlayer { state ->
             state.copy(
@@ -1876,7 +2026,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
             val file = repository.downloadAsset(track.audioAssetId)
             val work = repository.getWork(track.workId)
             val labels = creatorLabelsFor(listOf(track.workId))
-            work?.coverAssetId?.let { coverAssetId ->
+            if (!downloadStatus.isStoreDerived) work?.coverAssetId?.let { coverAssetId ->
                 runCatching { repository.downloadAsset(coverAssetId) }
             }
             repository.markPlaybackStarted(track, startAt)

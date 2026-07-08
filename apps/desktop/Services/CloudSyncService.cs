@@ -28,6 +28,7 @@ public sealed record CloudSyncPlan(
     IReadOnlyList<CloudSyncBlockedWorkPlanItem> BlockedWorks,
     bool CleanupLegacyDriveLayout = true)
 {
+    public IReadOnlyList<LibraryWork> CoverRepairCandidates { get; init; } = [];
     public int TotalItems => Works.Count + DeletedWorks.Count + (CleanupLegacyDriveLayout ? 1 : 0);
     public bool HasSkippedWorks => BlockedWorks.Count > 0;
 }
@@ -133,13 +134,21 @@ public sealed class CloudSyncService
             .Select(id => new CloudSyncDeletedWorkPlanItem(id))
             .ToList();
 
-        var plan = new CloudSyncPlan(workList, deleted, blockedWorks);
+        var repairCandidates = works
+            .Where(work => work.Tracks.Count > 0)
+            .Where(work => !string.IsNullOrWhiteSpace(work.CoverAssetPath) && File.Exists(work.CoverAssetPath))
+            .ToList();
+        var plan = new CloudSyncPlan(workList, deleted, blockedWorks)
+        {
+            CoverRepairCandidates = repairCandidates
+        };
         AppLog.Info("Cloud sync plan creation completed", new Dictionary<string, object?>
         {
             ["localWorkCount"] = works.Count,
             ["uploadWorkCount"] = plan.Works.Count,
             ["blockedWorkCount"] = plan.BlockedWorks.Count,
             ["deletedWorkCount"] = plan.DeletedWorks.Count,
+            ["coverRepairCandidateCount"] = plan.CoverRepairCandidates.Count,
             ["totalItems"] = plan.TotalItems
         });
         return plan;
@@ -161,7 +170,7 @@ public sealed class CloudSyncService
         });
         var options = await DesktopSyncOptions.LoadAsync(cancellationToken);
         var drive = new GoogleDriveAssetStore(options);
-        var token = await EnsureDeviceTokenAsync(options, cancellationToken);
+        var token = await EnsureDeviceTokenAsync(options, drive, cancellationToken);
         var publishedWorkIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var completed = 0;
         var total = plan.TotalItems;
@@ -216,6 +225,18 @@ public sealed class CloudSyncService
                 ["workTitle"] = work.WorkTitle
             });
         }
+
+        var regularSyncWorkIds = plan.Works.Select(item => item.WorkId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var repairedCoverCount = await RepairUnsyncedCoverAssetsAsync(
+            plan.CoverRepairCandidates.Where(work => !regularSyncWorkIds.Contains(GetWorkId(work))).ToList(),
+            drive,
+            options,
+            token,
+            progress,
+            completed,
+            total,
+            checkpointAsync,
+            cancellationToken);
 
         var deleted = new List<string>();
         foreach (var item in plan.DeletedWorks.Where(item => !publishedWorkIds.Contains(item.WorkId)).DistinctBy(item => item.WorkId))
@@ -305,6 +326,7 @@ public sealed class CloudSyncService
         {
             ["completedItems"] = completed,
             ["totalItems"] = total,
+            ["repairedCoverCount"] = repairedCoverCount,
             ["deletedWorkCount"] = deleted.Count
         });
     }
@@ -317,6 +339,82 @@ public sealed class CloudSyncService
     public static string GetTrackId(LibraryWork work, LibraryTrack track)
     {
         return "track_" + NormalizeId($"{work.Id}_{track.DiscNumber}_{track.TrackNumber}_{track.Id}");
+    }
+
+    private async Task<int> RepairUnsyncedCoverAssetsAsync(
+        IReadOnlyList<LibraryWork> works,
+        GoogleDriveAssetStore drive,
+        DesktopSyncOptions options,
+        string token,
+        IProgress<CloudSyncProgress>? progress,
+        int completedItems,
+        int totalItems,
+        Func<CloudSyncCheckpoint, CancellationToken, Task>? checkpointAsync,
+        CancellationToken cancellationToken)
+    {
+        if (works.Count == 0)
+        {
+            return 0;
+        }
+
+        AppLog.Info("Cloud sync cover repair started", new Dictionary<string, object?>
+        {
+            ["candidateWorkCount"] = works.Count
+        });
+        var repairedCount = 0;
+        var currentItemNumber = Math.Min(completedItems + 1, Math.Max(totalItems, completedItems + 1));
+
+        foreach (var work in works)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            NormalizeLocalWork(work);
+            var workId = GetWorkId(work);
+            var coverAsset = EnsureCoverAsset(work);
+            if (coverAsset is null)
+            {
+                continue;
+            }
+
+            var isAvailable = await drive.IsEncryptedObjectAvailableAsync(coverAsset.DriveFileId, cancellationToken);
+            if (isAvailable)
+            {
+                continue;
+            }
+
+            progress?.Report(new CloudSyncProgress(
+                currentItemNumber,
+                completedItems,
+                totalItems,
+                "カバー修復",
+                work.WorkTitle,
+                "見つからないカバー画像をDriveへ再アップロードしています"));
+
+            AppLog.Warn("Cloud sync cover repair uploading missing Drive object", new Dictionary<string, object?>
+            {
+                ["workId"] = workId,
+                ["workTitle"] = work.WorkTitle,
+                ["assetId"] = coverAsset.Id,
+                ["driveFileIdPresent"] = !string.IsNullOrWhiteSpace(coverAsset.DriveFileId)
+            });
+
+            await drive.UploadAssetAsync(work, coverAsset, null, cancellationToken);
+            var payload = BuildWorkPayloadFromLocal(work);
+            await PutJsonWithRetryAsync(options, token, $"/v1/works/{payload.Id}", payload, cancellationToken);
+            await SaveCompletedWorkSyncStateAsync(workId, ComputeWorkSignature(work), cancellationToken);
+            if (checkpointAsync is not null)
+            {
+                await checkpointAsync(new CloudSyncCheckpoint("cover_asset", coverAsset.Id), cancellationToken);
+            }
+
+            repairedCount++;
+        }
+
+        AppLog.Info("Cloud sync cover repair completed", new Dictionary<string, object?>
+        {
+            ["candidateWorkCount"] = works.Count,
+            ["repairedCoverCount"] = repairedCount
+        });
+        return repairedCount;
     }
 
     private async Task<WorkPayload> BuildWorkPayloadAsync(
@@ -410,6 +508,71 @@ public sealed class CloudSyncService
             ["tagCount"] = payload.Tags.Count
         });
         return payload;
+    }
+
+    private WorkPayload BuildWorkPayloadFromLocal(LibraryWork work)
+    {
+        NormalizeLocalWork(work);
+        var workId = GetWorkId(work);
+        ValidateSyncableWork(work, workId);
+
+        var assets = new List<AssetPayload>();
+        var tracks = new List<TrackPayload>();
+        var trackAssets = work.Tracks
+            .OrderBy(track => track.DiscNumber)
+            .ThenBy(track => track.TrackNumber)
+            .Select(track => new TrackAssetUpload(track, EnsureAudioAsset(work, track), GetTrackId(work, track)))
+            .ToList();
+        var coverAsset = EnsureCoverAsset(work);
+
+        foreach (var trackAsset in trackAssets)
+        {
+            var track = trackAsset.Track;
+            var asset = trackAsset.Asset;
+            if (string.IsNullOrWhiteSpace(asset.DriveFileId))
+            {
+                throw new InvalidOperationException($"音声アセットのDrive IDが未設定です。通常同期を先に実行してください: {work.WorkTitle} / {asset.Id}");
+            }
+
+            assets.Add(ToAssetPayload(workId, asset, trackAsset.TrackId));
+            tracks.Add(new TrackPayload(
+                trackAsset.TrackId,
+                track.DiscNumber,
+                Math.Max(1, track.TrackNumber),
+                string.IsNullOrWhiteSpace(track.Title) ? $"Track {track.TrackNumber:00}" : track.Title.Trim(),
+                Math.Max(0, track.DurationSeconds) * 1000,
+                asset.Id));
+        }
+
+        if (coverAsset is not null)
+        {
+            if (string.IsNullOrWhiteSpace(coverAsset.DriveFileId))
+            {
+                throw new InvalidOperationException($"カバー画像のDrive IDが未設定です: {work.WorkTitle} / {coverAsset.Id}");
+            }
+
+            assets.Add(ToAssetPayload(workId, coverAsset, null));
+        }
+
+        var creators = work.Creators.Count == 0
+            ? [new LibraryCreator { Name = string.IsNullOrWhiteSpace(work.CreatorName) ? "Unknown creator" : work.CreatorName.Trim() }]
+            : work.Creators.ToList();
+        return new WorkPayload(
+            workId,
+            work.WorkTitle.Trim(),
+            null,
+            NormalizeWorkKind(work.WorkKind),
+            NormalizeSourceKind(work.SourceKind),
+            work.Year,
+            creators.Select(creator => new CreatorPayload(
+                EnsureCreatorId(creator.Id),
+                string.IsNullOrWhiteSpace(creator.Name) ? "Unknown creator" : creator.Name.Trim(),
+                string.IsNullOrWhiteSpace(creator.Name) ? "Unknown creator" : creator.Name.Trim())).ToArray(),
+            tracks,
+            assets,
+            work.Tags.Select(tag => tag.Trim()).Where(tag => tag.Length > 0).Distinct(StringComparer.CurrentCultureIgnoreCase).ToArray(),
+            work.ImportedAt.ToUniversalTime().ToString("O"),
+            DateTimeOffset.UtcNow.ToString("O"));
     }
 
     private static async Task UploadAssetsAsync(
@@ -551,23 +714,57 @@ public sealed class CloudSyncService
             asset.ByteLength <= 0 && File.Exists(asset.Path) ? new FileInfo(asset.Path).Length : asset.ByteLength);
     }
 
-    private async Task<string> EnsureDeviceTokenAsync(DesktopSyncOptions options, CancellationToken cancellationToken)
+    private async Task<string> EnsureDeviceTokenAsync(DesktopSyncOptions options, GoogleDriveAssetStore drive, CancellationToken cancellationToken)
     {
         var path = DeviceTokenPath();
+        var account = await drive.GetAccountInfoAsync(cancellationToken);
         AppLog.Info("Device token load started", new Dictionary<string, object?>
         {
-            ["deviceTokenPath"] = path
+            ["deviceTokenPath"] = path,
+            ["googleAccountSubjectPresent"] = !string.IsNullOrWhiteSpace(account.GoogleSubject)
         });
+        if (string.IsNullOrWhiteSpace(account.GoogleSubject))
+        {
+            throw new InvalidOperationException("GoogleアカウントIDを取得できませんでした。Google Driveへ再ログインしてください。");
+        }
+
+        DeviceTokenFile? saved = null;
         if (File.Exists(path))
         {
             await using var stream = File.OpenRead(path);
-            var saved = await JsonSerializer.DeserializeAsync<DeviceTokenFile>(stream, SerializerOptions, cancellationToken);
-            if (!string.IsNullOrWhiteSpace(saved?.DeviceToken))
+            saved = await JsonSerializer.DeserializeAsync<DeviceTokenFile>(stream, SerializerOptions, cancellationToken);
+        }
+
+        if (!string.IsNullOrWhiteSpace(saved?.DeviceToken))
+        {
+            if (string.IsNullOrWhiteSpace(saved.AccountId))
+            {
+                AppLog.Info("Device token account id missing; refreshing cached Worker device token and sync state", new Dictionary<string, object?>
+                {
+                    ["deviceTokenPath"] = path,
+                    ["currentAccountIdPresent"] = true
+                });
+                File.Delete(path);
+                ClearSyncState();
+            }
+            else if (!string.Equals(saved.AccountId, account.GoogleSubject, StringComparison.Ordinal))
+            {
+                AppLog.Warn("Device token account mismatch; clearing cached Worker sync state", new Dictionary<string, object?>
+                {
+                    ["deviceTokenPath"] = path,
+                    ["savedAccountIdPresent"] = !string.IsNullOrWhiteSpace(saved.AccountId),
+                    ["currentAccountIdPresent"] = true
+                });
+                File.Delete(path);
+                ClearSyncState();
+            }
+            else
             {
                 AppLog.Info("Device token load completed", new Dictionary<string, object?>
                 {
                     ["deviceTokenPath"] = path,
                     ["deviceIdPresent"] = !string.IsNullOrWhiteSpace(saved.DeviceId),
+                    ["accountIdPresent"] = !string.IsNullOrWhiteSpace(saved.AccountId),
                     ["source"] = "cache"
                 });
                 return saved.DeviceToken;
@@ -578,7 +775,7 @@ public sealed class CloudSyncService
         {
             ["deviceTokenPath"] = path
         });
-        var registration = await RegisterDeviceAsync(options, cancellationToken);
+        var registration = await RegisterDeviceAsync(options, drive, cancellationToken);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await using var output = File.Create(path);
         await JsonSerializer.SerializeAsync(output, registration, SerializerOptions, cancellationToken);
@@ -590,7 +787,7 @@ public sealed class CloudSyncService
         return registration.DeviceToken;
     }
 
-    private async Task<DeviceTokenFile> RegisterDeviceAsync(DesktopSyncOptions options, CancellationToken cancellationToken)
+    private async Task<DeviceTokenFile> RegisterDeviceAsync(DesktopSyncOptions options, GoogleDriveAssetStore drive, CancellationToken cancellationToken)
     {
         AppLog.Info("Device registration started", new Dictionary<string, object?>
         {
@@ -598,9 +795,10 @@ public sealed class CloudSyncService
             ["deviceName"] = Environment.MachineName,
             ["platform"] = "desktop"
         });
+        var googleAccessToken = await drive.GetOpenIdAccessTokenAsync(cancellationToken);
         using var response = await _httpClient.PostAsJsonAsync(
             new Uri(new Uri(options.ApiBaseUrl.TrimEnd('/') + "/"), "v1/devices/register"),
-            new { deviceName = Environment.MachineName, platform = "desktop" },
+            new { deviceName = Environment.MachineName, platform = "desktop", googleAccessToken },
             SerializerOptions,
             cancellationToken);
         if (!response.IsSuccessStatusCode)
@@ -613,13 +811,18 @@ public sealed class CloudSyncService
         {
             throw new InvalidOperationException("Worker did not return a device token.");
         }
+        if (string.IsNullOrWhiteSpace(registration.AccountId))
+        {
+            throw new InvalidOperationException("Worker did not return a Google account id.");
+        }
 
         AppLog.Info("Device registration completed", new Dictionary<string, object?>
         {
             ["statusCode"] = (int)response.StatusCode,
-            ["deviceIdPresent"] = !string.IsNullOrWhiteSpace(registration.DeviceId)
+            ["deviceIdPresent"] = !string.IsNullOrWhiteSpace(registration.DeviceId),
+            ["accountIdPresent"] = true
         });
-        return new DeviceTokenFile(registration.DeviceId, registration.DeviceToken);
+        return new DeviceTokenFile(registration.DeviceId, registration.DeviceToken, registration.AccountId);
     }
 
     private async Task PutJsonWithRetryAsync<T>(DesktopSyncOptions options, string token, string path, T value, CancellationToken cancellationToken)
@@ -942,8 +1145,8 @@ public sealed class CloudSyncService
         return string.IsNullOrWhiteSpace(value) ? "" : value.Trim();
     }
 
-    private sealed record DeviceRegistrationResponse(string DeviceId, string DeviceToken);
-    private sealed record DeviceTokenFile(string DeviceId, string DeviceToken);
+    private sealed record DeviceRegistrationResponse(string DeviceId, string DeviceToken, string AccountId);
+    private sealed record DeviceTokenFile(string DeviceId, string DeviceToken, string AccountId);
     private sealed record WorkerErrorResponse(WorkerError? Error);
     private sealed record WorkerError(string? Code, string? Message);
     private sealed record WorkerErrorDetail(string Code, string Message);

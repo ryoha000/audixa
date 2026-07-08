@@ -30,7 +30,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [deviceName, platform]
+              required: [deviceName, platform, googleAccessToken]
               properties:
                 deviceName:
                   type: string
@@ -38,6 +38,10 @@ paths:
                 platform:
                   type: string
                   enum: [desktop, android]
+                googleAccessToken:
+                  type: string
+                  minLength: 1
+                  description: Short-lived Google OAuth access token with OpenID userinfo scope. The Worker verifies it with Google and stores only the resulting account id.
       responses:
         "200":
           description: Registered device identity.
@@ -47,6 +51,12 @@ paths:
                 $ref: "#/components/schemas/RegisterDeviceResponse"
         "400":
           description: Invalid device registration request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Google token is invalid or missing OpenID userinfo.
           content:
             application/json:
               schema:
@@ -175,8 +185,7 @@ paths:
     post:
       summary: Search external metadata
       operationId: searchMetadata
-      security:
-        - bearerDevice: []
+      security: []
       requestBody:
         required: true
         content:
@@ -204,18 +213,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/MetadataSearchResponse"
-        "401":
-          description: Missing, invalid, expired, or unregistered device token.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
 components:
   securitySchemes:
     bearerDevice:
       type: http
       scheme: bearer
-      bearerFormat: Audixa device token
+      bearerFormat: Audixa account-scoped device token
   schemas:
     HealthResponse:
       type: object
@@ -228,7 +231,7 @@ components:
     RegisterDeviceResponse:
       type: object
       additionalProperties: false
-      required: [deviceId, deviceToken, expiresAt]
+      required: [deviceId, deviceToken, accountId, expiresAt]
       properties:
         deviceId:
           type: string
@@ -237,6 +240,10 @@ components:
           type: string
           minLength: 1
           description: Signed device bearer token. Store only on trusted clients; Android should not hold R2 secrets.
+        accountId:
+          type: string
+          minLength: 1
+          description: Verified Google subject for the account owning this device token.
         expiresAt:
           type: string
           format: date-time

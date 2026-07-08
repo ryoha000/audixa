@@ -25,6 +25,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -200,8 +202,18 @@ class MainActivity : ComponentActivity() {
             AudixaTheme {
                 val viewModel = audixaViewModel
                 val context = LocalContext.current
+                val driveRequiredScopes = remember {
+                    arrayOf(
+                        Scope("openid"),
+                        Scope("email"),
+                        Scope("profile"),
+                        Scope("https://www.googleapis.com/auth/drive.file"),
+                        Scope("https://www.googleapis.com/auth/drive.readonly")
+                    )
+                }
                 var driveAccountEmail by remember {
-                    mutableStateOf(GoogleSignIn.getLastSignedInAccount(context)?.email)
+                    val account = GoogleSignIn.getLastSignedInAccount(context)
+                    mutableStateOf(account?.takeIf { GoogleSignIn.hasPermissions(it, *driveRequiredScopes) }?.email)
                 }
                 val driveSignInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
                     GoogleSignIn.getSignedInAccountFromIntent(result.data)
@@ -213,7 +225,7 @@ class MainActivity : ComponentActivity() {
                 val driveSignInOptions = remember {
                     GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
                         .requestEmail()
-                        .requestScopes(Scope("https://www.googleapis.com/auth/drive.file"))
+                        .requestScopes(driveRequiredScopes.first(), *driveRequiredScopes.drop(1).toTypedArray())
                         .build()
                 }
                 val driveSignInClient = remember(context, driveSignInOptions) {
@@ -349,6 +361,7 @@ fun AudixaHome(
             onSleepTimer = { minutes -> viewModel.setSleepTimer(minutes, onPause) },
             onResumePlayback = { viewModel.resumeCurrent(onResumePlayback, onPlayTrack) },
             onPreviousOrRestart = { viewModel.playPreviousOrRestart(onCurrentPosition(), onSeekToStart, onPlayTrack) },
+            onDownloadWork = viewModel::downloadWork,
             onPlayWork = { workId -> viewModel.playWork(workId, onPlayTrack) },
             onPlayWorkFromTrack = { workId, trackId -> viewModel.playWorkFromTrack(workId, trackId, onPlayTrack) },
             onPlayCreatorFromTrack = { creatorId, trackId -> viewModel.playCreatorFromTrack(creatorId, trackId, onPlayTrack) },
@@ -366,7 +379,7 @@ fun AudixaHome(
             onSetThemeMode = viewModel::setThemeMode,
             onSetListDensity = viewModel::setListDensity,
             onSetArtworkSize = viewModel::setArtworkSize,
-            onSetExplicitContent = viewModel::setExplicitContent,
+            onSetShowStoreWorks = viewModel::setShowStoreWorks,
             onSetAutoUpdateMetadata = viewModel::setAutoUpdateMetadata,
             onOpenWorkEditor = viewModel::openWorkEditor,
             onCloseWorkEditor = viewModel::closeWorkEditor,
@@ -421,6 +434,7 @@ private fun AudixaHomeContent(
     onSleepTimer: (Int?) -> Unit,
     onResumePlayback: () -> Unit,
     onPreviousOrRestart: () -> Unit,
+    onDownloadWork: (String) -> Unit,
     onPlayWork: (String) -> Unit,
     onPlayWorkFromTrack: (String, String) -> Unit,
     onPlayCreatorFromTrack: (String, String) -> Unit,
@@ -435,7 +449,7 @@ private fun AudixaHomeContent(
     onSetThemeMode: (String) -> Unit,
     onSetListDensity: (String) -> Unit,
     onSetArtworkSize: (String) -> Unit,
-    onSetExplicitContent: (Boolean) -> Unit,
+    onSetShowStoreWorks: (Boolean) -> Unit,
     onSetAutoUpdateMetadata: (Boolean) -> Unit,
     onOpenWorkEditor: (String) -> Unit,
     onCloseWorkEditor: () -> Unit,
@@ -550,6 +564,9 @@ private fun AudixaHomeContent(
         onPreviousOrRestart()
         openPlayerForUserPlayback()
     }
+    val downloadWork: (String) -> Unit = { workId ->
+        onDownloadWork(workId)
+    }
     val playWorkAndOpenPlayer: (String) -> Unit = { workId ->
         onPlayWork(workId)
         openPlayerForUserPlayback()
@@ -562,6 +579,8 @@ private fun AudixaHomeContent(
         onPlayCreatorFromTrack(creatorId, trackId)
         openPlayerForUserPlayback()
     }
+    val libraryListState = rememberLazyListState()
+    val workShelfListState = rememberLazyListState()
 
     AudixaDialogs(
         activeDialog = activeDialog,
@@ -625,7 +644,7 @@ private fun AudixaHomeContent(
                     driveAccountEmail = driveAccountEmail,
                     onConnectDrive = onConnectDrive,
                     onOpenDialog = { activeDialogName = it.name },
-                    onSetExplicitContent = onSetExplicitContent,
+                    onSetShowStoreWorks = onSetShowStoreWorks,
                     onSetAutoUpdateMetadata = onSetAutoUpdateMetadata
                 )
                 if (state.isSyncing || state.isSyncPaused) {
@@ -708,6 +727,7 @@ private fun AudixaHomeContent(
                 onBack = { detailWorkId = null },
                 onSelectWork = onSelectWork,
                 onEditWork = onOpenWorkEditor,
+                onDownloadWork = downloadWork,
                 onPlayWork = playWorkAndOpenPlayer,
                 onPauseSave = onPauseSave,
                 onPlayTrack = { track -> playWorkFromTrackAndOpenPlayer(track.workId, track.id) },
@@ -789,6 +809,8 @@ private fun AudixaHomeContent(
             LibraryScreen(
                 state = state,
                 contentPadding = innerPadding,
+                listState = libraryListState,
+                workShelfListState = workShelfListState,
                 onSetQuery = onSetQuery,
                 onToggleFilter = onToggleFilter,
                 onSelectWork = onSelectWork,
@@ -1461,6 +1483,8 @@ private fun DashboardWorkRow(
 private fun LibraryScreen(
     state: AudixaUiState,
     contentPadding: PaddingValues,
+    listState: LazyListState,
+    workShelfListState: LazyListState,
     onSetQuery: (String) -> Unit,
     onToggleFilter: (LibraryFilter) -> Unit,
     onSelectWork: (String) -> Unit,
@@ -1472,22 +1496,33 @@ private fun LibraryScreen(
     onOpenWorkDetail: (String) -> Unit,
     onOpenCreatorDetail: (String) -> Unit
 ) {
+    val visibleTrackRows = remember(state.trackRows, state.preferences.showStoreWorks) {
+        state.visibleLibraryTrackRows()
+    }
+    val trackLibraryRows = remember(
+        state.trackRows,
+        state.preferences.showStoreWorks,
+        state.query,
+        state.activeFilters,
+        state.librarySortMode
+    ) {
+        state.filteredTrackLibraryRows(visibleTrackRows)
+    }
     val libraryItems = remember(
         state.libraryDisplayUnit,
         state.workRows,
-        state.trackRows,
         state.creatorRows,
         state.query,
         state.activeFilters,
         state.librarySortMode
     ) {
-        state.filteredLibraryItems
+        if (state.libraryDisplayUnit == LibraryDisplayUnit.Tracks) emptyList() else state.filteredLibraryItems
     }
-    val trackPreviewRows = remember(state.query, state.activeFilters, state.trackRows) {
+    val trackPreviewRows = remember(state.query, state.activeFilters, visibleTrackRows) {
         if (state.query.isBlank()) {
-            state.trackRows
+            visibleTrackRows
         } else {
-            state.trackRows.filter { it.matchesLibraryQuery(state.query) }
+            visibleTrackRows.filter { it.matchesLibraryQuery(state.query) }
         }
     }
     val densityMetrics = remember(state.preferences.listDensity) {
@@ -1504,10 +1539,30 @@ private fun LibraryScreen(
         )
     val showOnlyTrackMatches = libraryItems.isEmpty() && showTrackPreview
     val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val libraryGridRows = remember(libraryItems, state.libraryLayoutPreset.columns) {
-        libraryItems.chunked(state.libraryLayoutPreset.columns)
+    val showPagedWorkShelf = state.libraryDisplayUnit == LibraryDisplayUnit.Works
+    val libraryGridRowCount = remember(libraryItems.size, state.libraryLayoutPreset.columns, showPagedWorkShelf) {
+        if (showPagedWorkShelf) {
+            0
+        } else {
+            gridRowCount(libraryItems.size, state.libraryLayoutPreset.columns)
+        }
+    }
+    val trackGridRowCount = remember(trackLibraryRows.size, state.libraryLayoutPreset.columns) {
+        gridRowCount(trackLibraryRows.size, state.libraryLayoutPreset.columns)
+    }
+    val onLibraryItemClick: (LibraryItemUi) -> Unit = { item ->
+        when {
+            item.track != null -> {
+                item.workId?.let(onSelectWork)
+                onPlayLibraryTrack(item.track)
+            }
+            state.libraryDisplayUnit == LibraryDisplayUnit.Creators -> onOpenCreatorDetail(item.id)
+            state.libraryDisplayUnit == LibraryDisplayUnit.Works && item.workId != null -> onOpenWorkDetail(item.workId)
+            item.workId != null -> onSelectWork(item.workId)
+        }
     }
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding(),
@@ -1554,7 +1609,7 @@ private fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "${libraryItems.size} ${state.libraryDisplayUnit.label}",
+                        "${if (state.libraryDisplayUnit == LibraryDisplayUnit.Tracks) trackLibraryRows.size else libraryItems.size} ${state.libraryDisplayUnit.label}",
                         color = AudixaMuted,
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.weight(1f)
@@ -1566,7 +1621,9 @@ private fun LibraryScreen(
                 }
             }
         }
-        if (libraryItems.isEmpty() && trackPreviewRows.isEmpty()) {
+        if ((state.libraryDisplayUnit == LibraryDisplayUnit.Tracks && trackLibraryRows.isEmpty()) ||
+            (state.libraryDisplayUnit != LibraryDisplayUnit.Tracks && libraryItems.isEmpty() && trackPreviewRows.isEmpty())
+        ) {
             item {
                 Box(modifier = Modifier.padding(horizontal = 24.dp)) {
                     val hasActiveSearch = state.query.isNotBlank() || state.activeFilters.isNotEmpty()
@@ -1580,34 +1637,84 @@ private fun LibraryScreen(
                     )
                 }
             }
+        } else if (showPagedWorkShelf) {
+            item {
+                WorkShelfPager(
+                    items = libraryItems,
+                    layoutPreset = state.libraryLayoutPreset,
+                    densityMetrics = densityMetrics,
+                    artworkDeltaDp = artworkDeltaDp,
+                    listState = workShelfListState,
+                    onItemClick = onLibraryItemClick
+                )
+            }
         } else if (state.libraryLayoutPreset.isGrid) {
             val columns = state.libraryLayoutPreset.columns
-            items(libraryGridRows, key = { row -> row.joinToString("|") { it.id } }) { row ->
-                Row(
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    row.forEach { item ->
-                        LibraryGridTile(
-                            item = item,
-                            onClick = {
-                                when {
-                                    item.track != null -> {
-                                        item.workId?.let(onSelectWork)
-                                        onPlayLibraryTrack(item.track)
-                                    }
-                                    state.libraryDisplayUnit == LibraryDisplayUnit.Creators -> onOpenCreatorDetail(item.id)
-                                    state.libraryDisplayUnit == LibraryDisplayUnit.Works && item.workId != null -> onOpenWorkDetail(item.workId)
-                                    item.workId != null -> onSelectWork(item.workId)
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    repeat(columns - row.size) {
-                        Spacer(Modifier.weight(1f))
+            if (state.libraryDisplayUnit == LibraryDisplayUnit.Tracks) {
+                items(trackGridRowCount, key = { rowIndex ->
+                    "track-grid-$rowIndex-${trackLibraryRows[rowIndex * columns].track.id}"
+                }) { rowIndex ->
+                    Row(
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val start = rowIndex * columns
+                        val end = minOf(start + columns, trackLibraryRows.size)
+                        for (index in start until end) {
+                            val row = trackLibraryRows[index]
+                            val item = row.toPreviewLibraryItem()
+                            LibraryGridTile(
+                                item = item,
+                                onClick = {
+                                    onSelectWork(row.track.workId)
+                                    onPlayLibraryTrack(row.track)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(columns - (end - start)) {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
+            } else {
+                items(libraryGridRowCount, key = { rowIndex ->
+                    "library-grid-$rowIndex-${libraryItems[rowIndex * columns].id}"
+                }) { rowIndex ->
+                    Row(
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val start = rowIndex * columns
+                        val end = minOf(start + columns, libraryItems.size)
+                        for (index in start until end) {
+                            val item = libraryItems[index]
+                            LibraryGridTile(
+                                item = item,
+                                onClick = { onLibraryItemClick(item) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(columns - (end - start)) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        } else if (state.libraryDisplayUnit == LibraryDisplayUnit.Tracks) {
+            items(trackLibraryRows, key = { it.track.id }) { row ->
+                val item = row.toPreviewLibraryItem()
+                LibraryListRow(
+                    item = item,
+                    artworkSizeDp = densityMetrics.listArtworkSizeDp(
+                        state.libraryLayoutPreset.artworkSizeDp + artworkDeltaDp
+                    ),
+                    density = densityMetrics,
+                    onClick = {
+                        onSelectWork(row.track.workId)
+                        onPlayLibraryTrack(row.track)
+                    }
+                )
             }
         } else {
             items(libraryItems, key = { it.id }) { item ->
@@ -1617,17 +1724,7 @@ private fun LibraryScreen(
                         state.libraryLayoutPreset.artworkSizeDp + artworkDeltaDp
                     ),
                     density = densityMetrics,
-                    onClick = {
-                        when {
-                            item.track != null -> {
-                                item.workId?.let(onSelectWork)
-                                onPlayLibraryTrack(item.track)
-                            }
-                            state.libraryDisplayUnit == LibraryDisplayUnit.Creators -> onOpenCreatorDetail(item.id)
-                            state.libraryDisplayUnit == LibraryDisplayUnit.Works && item.workId != null -> onOpenWorkDetail(item.workId)
-                            item.workId != null -> onSelectWork(item.workId)
-                        }
-                    }
+                    onClick = { onLibraryItemClick(item) }
                 )
             }
         }
@@ -1653,6 +1750,50 @@ private fun LibraryScreen(
         }
     }
 }
+
+private fun gridRowCount(itemCount: Int, columns: Int): Int {
+    val safeColumns = columns.coerceAtLeast(1)
+    return (itemCount + safeColumns - 1) / safeColumns
+}
+
+private fun AudixaUiState.visibleLibraryTrackRows(): List<TrackLibraryRow> =
+    if (preferences.showStoreWorks) {
+        trackRows
+    } else {
+        trackRows.filterNot { it.isStoreSourceTrackForLibrary() }
+    }
+
+private fun AudixaUiState.filteredTrackLibraryRows(visibleRows: List<TrackLibraryRow>): List<TrackLibraryRow> {
+    val queryFiltered = if (query.isBlank()) {
+        visibleRows
+    } else {
+        visibleRows.filter { it.matchesLibraryQuery(query) }
+    }
+    val filtered = activeFilters.fold(queryFiltered) { rows, filter -> rows.applyTrackLibraryFilter(filter) }
+    return when (librarySortMode) {
+        LibrarySortMode.Added -> filtered.sortedWith(
+            compareByDescending<TrackLibraryRow> { it.createdAt }
+                .thenBy { it.track.title.lowercase() }
+        )
+        LibrarySortMode.RecentlyPlayed -> filtered.sortedWith(
+            compareByDescending<TrackLibraryRow> { it.lastPlayedAt ?: 0L }
+                .thenByDescending { it.updatedAt }
+                .thenBy { it.track.title.lowercase() }
+        )
+    }
+}
+
+private fun List<TrackLibraryRow>.applyTrackLibraryFilter(filter: LibraryFilter): List<TrackLibraryRow> =
+    when (filter) {
+        LibraryFilter.Recent -> sortedByDescending { it.createdAt }.take(25)
+        LibraryFilter.Unplayed -> filter { it.playCount <= 0 }
+        LibraryFilter.InProgress -> filter { it.inProgress }
+        LibraryFilter.Frequent -> filter { it.playCount > 0 }.sortedByDescending { it.playCount }
+        LibraryFilter.Favorite -> filter { it.favorite }
+    }
+
+private fun TrackLibraryRow.isStoreSourceTrackForLibrary(): Boolean =
+    workSourceKind.equals("dlsite", ignoreCase = true) || workSourceKind.equals("dmm", ignoreCase = true)
 
 private fun TrackLibraryRow.matchesLibraryQuery(query: String): Boolean {
     val terms = query.split(Regex("\\s+")).filter(String::isNotBlank)
@@ -1734,6 +1875,115 @@ private fun artworkSizeDeltaDp(value: String): Int =
         "Large" -> 12
         else -> 0
     }
+
+private fun LibraryLayoutPreset.workShelfRowCount(): Int =
+    if (this == LibraryLayoutPreset.ListCompact) 6 else 4
+
+private fun LibraryLayoutPreset.workShelfColumnCount(): Int =
+    if (isGrid) columns else 1
+
+@Composable
+private fun WorkShelfPager(
+    items: List<LibraryItemUi>,
+    layoutPreset: LibraryLayoutPreset,
+    densityMetrics: LibraryDensityMetrics,
+    artworkDeltaDp: Int,
+    listState: LazyListState,
+    onItemClick: (LibraryItemUi) -> Unit
+) {
+    val rowCount = layoutPreset.workShelfRowCount()
+    val columns = layoutPreset.workShelfColumnCount()
+    val pageSize = rowCount * columns
+    val pages = remember(items, pageSize) {
+        items.chunked(pageSize)
+    }
+    val listArtworkSizeDp = densityMetrics.listArtworkSizeDp(layoutPreset.artworkSizeDp + artworkDeltaDp)
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val pageWidth = (maxWidth - 48.dp).coerceAtLeast(1.dp)
+        val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
+        LazyRow(
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            flingBehavior = flingBehavior
+        ) {
+            items(pages, key = { page -> page.joinToString("|") { it.id } }) { page ->
+                WorkShelfPage(
+                    items = page,
+                    layoutPreset = layoutPreset,
+                    rowCount = rowCount,
+                    columns = columns,
+                    listArtworkSizeDp = listArtworkSizeDp,
+                    densityMetrics = densityMetrics,
+                    onItemClick = onItemClick,
+                    modifier = Modifier.width(pageWidth)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkShelfPage(
+    items: List<LibraryItemUi>,
+    layoutPreset: LibraryLayoutPreset,
+    rowCount: Int,
+    columns: Int,
+    listArtworkSizeDp: Int,
+    densityMetrics: LibraryDensityMetrics,
+    onItemClick: (LibraryItemUi) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (layoutPreset.isGrid) {
+        val gridRows = remember(items, columns) { items.chunked(columns) }
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            gridRows.forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { item ->
+                        LibraryGridTile(
+                            item = item,
+                            onClick = { onItemClick(item) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    repeat(columns - row.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+            repeat(rowCount - gridRows.size) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    repeat(columns) {
+                        Spacer(
+                            Modifier
+                                .weight(1f)
+                                .aspectRatio(1f)
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        val rowHeight = listArtworkSizeDp.dp + densityMetrics.rowVerticalPadding * 2
+        Column(modifier = modifier) {
+            items.forEach { item ->
+                LibraryListRow(
+                    item = item,
+                    artworkSizeDp = listArtworkSizeDp,
+                    density = densityMetrics,
+                    horizontalPadding = 0.dp,
+                    onClick = { onItemClick(item) }
+                )
+            }
+            repeat(rowCount - items.size) {
+                Spacer(Modifier.height(rowHeight))
+            }
+        }
+    }
+}
 
 @Composable
 private fun LibraryTrackPreviewHeader(
@@ -1876,6 +2126,7 @@ private fun LibraryListRow(
     item: LibraryItemUi,
     artworkSizeDp: Int,
     density: LibraryDensityMetrics,
+    horizontalPadding: Dp = 24.dp,
     onClick: () -> Unit
 ) {
     Row(
@@ -1883,7 +2134,7 @@ private fun LibraryListRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = density.rowVerticalPadding),
+            .padding(horizontal = horizontalPadding, vertical = density.rowVerticalPadding),
         horizontalArrangement = Arrangement.spacedBy(density.rowGap),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2982,8 +3233,8 @@ private fun CreatorDetailScreen(
 ) {
     val id = creatorId ?: return
     val creator = state.creatorRows.firstOrNull { it.id == id }
-    val works = if (state.selectedCreatorId == id) state.selectedCreatorWorks else emptyList()
-    val tracks = if (state.selectedCreatorId == id) state.selectedCreatorTracks else emptyList()
+    val works = if (state.selectedCreatorId == id) state.visibleSelectedCreatorWorks else emptyList()
+    val tracks = if (state.selectedCreatorId == id) state.visibleSelectedCreatorTracks else emptyList()
     val title = creator?.name.displayCreatorName()
 
     BackHandler(onBack = onBack)
@@ -3153,13 +3404,29 @@ private fun DetailSectionHeader(
 private fun WorkDetailTrackHeader(
     count: Int,
     canPlay: Boolean,
-    onPlay: () -> Unit
+    needsDownload: Boolean,
+    isDownloading: Boolean,
+    downloadProgress: Float?,
+    onPlay: () -> Unit,
+    onDownload: () -> Unit
 ) {
+    val enabled = when {
+        isDownloading -> false
+        needsDownload -> true
+        else -> canPlay
+    }
+    val action = if (needsDownload) onDownload else onPlay
+    val actionIcon = if (needsDownload) Icons.Filled.FileDownload else Icons.Filled.PlayArrow
+    val actionDescription = when {
+        isDownloading -> "ワークをダウンロード中"
+        needsDownload -> "ワークをダウンロード"
+        else -> "ワークを再生"
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 24.dp)
-            .height(64.dp)
+            .height(if (isDownloading) 72.dp else 64.dp)
     ) {
         Text(
             "トラック",
@@ -3172,15 +3439,24 @@ private fun WorkDetailTrackHeader(
                 .align(Alignment.BottomCenter)
                 .size(56.dp)
                 .clip(CircleShape)
-                .background(if (canPlay) AudixaTeal else AudixaLine)
-                .clickable(enabled = canPlay, onClick = onPlay),
+                .background(if (enabled) AudixaTeal else AudixaLine)
+                .clickable(enabled = enabled, onClick = action),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                Icons.Filled.PlayArrow,
-                contentDescription = "ワークを再生",
+                actionIcon,
+                contentDescription = actionDescription,
                 tint = Color.White,
                 modifier = Modifier.size(34.dp)
+            )
+        }
+        if (isDownloading) {
+            ProgressLine(
+                progress = downloadProgress ?: 0f,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .offset(y = 8.dp)
+                    .width(56.dp)
             )
         }
         Text(
@@ -3286,6 +3562,7 @@ private fun WorkDetailScreen(
     onBack: () -> Unit,
     onSelectWork: (String) -> Unit,
     onEditWork: (String) -> Unit,
+    onDownloadWork: (String) -> Unit,
     onPlayWork: (String) -> Unit,
     onPauseSave: () -> Unit,
     onPlayTrack: (TrackEntity) -> Unit,
@@ -3314,7 +3591,10 @@ private fun WorkDetailScreen(
     val headerCreatorLabel = workCreatorLabel.ifBlank { work?.title.orEmpty() }
     val headerCreator = if (isSelectedWorkLoaded) state.selectedWorkCreators.firstOrNull() else null
     val totalDurationMs = tracks.sumOf { it.durationMs }.takeIf { it > 0 } ?: workRow?.totalDurationHint() ?: 0L
-    val canPlay = (work?.trackCount ?: tracks.size) > 0
+    val storeWork = work?.sourceKind?.lowercase() in setOf("dlsite", "dmm")
+    val downloadState = state.selectedWorkDownload
+    val needsDownload = storeWork && downloadState.status?.isAudioDownloaded != true
+    val canPlay = (work?.trackCount ?: tracks.size) > 0 && !needsDownload && !downloadState.isDownloading
     val displayTags = work
         ?.tags
         ?.takeIf { it.isNotBlank() }
@@ -3445,7 +3725,11 @@ private fun WorkDetailScreen(
                 WorkDetailTrackHeader(
                     count = tracks.size,
                     canPlay = canPlay,
-                    onPlay = { onPlayWork(id) }
+                    needsDownload = needsDownload,
+                    isDownloading = downloadState.isDownloading,
+                    downloadProgress = downloadState.progress ?: downloadState.status?.progress,
+                    onPlay = { onPlayWork(id) },
+                    onDownload = { onDownloadWork(id) }
                 )
             }
             if (tracks.isEmpty() && isSelectedWorkLoaded) {
@@ -3678,7 +3962,7 @@ private fun SettingsScreen(
     driveAccountEmail: String?,
     onConnectDrive: () -> Unit,
     onOpenDialog: (ActiveDialog) -> Unit,
-    onSetExplicitContent: (Boolean) -> Unit,
+    onSetShowStoreWorks: (Boolean) -> Unit,
     onSetAutoUpdateMetadata: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -3760,7 +4044,7 @@ private fun SettingsScreen(
         item {
             SettingsCard(compact = true) {
                 SettingsHeaderRow(icon = Icons.Filled.Tune, title = "ライブラリ")
-                SettingsSwitchLine("成人向け", state.preferences.explicitContent, onCheckedChange = onSetExplicitContent)
+                SettingsSwitchLine("ストア作品", state.preferences.showStoreWorks, onCheckedChange = onSetShowStoreWorks)
                 SettingsSwitchLine("自動更新", state.preferences.autoUpdateMetadata, onCheckedChange = onSetAutoUpdateMetadata)
             }
         }
@@ -4762,30 +5046,15 @@ private fun AudixaUiState.syncPanelData(): SyncPanelData {
     }
 
     val progress = syncProgress ?: if (isSyncing || isSyncPaused) 0f else 1f
-    val totalWorks = workRows.size.coerceAtLeast(1)
-    val totalTracks = workRows.sumOf { it.work.trackCount.coerceAtLeast(1) }.coerceAtLeast(totalWorks)
-    val totalItems = (totalWorks + totalTracks).coerceAtLeast(1)
-    val completedItems = (totalItems * progress).roundToInt().coerceIn(0, totalItems)
-    if (workRows.isEmpty()) {
-        val item = SyncTransferWork(
-            workId = null,
-            title = "ライブラリカタログ",
-            trackCount = 1,
-            completedTracks = 1,
-            totalMegabytes = 24,
-            completedMegabytes = (24 * progress).roundToInt().coerceAtLeast(1),
-            progress = progress
-        )
-        return SyncPanelData(
-            progress = progress,
-            completedItems = completedItems,
-            totalItems = totalItems,
-            downloading = listOf(item),
-            uploading = emptyList(),
-            queued = emptyList(),
-            issue = syncState?.lastError?.let { SyncIssueWork(null, "同期リクエスト", "失敗しました。タップで再試行") }
-        )
-    }
+    val catalogItem = SyncTransferWork(
+        workId = null,
+        title = "ライブラリカタログ",
+        trackCount = 1,
+        completedTracks = if (progress >= 1f) 1 else 0,
+        totalMegabytes = 1,
+        completedMegabytes = if (progress >= 1f) 1 else 0,
+        progress = progress
+    )
 
     val issueRow = syncState?.lastError?.let {
         val row = workRows.firstOrNull()
@@ -4798,9 +5067,9 @@ private fun AudixaUiState.syncPanelData(): SyncPanelData {
 
     return SyncPanelData(
         progress = progress,
-        completedItems = completedItems,
-        totalItems = totalItems,
-        downloading = emptyList(),
+        completedItems = if (progress >= 1f) 1 else 0,
+        totalItems = 1,
+        downloading = if (isSyncing || isSyncPaused) listOf(catalogItem) else emptyList(),
         uploading = emptyList(),
         queued = emptyList(),
         issue = issueRow
@@ -4901,7 +5170,7 @@ private fun CoverArt(
             }
         }.orEmpty()
     }
-    val coverModel = remember(context, workId, coverRefreshKey, localCoverStamp) {
+    val coverModel = remember(context, workId, localCoverStamp) {
         context.workCoverModel(workId)
     }
     val palette = remember(title) { coverPalette(title) }
@@ -4912,10 +5181,10 @@ private fun CoverArt(
         contentAlignment = Alignment.Center
     ) {
         if (coverModel != null) {
-            val imageRequest = remember(context, coverModel, workId, localCoverStamp, coverRefreshKey) {
+            val imageRequest = remember(context, coverModel, workId, localCoverStamp) {
                 ImageRequest.Builder(context)
                     .data(coverModel)
-                    .memoryCacheKey("cover:${workId.orEmpty()}:$localCoverStamp:$coverRefreshKey")
+                    .memoryCacheKey("cover:${workId.orEmpty()}:$localCoverStamp")
                     .crossfade(false)
                     .build()
             }
@@ -6404,6 +6673,7 @@ fun AudixaHomePreview() {
             onSleepTimer = {},
             onResumePlayback = {},
             onPreviousOrRestart = {},
+            onDownloadWork = {},
             onPlayWork = {},
             onPlayWorkFromTrack = { _, _ -> },
             onPlayCreatorFromTrack = { _, _ -> },
@@ -6419,7 +6689,7 @@ fun AudixaHomePreview() {
             onSetThemeMode = {},
             onSetListDensity = {},
             onSetArtworkSize = {},
-            onSetExplicitContent = {},
+            onSetShowStoreWorks = {},
             onSetAutoUpdateMetadata = {},
             onOpenWorkEditor = {},
             onCloseWorkEditor = {},

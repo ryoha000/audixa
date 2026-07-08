@@ -88,7 +88,8 @@ object CatalogJson {
             deviceToken = root.optNullableString("deviceToken")
                 ?: root.optNullableString("bearerToken")
                 ?: root.optNullableString("accessToken")
-                ?: root.optNullableString("token")
+                ?: root.optNullableString("token"),
+            accountId = root.optNullableString("accountId")
         )
     }
 

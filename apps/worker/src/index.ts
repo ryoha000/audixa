@@ -11,10 +11,18 @@ type SignedTokenPayload = {
   purpose: TokenPurpose;
   exp: number;
   deviceId: string;
+  accountId?: string;
 };
 
 type DeviceContext = {
   deviceId: string;
+  accountId: string;
+};
+
+type GoogleAccountInfo = {
+  sub: string;
+  email: string | null;
+  name: string | null;
 };
 
 type Creator = {
@@ -100,28 +108,28 @@ async function route(request: Request, env: Env): Promise<Response> {
     return registerDevice(request, env);
   }
 
+  if (request.method === "POST" && url.pathname === "/v1/metadata/search") {
+    return searchMetadata(request);
+  }
+
   const device = await requireDevice(request, env);
   if (!device.ok) {
     return device.response;
   }
 
   if (request.method === "GET" && url.pathname === "/v1/sync/changes") {
-    return getSyncChanges(url, env);
+    return getSyncChanges(url, env, device.value);
   }
 
   const workMatch = url.pathname.match(/^\/v1\/works\/(work_[a-z0-9][a-z0-9_-]*)$/);
   if (request.method === "GET" && workMatch) {
-    return getWork(workMatch[1], env);
+    return getWork(workMatch[1], env, device.value);
   }
   if (request.method === "PUT" && workMatch) {
     return putWork(workMatch[1], request, env, device.value);
   }
   if (request.method === "DELETE" && workMatch) {
     return deleteWork(workMatch[1], env, device.value);
-  }
-
-  if (request.method === "POST" && url.pathname === "/v1/metadata/search") {
-    return searchMetadata(request);
   }
 
   return errorJson("not_found", "Endpoint not found.", 404);
@@ -131,8 +139,14 @@ async function registerDevice(request: Request, env: Env): Promise<Response> {
   const body = await readJson(request);
   const deviceName = typeof body.deviceName === "string" ? body.deviceName.trim() : "";
   const platform = body.platform as DevicePlatform;
-  if (!deviceName || (platform !== "desktop" && platform !== "android")) {
-    return errorJson("invalid_request", "deviceName and platform are required.", 400);
+  const googleAccessToken = typeof body.googleAccessToken === "string" ? body.googleAccessToken.trim() : "";
+  if (!deviceName || (platform !== "desktop" && platform !== "android") || !googleAccessToken) {
+    return errorJson("invalid_request", "deviceName, platform, and googleAccessToken are required.", 400);
+  }
+
+  const account = await readGoogleAccountInfo(googleAccessToken);
+  if (!account) {
+    return errorJson("invalid_google_token", "Google account token is invalid or missing OpenID userinfo.", 401);
   }
 
   const deviceId = `device_${platform}_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -140,6 +154,7 @@ async function registerDevice(request: Request, env: Env): Promise<Response> {
   const deviceToken = await signToken(
     {
       purpose: "device",
+      accountId: account.sub,
       deviceId,
       exp: Math.floor(expiresAt.getTime() / 1000)
     },
@@ -148,15 +163,25 @@ async function registerDevice(request: Request, env: Env): Promise<Response> {
   const tokenHash = await sha256Hex(new TextEncoder().encode(deviceToken));
   const now = new Date().toISOString();
 
-  await env.AUDIXA_DB.prepare(
-    `INSERT INTO devices (id, platform, name, token_hash, registered_at, last_seen_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).bind(deviceId, platform, deviceName, tokenHash, now, now).run();
+  await env.AUDIXA_DB.batch([
+    env.AUDIXA_DB.prepare(
+      `INSERT INTO accounts (id, email, display_name, created_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         email = excluded.email,
+         display_name = excluded.display_name,
+         last_seen_at = excluded.last_seen_at`
+    ).bind(account.sub, account.email, account.name, now, now),
+    env.AUDIXA_DB.prepare(
+      `INSERT INTO devices (id, account_id, platform, name, token_hash, registered_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(deviceId, account.sub, platform, deviceName, tokenHash, now, now)
+  ]);
 
-  return Response.json({ deviceId, deviceToken, expiresAt: expiresAt.toISOString() }, { headers: jsonHeaders });
+  return Response.json({ deviceId, deviceToken, accountId: account.sub, expiresAt: expiresAt.toISOString() }, { headers: jsonHeaders });
 }
 
-async function getSyncChanges(url: URL, env: Env): Promise<Response> {
+async function getSyncChanges(url: URL, env: Env, device: DeviceContext): Promise<Response> {
   const since = Number(url.searchParams.get("since") ?? "0");
   if (!Number.isSafeInteger(since) || since < 0) {
     return errorJson("invalid_request", "since must be a non-negative integer.", 400);
@@ -165,22 +190,22 @@ async function getSyncChanges(url: URL, env: Env): Promise<Response> {
   const changes = await env.AUDIXA_DB.prepare(
     `SELECT seq, entity_type, entity_id, operation, changed_at, device_id
      FROM sync_changes
-     WHERE seq > ?
+     WHERE account_id = ? AND seq > ?
      ORDER BY seq ASC
      LIMIT 1000`
-  ).bind(since).all<SyncChangeRow>();
+  ).bind(device.accountId, since).all<SyncChangeRow>();
 
   const rows = changes.results ?? [];
-  const latestSeq = rows.length === 0 ? await getLatestSeq(env) : rows[rows.length - 1].seq;
+  const latestSeq = rows.length === 0 ? await getLatestSeq(env, device.accountId) : rows[rows.length - 1].seq;
   const ids = collectUpsertIds(rows);
   const entities = {
-    works: await selectByIds(env, "works", "id", ids.works),
-    tracks: await selectByIds(env, "tracks", "id", ids.tracks),
-    creators: await selectByIds(env, "creators", "id", ids.creators),
-    workCreators: await selectWorkCreators(env, ids.workCreators),
-    tags: await selectByIds(env, "tags", "id", ids.tags),
-    workTags: await selectWorkTags(env, ids.workTags),
-    assets: await selectByIds(env, "assets", "id", ids.assets)
+    works: await selectByIds(env, device.accountId, "works", "id", ids.works),
+    tracks: await selectByIds(env, device.accountId, "tracks", "id", ids.tracks),
+    creators: await selectByIds(env, device.accountId, "creators", "id", ids.creators),
+    workCreators: await selectWorkCreators(env, device.accountId, ids.workCreators),
+    tags: await selectByIds(env, device.accountId, "tags", "id", ids.tags),
+    workTags: await selectWorkTags(env, device.accountId, ids.workTags),
+    assets: await selectByIds(env, device.accountId, "assets", "id", ids.assets)
   };
 
   return Response.json({
@@ -190,8 +215,8 @@ async function getSyncChanges(url: URL, env: Env): Promise<Response> {
   }, { headers: jsonHeaders });
 }
 
-async function getWork(workId: string, env: Env): Promise<Response> {
-  const row = await env.AUDIXA_DB.prepare("SELECT * FROM works WHERE id = ?").bind(workId).first<Record<string, unknown>>();
+async function getWork(workId: string, env: Env, device: DeviceContext): Promise<Response> {
+  const row = await env.AUDIXA_DB.prepare("SELECT * FROM works WHERE account_id = ? AND id = ?").bind(device.accountId, workId).first<Record<string, unknown>>();
   if (!row) {
     return errorJson("work_not_found", "Work not found.", 404);
   }
@@ -199,23 +224,23 @@ async function getWork(workId: string, env: Env): Promise<Response> {
   const creators = await env.AUDIXA_DB.prepare(
     `SELECT creators.*
      FROM creators
-     INNER JOIN work_creators ON work_creators.creator_id = creators.id
-     WHERE work_creators.work_id = ?
+     INNER JOIN work_creators ON work_creators.account_id = creators.account_id AND work_creators.creator_id = creators.id
+     WHERE work_creators.account_id = ? AND work_creators.work_id = ?
      ORDER BY work_creators.display_order, creators.name COLLATE NOCASE`
-  ).bind(workId).all();
+  ).bind(device.accountId, workId).all();
   const tracks = await env.AUDIXA_DB.prepare(
-    "SELECT * FROM tracks WHERE work_id = ? ORDER BY disc_number, track_number, id"
-  ).bind(workId).all();
+    "SELECT * FROM tracks WHERE account_id = ? AND work_id = ? ORDER BY disc_number, track_number, id"
+  ).bind(device.accountId, workId).all();
   const assets = await env.AUDIXA_DB.prepare(
-    "SELECT * FROM assets WHERE work_id = ? ORDER BY kind, id"
-  ).bind(workId).all();
+    "SELECT * FROM assets WHERE account_id = ? AND work_id = ? ORDER BY kind, id"
+  ).bind(device.accountId, workId).all();
   const tags = await env.AUDIXA_DB.prepare(
     `SELECT tags.*
      FROM tags
-     INNER JOIN work_tags ON work_tags.tag_id = tags.id
-     WHERE work_tags.work_id = ?
+     INNER JOIN work_tags ON work_tags.account_id = tags.account_id AND work_tags.tag_id = tags.id
+     WHERE work_tags.account_id = ? AND work_tags.work_id = ?
      ORDER BY tags.name COLLATE NOCASE`
-  ).bind(workId).all();
+  ).bind(device.accountId, workId).all();
 
   const work = toCamel(row);
   return Response.json({
@@ -277,7 +302,7 @@ async function putWork(workId: string, request: Request, env: Env, device: Devic
     return errorJson("invalid_work", validationError, 400);
   }
 
-  const existing = await readExistingWorkGraph(workId, env);
+  const existing = await readExistingWorkGraph(device.accountId, workId, env);
   const now = new Date().toISOString();
   const importedAt = normalizeDateTime(body.importedAt) ?? now;
   const updatedAt = now;
@@ -294,9 +319,9 @@ async function putWork(workId: string, request: Request, env: Env, device: Devic
 
   const statements: D1PreparedStatement[] = [
     env.AUDIXA_DB.prepare(
-      `INSERT INTO works (id, title, original_title, kind, source_kind, release_year, imported_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
+      `INSERT INTO works (account_id, id, title, original_title, kind, source_kind, release_year, imported_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(account_id, id) DO UPDATE SET
          title = excluded.title,
          original_title = excluded.original_title,
          kind = excluded.kind,
@@ -304,21 +329,21 @@ async function putWork(workId: string, request: Request, env: Env, device: Devic
          release_year = excluded.release_year,
          imported_at = excluded.imported_at,
          updated_at = excluded.updated_at`
-    ).bind(workId, body.title.trim(), body.originalTitle ?? null, body.kind, sourceKind, body.releaseYear ?? null, importedAt, updatedAt),
-    changeStatement(env, "work", workId, "upsert", device.deviceId, updatedAt)
+    ).bind(device.accountId, workId, body.title.trim(), body.originalTitle ?? null, body.kind, sourceKind, body.releaseYear ?? null, importedAt, updatedAt),
+    changeStatement(env, device.accountId, "work", workId, "upsert", device.deviceId, updatedAt)
   ];
 
   for (const creator of body.creators) {
     statements.push(
       env.AUDIXA_DB.prepare(
-        `INSERT INTO creators (id, name, sort_name, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
+        `INSERT INTO creators (account_id, id, name, sort_name, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(account_id, id) DO UPDATE SET
            name = excluded.name,
            sort_name = excluded.sort_name,
            updated_at = excluded.updated_at`
-      ).bind(creator.id, creator.name.trim(), creator.sortName ?? creator.name.trim(), updatedAt),
-      changeStatement(env, "creator", creator.id, "upsert", device.deviceId, updatedAt)
+      ).bind(device.accountId, creator.id, creator.name.trim(), creator.sortName ?? creator.name.trim(), updatedAt),
+      changeStatement(env, device.accountId, "creator", creator.id, "upsert", device.deviceId, updatedAt)
     );
   }
 
@@ -326,20 +351,20 @@ async function putWork(workId: string, request: Request, env: Env, device: Devic
     const entityId = compositeId(workId, creator.id);
     statements.push(
       env.AUDIXA_DB.prepare(
-        `INSERT INTO work_creators (work_id, creator_id, display_order)
-         VALUES (?, ?, ?)
-         ON CONFLICT(work_id, creator_id) DO UPDATE SET display_order = excluded.display_order`
-      ).bind(workId, creator.id, index),
-      changeStatement(env, "work_creator", entityId, "upsert", device.deviceId, updatedAt)
+        `INSERT INTO work_creators (account_id, work_id, creator_id, display_order)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(account_id, work_id, creator_id) DO UPDATE SET display_order = excluded.display_order`
+      ).bind(device.accountId, workId, creator.id, index),
+      changeStatement(env, device.accountId, "work_creator", entityId, "upsert", device.deviceId, updatedAt)
     );
   });
 
   for (const track of body.tracks) {
     statements.push(
       env.AUDIXA_DB.prepare(
-        `INSERT INTO tracks (id, work_id, disc_number, track_number, title, duration_ms, audio_asset_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
+        `INSERT INTO tracks (account_id, id, work_id, disc_number, track_number, title, duration_ms, audio_asset_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(account_id, id) DO UPDATE SET
            work_id = excluded.work_id,
            disc_number = excluded.disc_number,
            track_number = excluded.track_number,
@@ -347,17 +372,17 @@ async function putWork(workId: string, request: Request, env: Env, device: Devic
            duration_ms = excluded.duration_ms,
            audio_asset_id = excluded.audio_asset_id,
            updated_at = excluded.updated_at`
-      ).bind(track.id, workId, track.discNumber, track.trackNumber, track.title.trim(), track.durationMs, track.audioAssetId, updatedAt),
-      changeStatement(env, "track", track.id, "upsert", device.deviceId, updatedAt)
+      ).bind(device.accountId, track.id, workId, track.discNumber, track.trackNumber, track.title.trim(), track.durationMs, track.audioAssetId, updatedAt),
+      changeStatement(env, device.accountId, "track", track.id, "upsert", device.deviceId, updatedAt)
     );
   }
 
   for (const asset of body.assets) {
     statements.push(
       env.AUDIXA_DB.prepare(
-        `INSERT INTO assets (id, work_id, track_id, kind, drive_file_id, file_name, byte_length, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
+        `INSERT INTO assets (account_id, id, work_id, track_id, kind, drive_file_id, file_name, byte_length, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(account_id, id) DO UPDATE SET
            work_id = excluded.work_id,
            track_id = excluded.track_id,
            kind = excluded.kind,
@@ -365,79 +390,79 @@ async function putWork(workId: string, request: Request, env: Env, device: Devic
            file_name = excluded.file_name,
            byte_length = excluded.byte_length,
            updated_at = excluded.updated_at`
-      ).bind(asset.id, workId, asset.trackId ?? null, asset.kind, asset.driveFileId, asset.fileName ?? null, asset.byteLength ?? null, updatedAt),
-      changeStatement(env, "asset", asset.id, "upsert", device.deviceId, updatedAt)
+      ).bind(device.accountId, asset.id, workId, asset.trackId ?? null, asset.kind, asset.driveFileId, asset.fileName ?? null, asset.byteLength ?? null, updatedAt),
+      changeStatement(env, device.accountId, "asset", asset.id, "upsert", device.deviceId, updatedAt)
     );
   }
 
   for (const tag of tagRows) {
     statements.push(
       env.AUDIXA_DB.prepare(
-        `INSERT INTO tags (id, name)
-         VALUES (?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name`
-      ).bind(tag.id, tag.name),
-      changeStatement(env, "tag", tag.id, "upsert", device.deviceId, updatedAt),
+        `INSERT INTO tags (account_id, id, name)
+         VALUES (?, ?, ?)
+         ON CONFLICT(account_id, id) DO UPDATE SET name = excluded.name`
+      ).bind(device.accountId, tag.id, tag.name),
+      changeStatement(env, device.accountId, "tag", tag.id, "upsert", device.deviceId, updatedAt),
       env.AUDIXA_DB.prepare(
-        `INSERT INTO work_tags (work_id, tag_id)
-         VALUES (?, ?)
-         ON CONFLICT(work_id, tag_id) DO NOTHING`
-      ).bind(workId, tag.id),
-      changeStatement(env, "work_tag", compositeId(workId, tag.id), "upsert", device.deviceId, updatedAt)
+        `INSERT INTO work_tags (account_id, work_id, tag_id)
+         VALUES (?, ?, ?)
+         ON CONFLICT(account_id, work_id, tag_id) DO NOTHING`
+      ).bind(device.accountId, workId, tag.id),
+      changeStatement(env, device.accountId, "work_tag", compositeId(workId, tag.id), "upsert", device.deviceId, updatedAt)
     );
   }
 
-  addDeleteStatements(statements, env, "tracks", "track", "id", existing.trackIds, nextTrackIds, device.deviceId, updatedAt);
-  addDeleteStatements(statements, env, "assets", "asset", "id", existing.assetIds, nextAssetIds, device.deviceId, updatedAt);
-  addDeleteStatements(statements, env, "work_creators", "work_creator", "creator_id", existing.workCreatorIds, nextWorkCreatorIds, device.deviceId, updatedAt, workId);
-  addDeleteStatements(statements, env, "work_tags", "work_tag", "tag_id", existing.workTagIds, nextWorkTagIds, device.deviceId, updatedAt, workId);
+  addDeleteStatements(statements, env, device.accountId, "tracks", "track", "id", existing.trackIds, nextTrackIds, device.deviceId, updatedAt);
+  addDeleteStatements(statements, env, device.accountId, "assets", "asset", "id", existing.assetIds, nextAssetIds, device.deviceId, updatedAt);
+  addDeleteStatements(statements, env, device.accountId, "work_creators", "work_creator", "creator_id", existing.workCreatorIds, nextWorkCreatorIds, device.deviceId, updatedAt, workId);
+  addDeleteStatements(statements, env, device.accountId, "work_tags", "work_tag", "tag_id", existing.workTagIds, nextWorkTagIds, device.deviceId, updatedAt, workId);
 
   await env.AUDIXA_DB.batch(statements);
   return Response.json({ ok: true, workId, updatedAt }, { headers: jsonHeaders });
 }
 
 async function deleteWork(workId: string, env: Env, device: DeviceContext): Promise<Response> {
-  const existing = await readExistingWorkGraph(workId, env);
+  const existing = await readExistingWorkGraph(device.accountId, workId, env);
   const now = new Date().toISOString();
   const statements: D1PreparedStatement[] = [];
 
   for (const entityId of existing.trackIds) {
-    statements.push(changeStatement(env, "track", entityId, "delete", device.deviceId, now));
+    statements.push(changeStatement(env, device.accountId, "track", entityId, "delete", device.deviceId, now));
   }
   for (const entityId of existing.assetIds) {
-    statements.push(changeStatement(env, "asset", entityId, "delete", device.deviceId, now));
+    statements.push(changeStatement(env, device.accountId, "asset", entityId, "delete", device.deviceId, now));
   }
   for (const entityId of existing.workCreatorIds) {
-    statements.push(changeStatement(env, "work_creator", entityId, "delete", device.deviceId, now));
+    statements.push(changeStatement(env, device.accountId, "work_creator", entityId, "delete", device.deviceId, now));
   }
   for (const entityId of existing.workTagIds) {
-    statements.push(changeStatement(env, "work_tag", entityId, "delete", device.deviceId, now));
+    statements.push(changeStatement(env, device.accountId, "work_tag", entityId, "delete", device.deviceId, now));
   }
 
   statements.push(
-    env.AUDIXA_DB.prepare("DELETE FROM work_tags WHERE work_id = ?").bind(workId),
-    env.AUDIXA_DB.prepare("DELETE FROM work_creators WHERE work_id = ?").bind(workId),
-    env.AUDIXA_DB.prepare("DELETE FROM assets WHERE work_id = ?").bind(workId),
-    env.AUDIXA_DB.prepare("DELETE FROM tracks WHERE work_id = ?").bind(workId),
-    env.AUDIXA_DB.prepare("DELETE FROM works WHERE id = ?").bind(workId),
-    changeStatement(env, "work", workId, "delete", device.deviceId, now)
+    env.AUDIXA_DB.prepare("DELETE FROM work_tags WHERE account_id = ? AND work_id = ?").bind(device.accountId, workId),
+    env.AUDIXA_DB.prepare("DELETE FROM work_creators WHERE account_id = ? AND work_id = ?").bind(device.accountId, workId),
+    env.AUDIXA_DB.prepare("DELETE FROM assets WHERE account_id = ? AND work_id = ?").bind(device.accountId, workId),
+    env.AUDIXA_DB.prepare("DELETE FROM tracks WHERE account_id = ? AND work_id = ?").bind(device.accountId, workId),
+    env.AUDIXA_DB.prepare("DELETE FROM works WHERE account_id = ? AND id = ?").bind(device.accountId, workId),
+    changeStatement(env, device.accountId, "work", workId, "delete", device.deviceId, now)
   );
 
   await env.AUDIXA_DB.batch(statements);
   return Response.json({ ok: true, workId, deletedAt: now }, { headers: jsonHeaders });
 }
 
-async function readExistingWorkGraph(workId: string, env: Env): Promise<{
+async function readExistingWorkGraph(accountId: string, workId: string, env: Env): Promise<{
   trackIds: Set<string>;
   assetIds: Set<string>;
   workCreatorIds: Set<string>;
   workTagIds: Set<string>;
 }> {
   const [tracks, assets, creators, tags] = await Promise.all([
-    env.AUDIXA_DB.prepare("SELECT id FROM tracks WHERE work_id = ?").bind(workId).all<{ id: string }>(),
-    env.AUDIXA_DB.prepare("SELECT id FROM assets WHERE work_id = ?").bind(workId).all<{ id: string }>(),
-    env.AUDIXA_DB.prepare("SELECT creator_id FROM work_creators WHERE work_id = ?").bind(workId).all<{ creator_id: string }>(),
-    env.AUDIXA_DB.prepare("SELECT tag_id FROM work_tags WHERE work_id = ?").bind(workId).all<{ tag_id: string }>()
+    env.AUDIXA_DB.prepare("SELECT id FROM tracks WHERE account_id = ? AND work_id = ?").bind(accountId, workId).all<{ id: string }>(),
+    env.AUDIXA_DB.prepare("SELECT id FROM assets WHERE account_id = ? AND work_id = ?").bind(accountId, workId).all<{ id: string }>(),
+    env.AUDIXA_DB.prepare("SELECT creator_id FROM work_creators WHERE account_id = ? AND work_id = ?").bind(accountId, workId).all<{ creator_id: string }>(),
+    env.AUDIXA_DB.prepare("SELECT tag_id FROM work_tags WHERE account_id = ? AND work_id = ?").bind(accountId, workId).all<{ tag_id: string }>()
   ]);
   return {
     trackIds: new Set((tracks.results ?? []).map((row) => row.id)),
@@ -450,6 +475,7 @@ async function readExistingWorkGraph(workId: string, env: Env): Promise<{
 function addDeleteStatements(
   statements: D1PreparedStatement[],
   env: Env,
+  accountId: string,
   tableName: "tracks" | "assets" | "work_creators" | "work_tags",
   entityType: string,
   columnName: "id" | "creator_id" | "tag_id",
@@ -462,20 +488,20 @@ function addDeleteStatements(
   for (const entityId of existingIds) {
     if (nextIds.has(entityId)) continue;
     const rawId = entityId.includes(":") ? entityId.split(":")[1] : entityId;
-    const where = workId ? `work_id = ? AND ${columnName} = ?` : `${columnName} = ?`;
-    const bindValues = workId ? [workId, rawId] : [rawId];
+    const where = workId ? `account_id = ? AND work_id = ? AND ${columnName} = ?` : `account_id = ? AND ${columnName} = ?`;
+    const bindValues = workId ? [accountId, workId, rawId] : [accountId, rawId];
     statements.push(
       env.AUDIXA_DB.prepare(`DELETE FROM ${tableName} WHERE ${where}`).bind(...bindValues),
-      changeStatement(env, entityType, entityId, "delete", deviceId, now)
+      changeStatement(env, accountId, entityType, entityId, "delete", deviceId, now)
     );
   }
 }
 
-function changeStatement(env: Env, entityType: string, entityId: string, operation: SyncOperation, deviceId: string | null, changedAt: string): D1PreparedStatement {
+function changeStatement(env: Env, accountId: string, entityType: string, entityId: string, operation: SyncOperation, deviceId: string | null, changedAt: string): D1PreparedStatement {
   return env.AUDIXA_DB.prepare(
-    `INSERT INTO sync_changes (entity_type, entity_id, operation, changed_at, device_id)
-     VALUES (?, ?, ?, ?, ?)`
-  ).bind(entityType, entityId, operation, changedAt, deviceId);
+    `INSERT INTO sync_changes (account_id, entity_type, entity_id, operation, changed_at, device_id)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).bind(accountId, entityType, entityId, operation, changedAt, deviceId);
 }
 
 function collectUpsertIds(changes: SyncChangeRow[]) {
@@ -503,41 +529,41 @@ function collectUpsertIds(changes: SyncChangeRow[]) {
   return ids;
 }
 
-async function selectByIds(env: Env, tableName: string, columnName: string, ids: Set<string>): Promise<Record<string, unknown>[]> {
+async function selectByIds(env: Env, accountId: string, tableName: string, columnName: string, ids: Set<string>): Promise<Record<string, unknown>[]> {
   if (ids.size === 0) return [];
   const values = Array.from(ids);
   const rows: Record<string, unknown>[] = [];
   for (let index = 0; index < values.length; index += selectByIdsChunkSize) {
     const chunk = values.slice(index, index + selectByIdsChunkSize);
     const placeholders = chunk.map(() => "?").join(", ");
-    const result = await env.AUDIXA_DB.prepare(`SELECT * FROM ${tableName} WHERE ${columnName} IN (${placeholders})`).bind(...chunk).all();
-    rows.push(...(result.results ?? []).map(toCamel));
+    const result = await env.AUDIXA_DB.prepare(`SELECT * FROM ${tableName} WHERE account_id = ? AND ${columnName} IN (${placeholders})`).bind(accountId, ...chunk).all();
+    rows.push(...(result.results ?? []).map(toPublicRow));
   }
   return rows;
 }
 
-async function selectWorkCreators(env: Env, ids: Set<string>): Promise<Record<string, unknown>[]> {
+async function selectWorkCreators(env: Env, accountId: string, ids: Set<string>): Promise<Record<string, unknown>[]> {
   const rows: Record<string, unknown>[] = [];
   for (const id of ids) {
     const [workId, creatorId] = id.split(":");
-    const row = await env.AUDIXA_DB.prepare("SELECT * FROM work_creators WHERE work_id = ? AND creator_id = ?").bind(workId, creatorId).first();
-    if (row) rows.push(toCamel(row));
+    const row = await env.AUDIXA_DB.prepare("SELECT * FROM work_creators WHERE account_id = ? AND work_id = ? AND creator_id = ?").bind(accountId, workId, creatorId).first();
+    if (row) rows.push(toPublicRow(row));
   }
   return rows;
 }
 
-async function selectWorkTags(env: Env, ids: Set<string>): Promise<Record<string, unknown>[]> {
+async function selectWorkTags(env: Env, accountId: string, ids: Set<string>): Promise<Record<string, unknown>[]> {
   const rows: Record<string, unknown>[] = [];
   for (const id of ids) {
     const [workId, tagId] = id.split(":");
-    const row = await env.AUDIXA_DB.prepare("SELECT * FROM work_tags WHERE work_id = ? AND tag_id = ?").bind(workId, tagId).first();
-    if (row) rows.push(toCamel(row));
+    const row = await env.AUDIXA_DB.prepare("SELECT * FROM work_tags WHERE account_id = ? AND work_id = ? AND tag_id = ?").bind(accountId, workId, tagId).first();
+    if (row) rows.push(toPublicRow(row));
   }
   return rows;
 }
 
-async function getLatestSeq(env: Env): Promise<number> {
-  const row = await env.AUDIXA_DB.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_changes").first<{ seq: number }>();
+async function getLatestSeq(env: Env, accountId: string): Promise<number> {
+  const row = await env.AUDIXA_DB.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_changes WHERE account_id = ?").bind(accountId).first<{ seq: number }>();
   return Number(row?.seq ?? 0);
 }
 
@@ -568,18 +594,32 @@ function validateWork(workId: string, work: Work): string | null {
     if (!creator.id?.startsWith("creator_") || !creator.name?.trim()) return "creator entries require id and name.";
   }
   const assetIds = new Set(work.assets.map((asset) => asset.id));
+  if (assetIds.size !== work.assets.length) return "asset ids must be unique.";
+  const trackIds = new Set(work.tracks.map((track) => track.id));
+  if (trackIds.size !== work.tracks.length) return "track ids must be unique.";
+  const creatorIds = new Set(work.creators.map((creator) => creator.id));
+  if (creatorIds.size !== work.creators.length) return "creator ids must be unique.";
+  const assetsById = new Map(work.assets.map((asset) => [asset.id, asset]));
   for (const track of work.tracks) {
     if (!track.id?.startsWith("track_") || !Number.isSafeInteger(track.discNumber) || track.discNumber < 1 || !Number.isSafeInteger(track.trackNumber) || track.trackNumber < 1 || !track.title?.trim() || !track.audioAssetId?.startsWith("asset_")) {
       return "track entries require id, discNumber, trackNumber, title, and audioAssetId.";
     }
-    if (!assetIds.has(track.audioAssetId)) return "track audioAssetId must reference an asset in the same work.";
+    const audioAsset = assetsById.get(track.audioAssetId);
+    if (!audioAsset) return "track audioAssetId must reference an asset in the same work.";
+    if (audioAsset.kind !== "audio") return "track audioAssetId must reference an audio asset.";
+    if (audioAsset.trackId !== undefined && audioAsset.trackId !== null && audioAsset.trackId !== track.id) {
+      return "track audioAssetId must reference an audio asset for the same track.";
+    }
   }
   for (const asset of work.assets) {
     if (!asset.id?.startsWith("asset_") || (asset.kind !== "audio" && asset.kind !== "cover_image") || !asset.driveFileId?.trim()) {
       return "asset entries require id, kind, and driveFileId.";
     }
-    if (asset.trackId && !work.tracks.some((track) => track.id === asset.trackId)) {
+    if (asset.trackId && !trackIds.has(asset.trackId)) {
       return "asset trackId must reference a track in the same work.";
+    }
+    if (asset.kind === "cover_image" && asset.trackId) {
+      return "cover_image assets must not reference a track.";
     }
   }
   return null;
@@ -992,16 +1032,46 @@ async function requireDevice(request: Request, env: Env): Promise<{ ok: true; va
   const rawToken = match[1];
   const token = await verifyToken(rawToken, env, "device");
   if (!token.ok) return { ok: false, response: token.response };
+  if (!token.value.accountId) {
+    return { ok: false, response: errorJson("invalid_token", "Signed token is not account-scoped. Re-register the device.", 401) };
+  }
   const tokenHash = await sha256Hex(new TextEncoder().encode(rawToken));
   const registeredDevice = await env.AUDIXA_DB.prepare(
-    "SELECT id FROM devices WHERE id = ? AND token_hash = ?"
-  ).bind(token.value.deviceId, tokenHash).first<{ id: string }>();
+    "SELECT id, account_id FROM devices WHERE id = ? AND token_hash = ?"
+  ).bind(token.value.deviceId, tokenHash).first<{ id: string; account_id: string }>();
   if (!registeredDevice) {
     return { ok: false, response: errorJson("invalid_token", "Signed token is not registered.", 401) };
   }
+  if (token.value.accountId !== registeredDevice.account_id) {
+    return { ok: false, response: errorJson("invalid_token", "Signed token account does not match the registered device.", 401) };
+  }
   const now = new Date().toISOString();
-  await env.AUDIXA_DB.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?").bind(now, token.value.deviceId).run();
-  return { ok: true, value: { deviceId: token.value.deviceId } };
+  await env.AUDIXA_DB.batch([
+    env.AUDIXA_DB.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?").bind(now, token.value.deviceId),
+    env.AUDIXA_DB.prepare("UPDATE accounts SET last_seen_at = ? WHERE id = ?").bind(now, registeredDevice.account_id)
+  ]);
+  return { ok: true, value: { deviceId: token.value.deviceId, accountId: registeredDevice.account_id } };
+}
+
+async function readGoogleAccountInfo(accessToken: string): Promise<GoogleAccountInfo | null> {
+  const response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+    headers: { authorization: `Bearer ${accessToken}` }
+  });
+  if (!response.ok) {
+    return null;
+  }
+
+  const body = asRecord(await response.json());
+  const sub = getString(body, "sub");
+  if (!sub) {
+    return null;
+  }
+
+  return {
+    sub,
+    email: getString(body, "email") ?? null,
+    name: getString(body, "name") ?? null
+  };
 }
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
@@ -1066,6 +1136,12 @@ function toCamel(row: Record<string, unknown>): Record<string, unknown> {
   for (const [key, value] of Object.entries(row)) {
     result[key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())] = value;
   }
+  return result;
+}
+
+function toPublicRow(row: Record<string, unknown>): Record<string, unknown> {
+  const result = toCamel(row);
+  delete result.accountId;
   return result;
 }
 

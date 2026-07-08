@@ -346,7 +346,7 @@ static async Task ExternalMetadataSearchMapsBangumiMusicSubjects()
 
         if (request.RequestUri?.AbsolutePath == "/v1/metadata/search")
         {
-            AssertEqual("Bearer test-token", request.Headers.Authorization?.ToString());
+            AssertEqual<string?>(null, request.Headers.Authorization?.ToString());
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("""
