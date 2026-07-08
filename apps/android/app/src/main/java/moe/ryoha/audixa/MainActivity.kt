@@ -3485,11 +3485,12 @@ private fun WorkDetailTrackHeader(
         needsDownload -> "ワークをダウンロード"
         else -> "ワークを再生"
     }
+    val progress = (downloadProgress ?: 0f).sanitizedProgress()
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 24.dp)
-            .height(if (isDownloading) 72.dp else 64.dp)
+            .height(64.dp)
     ) {
         Text(
             "トラック",
@@ -3506,20 +3507,20 @@ private fun WorkDetailTrackHeader(
                 .clickable(enabled = enabled, onClick = action),
             contentAlignment = Alignment.Center
         ) {
+            if (isDownloading && progress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .fillMaxWidth(progress)
+                        .background(AudixaTeal)
+                )
+            }
             Icon(
                 actionIcon,
                 contentDescription = actionDescription,
-                tint = Color.White,
+                tint = if (isDownloading || !enabled) AudixaInk else Color.White,
                 modifier = Modifier.size(34.dp)
-            )
-        }
-        if (isDownloading) {
-            ProgressLine(
-                progress = downloadProgress ?: 0f,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .offset(y = 8.dp)
-                    .width(56.dp)
             )
         }
         Text(
@@ -3679,7 +3680,7 @@ private fun WorkDetailScreen(
             top = 4.dp,
             bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
             Row(
@@ -3809,6 +3810,7 @@ private fun WorkDetailScreen(
                     val isCurrentTrack = track.id == state.nowPlayingTrackId
                     WorkDetailTrackRow(
                         track = track,
+                        enabled = canPlay,
                         isCurrentTrack = isCurrentTrack,
                         isPlaying = isCurrentTrack && state.isPlaying,
                         onPause = onPauseSave,
@@ -3823,6 +3825,7 @@ private fun WorkDetailScreen(
 @Composable
 private fun WorkDetailTrackRow(
     track: TrackEntity,
+    enabled: Boolean,
     isCurrentTrack: Boolean,
     isPlaying: Boolean,
     onPause: () -> Unit,
@@ -3832,28 +3835,28 @@ private fun WorkDetailTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (isCurrentTrack) Color(0x1416B8B2) else Color.Transparent)
-            .clickable(onClick = trackAction)
-            .padding(horizontal = 24.dp, vertical = 5.dp),
+            .clickable(enabled = enabled, onClick = trackAction)
+            .padding(horizontal = 24.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             "${track.trackIndex}.",
             modifier = Modifier.width(30.dp),
-            color = AudixaMuted,
+            color = if (enabled) AudixaMuted else AudixaMuted.copy(alpha = 0.55f),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.End
         )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            LoopingTrackTitle(track.title)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LoopingTrackTitle(track.title, enabled = enabled)
         }
         Text(
             formatDuration(track.durationMs),
-            color = AudixaMuted,
+            color = if (enabled) AudixaMuted else AudixaMuted.copy(alpha = 0.55f),
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.End,
             maxLines = 1,
@@ -3865,7 +3868,8 @@ private fun WorkDetailTrackRow(
 @Composable
 private fun LoopingTrackTitle(
     title: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     val textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
     val textMeasurer = rememberTextMeasurer()
@@ -3921,8 +3925,8 @@ private fun LoopingTrackTitle(
                 .graphicsLayer {
                     translationX = offset.value
                     this.alpha = alpha.value
-                },
-            color = AudixaInk,
+            },
+            color = if (enabled) AudixaInk else AudixaInk.copy(alpha = 0.55f),
             style = textStyle,
             maxLines = 1,
             overflow = TextOverflow.Clip,
