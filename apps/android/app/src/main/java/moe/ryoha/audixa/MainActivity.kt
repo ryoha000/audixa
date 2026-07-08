@@ -581,6 +581,17 @@ private fun AudixaHomeContent(
     }
     val libraryListState = rememberLazyListState()
     val workShelfListState = rememberLazyListState()
+    val libraryDisplayBackEnabled = !showPlayer &&
+        !showSettings &&
+        detailWorkId == null &&
+        detailCreatorId == null &&
+        activeDialog == ActiveDialog.None &&
+        !showSonosOutputSheet &&
+        state.libraryDisplayUnit != LibraryDisplayUnit.Works
+
+    BackHandler(enabled = libraryDisplayBackEnabled) {
+        onSetLibraryDisplayUnit(LibraryDisplayUnit.Works)
+    }
 
     AudixaDialogs(
         activeDialog = activeDialog,
