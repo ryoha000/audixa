@@ -89,7 +89,7 @@ interface CatalogDao {
         """
         SELECT
             works.*,
-            work_search_index.searchText AS searchText,
+            SUBSTR(work_search_index.searchText, 1, 8192) AS searchText,
             COALESCE(SUM(playback_states.playCount), 0) AS playCount,
             MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
             COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
@@ -113,7 +113,7 @@ interface CatalogDao {
         """
         SELECT
             works.*,
-            work_search_index.searchText AS searchText,
+            SUBSTR(work_search_index.searchText, 1, 8192) AS searchText,
             COALESCE(SUM(playback_states.playCount), 0) AS playCount,
             MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
             COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
@@ -139,7 +139,7 @@ interface CatalogDao {
             tracks.*,
             works.title AS workTitle,
             works.sourceKind AS workSourceKind,
-            work_search_index.searchText AS searchText,
+            (tracks.title || ' ' || works.title) AS searchText,
             works.importedAt AS createdAt,
             works.updatedAt AS updatedAt,
             COALESCE(playback_states.playCount, 0) AS playCount,
@@ -155,7 +155,6 @@ interface CatalogDao {
             ) AS inProgress
         FROM tracks
         INNER JOIN works ON works.id = tracks.workId
-        LEFT JOIN work_search_index ON work_search_index.workId = works.id
         LEFT JOIN playback_states ON playback_states.trackId = tracks.id
         ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex
         """
@@ -168,7 +167,7 @@ interface CatalogDao {
             tracks.*,
             works.title AS workTitle,
             works.sourceKind AS workSourceKind,
-            work_search_index.searchText AS searchText,
+            (tracks.title || ' ' || works.title) AS searchText,
             works.importedAt AS createdAt,
             works.updatedAt AS updatedAt,
             COALESCE(playback_states.playCount, 0) AS playCount,
@@ -184,7 +183,6 @@ interface CatalogDao {
             ) AS inProgress
         FROM tracks
         INNER JOIN works ON works.id = tracks.workId
-        LEFT JOIN work_search_index ON work_search_index.workId = works.id
         LEFT JOIN playback_states ON playback_states.trackId = tracks.id
         ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex
         """
@@ -213,9 +211,9 @@ interface CatalogDao {
         LEFT JOIN (
             SELECT
                 work_creators.creatorId AS creatorId,
-                GROUP_CONCAT(work_search_index.searchText, ' ') AS searchText
+                GROUP_CONCAT(works.title, ' ') AS searchText
             FROM work_creators
-            LEFT JOIN work_search_index ON work_search_index.workId = work_creators.workId
+            INNER JOIN works ON works.id = work_creators.workId
             GROUP BY work_creators.creatorId
         ) AS creator_search ON creator_search.creatorId = creators.id
         LEFT JOIN (
@@ -263,9 +261,9 @@ interface CatalogDao {
         LEFT JOIN (
             SELECT
                 work_creators.creatorId AS creatorId,
-                GROUP_CONCAT(work_search_index.searchText, ' ') AS searchText
+                GROUP_CONCAT(works.title, ' ') AS searchText
             FROM work_creators
-            LEFT JOIN work_search_index ON work_search_index.workId = work_creators.workId
+            INNER JOIN works ON works.id = work_creators.workId
             GROUP BY work_creators.creatorId
         ) AS creator_search ON creator_search.creatorId = creators.id
         LEFT JOIN (
@@ -295,7 +293,7 @@ interface CatalogDao {
         """
         SELECT
             works.*,
-            work_search_index.searchText AS searchText,
+            SUBSTR(work_search_index.searchText, 1, 8192) AS searchText,
             COALESCE(SUM(playback_states.playCount), 0) AS playCount,
             MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
             COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
@@ -321,7 +319,7 @@ interface CatalogDao {
         """
         SELECT
             works.*,
-            work_search_index.searchText AS searchText,
+            SUBSTR(work_search_index.searchText, 1, 8192) AS searchText,
             COALESCE(SUM(playback_states.playCount), 0) AS playCount,
             MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
             COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
@@ -349,7 +347,7 @@ interface CatalogDao {
             tracks.*,
             works.title AS workTitle,
             works.sourceKind AS workSourceKind,
-            work_search_index.searchText AS searchText,
+            (tracks.title || ' ' || works.title) AS searchText,
             works.importedAt AS createdAt,
             works.updatedAt AS updatedAt,
             COALESCE(playback_states.playCount, 0) AS playCount,
@@ -366,7 +364,6 @@ interface CatalogDao {
         FROM tracks
         INNER JOIN works ON works.id = tracks.workId
         INNER JOIN work_creators ON work_creators.workId = works.id
-        LEFT JOIN work_search_index ON work_search_index.workId = works.id
         LEFT JOIN playback_states ON playback_states.trackId = tracks.id
         WHERE work_creators.creatorId = :creatorId
         ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex
@@ -380,7 +377,7 @@ interface CatalogDao {
             tracks.*,
             works.title AS workTitle,
             works.sourceKind AS workSourceKind,
-            work_search_index.searchText AS searchText,
+            (tracks.title || ' ' || works.title) AS searchText,
             works.importedAt AS createdAt,
             works.updatedAt AS updatedAt,
             COALESCE(playback_states.playCount, 0) AS playCount,
@@ -397,7 +394,6 @@ interface CatalogDao {
         FROM tracks
         INNER JOIN works ON works.id = tracks.workId
         INNER JOIN work_creators ON work_creators.workId = works.id
-        LEFT JOIN work_search_index ON work_search_index.workId = works.id
         LEFT JOIN playback_states ON playback_states.trackId = tracks.id
         WHERE work_creators.creatorId = :creatorId
         ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex

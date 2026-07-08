@@ -1099,6 +1099,17 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 if (!resumeSyncAfterCancellation) {
                     updateAppAndPlayer { it.copy(isSyncing = false, isSyncPaused = true, status = "同期を一時停止") }
                 }
+            } catch (error: Exception) {
+                Log.e("AudixaSync", "Catalog sync failed", error)
+                updateAppAndPlayer {
+                    it.copy(
+                        isSyncing = false,
+                        isSyncPaused = false,
+                        syncProgress = null,
+                        syncTransferProgress = null,
+                        status = error.message ?: "同期に失敗しました"
+                    )
+                }
             } finally {
                 val shouldResume = resumeSyncAfterCancellation
                 resumeSyncAfterCancellation = false
@@ -1366,6 +1377,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             } catch (error: Exception) {
+                Log.e("AudixaDownload", "Work asset download failed workId=$workId", error)
                 updateAppAndPlayer {
                     it.copy(
                         selectedWorkDownload = it.selectedWorkDownload.copy(isDownloading = false, progress = null),
