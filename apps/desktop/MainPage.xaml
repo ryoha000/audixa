@@ -143,7 +143,7 @@
             <Grid
                 Height="32"
                 Padding="0"
-                DoubleTapped="TrackRow_DoubleTapped">
+                Tapped="TrackRow_Tapped">
                 <Grid.ContextFlyout>
                     <MenuFlyout>
                         <MenuFlyoutItem

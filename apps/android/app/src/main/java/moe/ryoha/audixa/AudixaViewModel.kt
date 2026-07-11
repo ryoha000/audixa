@@ -237,7 +237,11 @@ private const val PREF_SONOS_PORT = "sonosPort"
 private const val PREF_SONOS_ROOM_NAME = "sonosRoomName"
 private const val PREF_SONOS_MODEL_NAME = "sonosModelName"
 private const val PREF_SONOS_UDN = "sonosUdn"
-private const val PREF_PLAYBACK_VOLUME_PERCENT = "playbackVolumePercent"
+private const val PREF_LEGACY_PLAYBACK_VOLUME_PERCENT = "playbackVolumePercent"
+private const val PREF_DEVICE_PLAYBACK_VOLUME_PERCENT = "devicePlaybackVolumePercent"
+private const val PREF_SONOS_PLAYBACK_VOLUME_PERCENT = "sonosPlaybackVolumePercent"
+private const val DEFAULT_DEVICE_PLAYBACK_VOLUME_PERCENT = 100
+private const val DEFAULT_SONOS_PLAYBACK_VOLUME_PERCENT = 50
 private const val MEDIA_METADATA_ARTWORK_MAX_BYTES = 512 * 1024
 private const val MEDIA_METADATA_ARTWORK_MAX_SIDE_PX = 512
 private const val MEDIA_METADATA_ARTWORK_JPEG_QUALITY = 85
@@ -280,11 +284,22 @@ private fun SharedPreferences.savePlaybackOutput(output: PlaybackOutput) {
     edit().putString(PREF_PLAYBACK_OUTPUT, output.name).apply()
 }
 
-private fun SharedPreferences.loadPlaybackVolumePercent(): Int =
-    getInt(PREF_PLAYBACK_VOLUME_PERCENT, 50).coerceIn(0, 100)
+private fun SharedPreferences.loadDevicePlaybackVolumePercent(): Int =
+    // The legacy key may contain a Sonos volume, so it must not initialize device playback.
+    getInt(PREF_DEVICE_PLAYBACK_VOLUME_PERCENT, DEFAULT_DEVICE_PLAYBACK_VOLUME_PERCENT).coerceIn(0, 100)
 
-private fun SharedPreferences.savePlaybackVolumePercent(volumePercent: Int) {
-    edit().putInt(PREF_PLAYBACK_VOLUME_PERCENT, volumePercent.coerceIn(0, 100)).apply()
+private fun SharedPreferences.saveDevicePlaybackVolumePercent(volumePercent: Int) {
+    edit().putInt(PREF_DEVICE_PLAYBACK_VOLUME_PERCENT, volumePercent.coerceIn(0, 100)).apply()
+}
+
+private fun SharedPreferences.loadSonosPlaybackVolumePercent(): Int =
+    getInt(
+        PREF_SONOS_PLAYBACK_VOLUME_PERCENT,
+        getInt(PREF_LEGACY_PLAYBACK_VOLUME_PERCENT, DEFAULT_SONOS_PLAYBACK_VOLUME_PERCENT)
+    ).coerceIn(0, 100)
+
+private fun SharedPreferences.saveSonosPlaybackVolumePercent(volumePercent: Int) {
+    edit().putInt(PREF_SONOS_PLAYBACK_VOLUME_PERCENT, volumePercent.coerceIn(0, 100)).apply()
 }
 
 private fun SharedPreferences.loadSonosDevice(): SonosDevice? {
@@ -556,7 +571,12 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     private val initialPreferences = userPreferencesStore.loadAudixaUserPreferences()
     private val initialSonosDevice = userPreferencesStore.loadSonosDevice()
     private val initialPlaybackOutput = userPreferencesStore.loadPlaybackOutput()
-    private val initialPlaybackVolumePercent = userPreferencesStore.loadPlaybackVolumePercent()
+    private val initialDevicePlaybackVolumePercent = userPreferencesStore.loadDevicePlaybackVolumePercent()
+    private val initialSonosPlaybackVolumePercent = userPreferencesStore.loadSonosPlaybackVolumePercent()
+    private val initialPlaybackVolumePercent = when (initialPlaybackOutput) {
+        PlaybackOutput.Device -> initialDevicePlaybackVolumePercent
+        PlaybackOutput.Sonos -> initialSonosPlaybackVolumePercent
+    }
     private val _uiState = MutableStateFlow(
         AudixaUiState(
             preferences = initialPreferences,
@@ -677,7 +697,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         observeSelectedWorkState()
         observeSelectedCreatorState()
         observePlayerFavoriteState()
-        player.volume = initialPlaybackVolumePercent.toFloat() / 100f
+        player.volume = initialDevicePlaybackVolumePercent.toFloat() / 100f
     }
 
     fun playTrackFile(file: File, track: TrackEntity, startAtMs: Long) {
@@ -686,6 +706,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         sonosControlDevice = null
         sonosCurrentUri = null
         sonosPlaybackJob?.cancel()
+        player.volume = userPreferencesStore.loadDevicePlaybackVolumePercent().toFloat() / 100f
         startPlaybackForegroundService()
         player.setMediaItem(playbackMediaItem(file, track), startAtMs.coerceAtLeast(0))
         player.prepare()
@@ -765,10 +786,15 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setPlaybackVolume(volumePercent: Int) {
         val clamped = volumePercent.coerceIn(0, 100)
-        userPreferencesStore.savePlaybackVolumePercent(clamped)
-        player.volume = clamped.toFloat() / 100f
+        val isSonosOutput = _uiState.value.playbackOutput == PlaybackOutput.Sonos || sonosActive
+        if (isSonosOutput) {
+            userPreferencesStore.saveSonosPlaybackVolumePercent(clamped)
+        } else {
+            userPreferencesStore.saveDevicePlaybackVolumePercent(clamped)
+            player.volume = clamped.toFloat() / 100f
+        }
         updateAppAndPlayer { it.copy(playbackVolumePercent = clamped, status = "音量: $clamped%") }
-        if (_uiState.value.playbackOutput == PlaybackOutput.Sonos || sonosActive) {
+        if (isSonosOutput) {
             val device = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice ?: _uiState.value.selectedSonosDevice
             if (device != null) {
                 viewModelScope.launch {
@@ -1262,10 +1288,12 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         val previousDevice = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice
         userPreferencesStore.saveSonosDevice(device)
         userPreferencesStore.savePlaybackOutput(PlaybackOutput.Sonos)
+        val sonosVolumePercent = userPreferencesStore.loadSonosPlaybackVolumePercent()
         updateAppAndPlayer {
             it.copy(
                 selectedSonosDevice = device,
                 playbackOutput = PlaybackOutput.Sonos,
+                playbackVolumePercent = sonosVolumePercent,
                 status = "Sonos出力: ${device.roomName}"
             )
         }
@@ -1277,9 +1305,14 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
     fun setPlaybackOutput(output: PlaybackOutput) {
         val previousOutput = _playerUiState.value.playbackOutput
         userPreferencesStore.savePlaybackOutput(output)
+        val volumePercent = when (output) {
+            PlaybackOutput.Device -> userPreferencesStore.loadDevicePlaybackVolumePercent()
+            PlaybackOutput.Sonos -> userPreferencesStore.loadSonosPlaybackVolumePercent()
+        }
         updateAppAndPlayer {
             it.copy(
                 playbackOutput = output,
+                playbackVolumePercent = volumePercent,
                 status = "出力: ${output.label}"
             )
         }
@@ -2186,7 +2219,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         }
         runCatching { sonosController.getVolume(coordinator) }
             .onSuccess { volume ->
-                userPreferencesStore.savePlaybackVolumePercent(volume)
+                userPreferencesStore.saveSonosPlaybackVolumePercent(volume)
                 updateAppAndPlayer { it.copy(playbackVolumePercent = volume) }
             }
             .onFailure { Log.w("AudixaSonos", "Could not read Sonos volume", it) }

@@ -5616,15 +5616,15 @@ public sealed partial class MainPage : Page
     {
         if (sender is Button { Tag: LibraryTrack track })
         {
-            PlayTrack(track);
+            PlayTrackFromTrack(track);
         }
     }
 
-    private void TrackRow_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    private void TrackRow_Tapped(object sender, TappedRoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: LibraryTrack track })
         {
-            PlayTrack(track);
+            PlayTrackFromTrack(track);
         }
     }
 
@@ -5710,9 +5710,24 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private void PlayTrack(LibraryTrack track)
+    private void PlayTrackFromTrack(LibraryTrack track)
     {
-        PlayQueue([track], 0);
+        var work = FindWorkForTrack(track);
+        if (work is null)
+        {
+            PlayQueue([track], 0);
+            return;
+        }
+
+        var startIndex = work.Tracks
+            .ToList()
+            .FindIndex(candidate => candidate.Id == track.Id);
+        if (startIndex < 0 || startIndex >= work.Tracks.Count)
+        {
+            return;
+        }
+
+        PlayQueue(work.Tracks.Skip(startIndex).ToList(), 0);
     }
 
     private void PlayQueue(List<LibraryTrack> tracks, int startIndex)
