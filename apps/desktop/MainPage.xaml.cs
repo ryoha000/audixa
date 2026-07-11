@@ -58,6 +58,7 @@ public sealed partial class MainPage : Page
     private int _playQueueIndex = -1;
     private bool _isSeekingPlayback;
     private bool _isUpdatingPlaybackUi;
+    private bool _isUpdatingVolumeUi;
     private int _playbackPersistenceTicks;
     private bool _isImportCdFlowActive;
     private bool _isWorkPaneOpen = true;
@@ -5893,10 +5894,28 @@ public sealed partial class MainPage : Page
         StopPlayback();
     }
 
-    private void MuteButton_Click(object sender, RoutedEventArgs e)
+    private void VolumeFlyout_Opened(object sender, object e)
+    {
+        UpdateVolumeUi();
+    }
+
+    private void VolumeMuteButton_Click(object sender, RoutedEventArgs e)
     {
         PlayerElement.MediaPlayer.IsMuted = !PlayerElement.MediaPlayer.IsMuted;
-        UpdatePlaybackUi();
+        UpdateVolumeUi();
+    }
+
+    private void VolumeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_isUpdatingVolumeUi || PlayerElement?.MediaPlayer is not { } player)
+        {
+            return;
+        }
+
+        var volume = Math.Clamp(e.NewValue, VolumeSlider.Minimum, VolumeSlider.Maximum);
+        player.Volume = volume / 100;
+        player.IsMuted = volume <= 0;
+        UpdateVolumeUi();
     }
 
     private void OpenNowPlayingWorkButton_Click(object sender, RoutedEventArgs e)
@@ -6035,7 +6054,35 @@ public sealed partial class MainPage : Page
         PreviousTrackButton.IsEnabled = _playQueueIndex > 0 || (_playQueueIndex == 0 && positionSeconds > 0);
         NextTrackButton.IsEnabled = _playQueueIndex >= 0 && _playQueueIndex + 1 < _playQueue.Count;
         OpenNowPlayingWorkButton.IsEnabled = _NowPlayingWork is not null;
-        MuteGlyph.Glyph = player.IsMuted ? "\uE74F" : "\uE767";
+        UpdateVolumeUi();
+    }
+
+    private void UpdateVolumeUi()
+    {
+        if (PlayerElement?.MediaPlayer is not { } player)
+        {
+            return;
+        }
+
+        var volumePercent = Math.Clamp((int)Math.Round(player.Volume * 100), 0, 100);
+        var isSilent = player.IsMuted || volumePercent == 0;
+        var glyph = isSilent ? "\uE74F" : "\uE767";
+
+        _isUpdatingVolumeUi = true;
+        try
+        {
+            VolumeSlider.Value = volumePercent;
+            VolumeValueText.Text = volumePercent.ToString(CultureInfo.InvariantCulture);
+            VolumeGlyph.Glyph = glyph;
+            VolumeFlyoutGlyph.Glyph = glyph;
+            ToolTipService.SetToolTip(
+                VolumeButton,
+                player.IsMuted ? $"音量: {volumePercent}%（ミュート）" : $"音量: {volumePercent}%");
+        }
+        finally
+        {
+            _isUpdatingVolumeUi = false;
+        }
     }
 
     private int CurrentPlaybackDurationSeconds()
