@@ -135,6 +135,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -551,6 +552,7 @@ private fun AudixaHomeContent(
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var detailWorkId by rememberSaveable { mutableStateOf<String?>(null) }
     var detailCreatorId by rememberSaveable { mutableStateOf<String?>(null) }
+    var libraryWorkPage by rememberSaveable { mutableStateOf(0) }
     var activeDialogName by rememberSaveable { mutableStateOf(ActiveDialog.None.name) }
     var actionWorkId by rememberSaveable { mutableStateOf<String?>(null) }
     var actionTrackId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -878,6 +880,8 @@ private fun AudixaHomeContent(
                 state = state,
                 contentPadding = innerPadding,
                 listState = libraryListState,
+                workPage = libraryWorkPage,
+                onWorkPageChanged = { libraryWorkPage = it },
                 onSetQuery = onSetQuery,
                 onToggleFilter = onToggleFilter,
                 onSelectWork = onSelectWork,
@@ -1549,6 +1553,8 @@ private fun LibraryScreen(
     state: AudixaUiState,
     contentPadding: PaddingValues,
     listState: LazyListState,
+    workPage: Int,
+    onWorkPageChanged: (Int) -> Unit,
     onSetQuery: (String) -> Unit,
     onToggleFilter: (LibraryFilter) -> Unit,
     onSelectWork: (String) -> Unit,
@@ -1708,6 +1714,8 @@ private fun LibraryScreen(
                     layoutPreset = state.libraryLayoutPreset,
                     densityMetrics = densityMetrics,
                     artworkDeltaDp = artworkDeltaDp,
+                    initialPage = workPage,
+                    onPageChanged = onWorkPageChanged,
                     onItemClick = onLibraryItemClick
                 )
             }
@@ -1952,6 +1960,8 @@ private fun WorkShelfPager(
     layoutPreset: LibraryLayoutPreset,
     densityMetrics: LibraryDensityMetrics,
     artworkDeltaDp: Int,
+    initialPage: Int,
+    onPageChanged: (Int) -> Unit,
     onItemClick: (LibraryItemUi) -> Unit
 ) {
     val rowCount = layoutPreset.workShelfRowCount()
@@ -1961,7 +1971,14 @@ private fun WorkShelfPager(
         items.chunked(pageSize)
     }
     if (pages.isEmpty()) return
-    val pagerState = rememberPagerState(pageCount = { pages.size })
+    val pagerState = rememberPagerState(
+        initialPage = initialPage.coerceIn(0, pages.lastIndex),
+        pageCount = { pages.size }
+    )
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }
+            .collect { page -> onPageChanged(page) }
+    }
     LaunchedEffect(pages.size) {
         if (pagerState.currentPage > pages.lastIndex) {
             pagerState.scrollToPage(pages.lastIndex)
