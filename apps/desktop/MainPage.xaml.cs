@@ -5620,9 +5620,9 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private void TrackRow_Tapped(object sender, TappedRoutedEventArgs e)
+    private void TrackList_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: LibraryTrack track })
+        if (e.ClickedItem is LibraryTrack track)
         {
             PlayTrackFromTrack(track);
         }

@@ -142,8 +142,7 @@
         <DataTemplate x:Key="TrackRowTemplate">
             <Grid
                 Height="32"
-                Padding="0"
-                Tapped="TrackRow_Tapped">
+                Padding="0">
                 <Grid.ContextFlyout>
                     <MenuFlyout>
                         <MenuFlyoutItem
@@ -951,11 +950,15 @@
 
                                 <ListView
                                     x:Name="LeftTrackList"
+                                    IsItemClickEnabled="True"
+                                    ItemClick="TrackList_ItemClick"
                                     ItemTemplate="{StaticResource TrackRowTemplate}"
                                     SelectionMode="Single" />
                                 <ListView
                                     x:Name="RightTrackList"
                                     Grid.Column="2"
+                                    IsItemClickEnabled="True"
+                                    ItemClick="TrackList_ItemClick"
                                     ItemTemplate="{StaticResource TrackRowTemplate}"
                                     SelectionMode="Single" />
                             </Grid>
