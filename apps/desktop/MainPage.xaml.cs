@@ -61,6 +61,7 @@ public sealed partial class MainPage : Page
     private bool _isUpdatingVolumeUi;
     private int _playbackPersistenceTicks;
     private bool _isImportCdFlowActive;
+    private bool _isWorkSelectionMode;
     private bool _isWorkPaneOpen = true;
     private PendingDeletedWork? _PendingDeletedWork;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _deleteUndoTimer;
@@ -252,6 +253,12 @@ public sealed partial class MainPage : Page
 
     private void RecentWorksView_ItemClick(object sender, ItemClickEventArgs e)
     {
+        if (_isWorkSelectionMode)
+        {
+            UpdateWorkSelectionToolbar();
+            return;
+        }
+
         if (e.ClickedItem is LibraryWork work)
         {
             SelectWork(work);
@@ -261,6 +268,10 @@ public sealed partial class MainPage : Page
     private void RecentWorksView_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         UpdateWorkTileSelectionVisuals();
+        if (_isWorkSelectionMode)
+        {
+            UpdateWorkSelectionToolbar();
+        }
     }
 
     private void RecentWorksView_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
@@ -292,6 +303,84 @@ public sealed partial class MainPage : Page
                 WorkContext(work),
                 showError: true);
         }
+    }
+
+    private void ToggleWorkSelectionButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isWorkSelectionMode)
+        {
+            ExitWorkSelectionMode();
+        }
+        else
+        {
+            EnterWorkSelectionMode();
+        }
+    }
+
+    private void CancelWorkSelectionButton_Click(object sender, RoutedEventArgs e)
+    {
+        ExitWorkSelectionMode();
+    }
+
+    private async void MergeSelectedWorksButton_Click(object sender, RoutedEventArgs e)
+    {
+        var selectedWorks = RecentWorksView.SelectedItems
+            .OfType<LibraryWork>()
+            .ToList();
+        if (selectedWorks.Count < 2)
+        {
+            await ShowMessageAsync("Workを結合できません", "Workを2件以上選択してください。");
+            return;
+        }
+
+        await RunUiOperationAsync(
+            "Merge selected Works",
+            () => ShowMergeSelectedWorksDialogAsync(selectedWorks),
+            new Dictionary<string, object?>
+            {
+                ["workCount"] = selectedWorks.Count,
+                ["workIds"] = string.Join(",", selectedWorks.Select(work => work.Id))
+            },
+            showError: true);
+    }
+
+    private void EnterWorkSelectionMode()
+    {
+        _isWorkSelectionMode = true;
+        RecentWorksView.SelectedItem = null;
+        RecentWorksView.SelectionMode = ListViewSelectionMode.Multiple;
+        SetWorkPaneOpen(isOpen: false);
+        UpdateWorkSelectionToolbar();
+        UpdateWorkTileSelectionVisuals();
+    }
+
+    private void ExitWorkSelectionMode()
+    {
+        RecentWorksView.SelectionMode = ListViewSelectionMode.Single;
+        RecentWorksView.SelectedItem = null;
+        _isWorkSelectionMode = false;
+        ToggleWorkSelectionButton.Content = "選択";
+        MergeSelectedWorksButton.Visibility = Visibility.Collapsed;
+        CancelWorkSelectionButton.Visibility = Visibility.Collapsed;
+        SelectedWorkCountText.Visibility = Visibility.Collapsed;
+        SetWorkPaneOpen(_SelectedWork is not null);
+        UpdateWorkTileSelectionVisuals();
+    }
+
+    private void UpdateWorkSelectionToolbar()
+    {
+        if (!_isWorkSelectionMode)
+        {
+            return;
+        }
+
+        var selectedCount = RecentWorksView.SelectedItems.Count;
+        ToggleWorkSelectionButton.Content = "選択中";
+        MergeSelectedWorksButton.Visibility = Visibility.Visible;
+        MergeSelectedWorksButton.IsEnabled = selectedCount >= 2;
+        CancelWorkSelectionButton.Visibility = Visibility.Visible;
+        SelectedWorkCountText.Text = $"{selectedCount}件選択";
+        SelectedWorkCountText.Visibility = Visibility.Visible;
     }
 
     private async void RipButton_Click(object sender, RoutedEventArgs e)
@@ -3822,6 +3911,13 @@ public sealed partial class MainPage : Page
         EmptyLibraryPanel.Visibility = isEmptyLibrary ? Visibility.Visible : Visibility.Collapsed;
         UpdateLibraryDensityLayout();
 
+        if (_isWorkSelectionMode)
+        {
+            UpdateWorkSelectionToolbar();
+            UpdateWorkTileSelectionVisuals();
+            return;
+        }
+
         if (SelectedWork is not null && _visibleWorks.Contains(SelectedWork))
         {
             RecentWorksView.SelectedItem = SelectedWork;
@@ -4236,7 +4332,9 @@ public sealed partial class MainPage : Page
 
     private void UpdateWorkTileSelectionVisual(GridViewItem container, LibraryWork work)
     {
-        var isSelected = ReferenceEquals(work, _SelectedWork);
+        var isSelected = _isWorkSelectionMode
+            ? RecentWorksView.SelectedItems.Contains(work)
+            : ReferenceEquals(work, _SelectedWork);
         container.BorderBrush = isSelected
             ? GetThemeBrush("AccentFillColorDefaultBrush", Color.FromArgb(255, 76, 194, 255))
             : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
@@ -5050,6 +5148,170 @@ public sealed partial class MainPage : Page
         row.Children.Add(titleText);
 
         return row;
+    }
+
+    private async Task ShowMergeSelectedWorksDialogAsync(IReadOnlyList<LibraryWork> selectedWorks)
+    {
+        if (selectedWorks.Count < 2)
+        {
+            await ShowMessageAsync("Workを結合できません", "Workを2件以上選択してください。");
+            return;
+        }
+
+        var orderedWorks = selectedWorks
+            .OrderBy(work => work.ImportedAt)
+            .ThenBy(work => _works.IndexOf(work))
+            .ToList();
+        var target = orderedWorks[0];
+        var content = new StackPanel
+        {
+            Spacing = 12
+        };
+        content.Children.Add(new TextBlock
+        {
+            Text = $"{orderedWorks.Count}件のWorkを1件に結合します。代表Workには最初に取り込まれたWorkを使用します。曲番号が重複する場合は結合できません。",
+            TextWrapping = TextWrapping.WrapWholeWords
+        });
+
+        foreach (var work in orderedWorks)
+        {
+            var candidateContent = new StackPanel
+            {
+                Spacing = 2
+            };
+            candidateContent.Children.Add(new TextBlock
+            {
+                Text = ReferenceEquals(work, target) ? $"代表: {work.WorkTitle}" : work.WorkTitle,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            candidateContent.Children.Add(new TextBlock
+            {
+                Text = CreateMergeWorkSummary(work),
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                TextWrapping = TextWrapping.WrapWholeWords
+            });
+            content.Children.Add(candidateContent);
+        }
+
+        var result = await ShowAppDialogAsync(
+            "選択したWorkを結合",
+            new ScrollViewer
+            {
+                MaxHeight = Math.Min(Math.Max(ActualHeight - 220, 360), 620),
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = content
+            },
+            "統合する",
+            "",
+            "キャンセル",
+            620);
+        if (result != AppDialogResult.Primary)
+        {
+            return;
+        }
+
+        await MergeWorksAsync(target, orderedWorks.Skip(1).ToList());
+    }
+
+    private static string CreateMergeWorkSummary(LibraryWork work)
+    {
+        var discSummary = work.Tracks
+            .GroupBy(track => track.DiscNumber)
+            .OrderBy(group => group.Key)
+            .Select(group => $"DISC {group.Key}: {group.Count()}曲 / {FormatDurationText(group.Sum(track => track.DurationSeconds))}");
+        return $"{string.Join(" · ", discSummary)} · {work.CreatorLine} · {work.ImportedAt:yyyy/MM/dd HH:mm}";
+    }
+
+    private async Task MergeWorksAsync(LibraryWork target, IReadOnlyList<LibraryWork> sources)
+    {
+        var sourceList = sources
+            .Where(work => !ReferenceEquals(work, target))
+            .DistinctBy(work => work.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (sourceList.Count == 0)
+        {
+            return;
+        }
+
+        if (_isWorkSelectionMode)
+        {
+            ExitWorkSelectionMode();
+        }
+
+        var selectedWorks = sourceList.Append(target).ToHashSet();
+        if (_NowPlayingWork is not null && selectedWorks.Contains(_NowPlayingWork))
+        {
+            await ShowMessageAsync("結合できません", "再生中のWorkは停止してから結合してください。");
+            return;
+        }
+
+        var originalWorks = _works.ToList();
+        var merged = WorkMergeService.CreateMergedWork(target, sourceList);
+        var targetIndex = _works.IndexOf(target);
+        if (targetIndex < 0)
+        {
+            return;
+        }
+
+        var librarySaved = false;
+        try
+        {
+            _works[targetIndex] = merged;
+            foreach (var source in sourceList)
+            {
+                _works.Remove(source);
+            }
+
+            await _libraryStore.SaveAsync(_works);
+            librarySaved = true;
+
+            foreach (var source in sourceList)
+            {
+                await _libraryStore.MarkWorkDeletedAsync(source.Id);
+            }
+
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
+            UpdateLibrarySummary();
+            SelectWork(merged);
+            SetStatus($"{sourceList.Count + 1}件のWorkを結合しました");
+            AppLog.Info("Works merged", new Dictionary<string, object?>
+            {
+                ["targetWorkId"] = target.Id,
+                ["sourceWorkIds"] = string.Join(",", sourceList.Select(work => work.Id)),
+                ["workTitle"] = merged.WorkTitle,
+                ["trackCount"] = merged.Tracks.Count,
+                ["discCount"] = merged.Tracks.Select(track => track.DiscNumber).Distinct().Count()
+            });
+        }
+        catch (Exception ex)
+        {
+            if (!librarySaved)
+            {
+                _works.Clear();
+                foreach (var work in originalWorks)
+                {
+                    _works.Add(work);
+                }
+
+                ApplyLibraryFilters(selectFirstIfNeeded: false);
+                UpdateLibrarySummary();
+                SelectWork(target);
+            }
+
+            AppLog.Error("Works merge failed", ex, new Dictionary<string, object?>
+            {
+                ["targetWorkId"] = target.Id,
+                ["sourceWorkIds"] = string.Join(",", sourceList.Select(work => work.Id)),
+                ["workTitle"] = target.WorkTitle,
+                ["librarySaved"] = librarySaved
+            });
+            await ShowErrorAsync(
+                librarySaved ? "Workを結合しましたが削除同期の記録に失敗しました" : "Workを結合できませんでした",
+                ex.Message);
+        }
     }
 
     private async Task ShowWorkMetadataEditorAsync(LibraryWork work)

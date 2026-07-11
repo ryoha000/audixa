@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Audixa.Desktop.Models;
 using Audixa.Desktop.Services;
 
 Environment.SetEnvironmentVariable(
@@ -22,6 +23,8 @@ var tests = new (string Name, Func<Task> Body)[]
     ("Cover Art Archive service downloads preferred cover bytes", CoverArtServiceDownloadsPreferredCoverBytes),
     ("Local file import keeps source titles and folder indexed import labels", () => RunSync(LocalFileImportKeepsSourceTitlesAndFolderIndexedImportLabels)),
     ("Local file import uses source folder for root files", () => RunSync(LocalFileImportUsesSourceFolderForRootFiles)),
+    ("Work merge combines tracks in disc and track order", () => RunSync(WorkMergeCombinesTracksInDiscAndTrackOrder)),
+    ("Work merge rejects duplicate disc track positions", () => RunSync(WorkMergeRejectsDuplicateDiscTrackPositions)),
     ("Store import classifier recognizes DLsite work URLs", () => RunSync(StoreImportClassifierRecognizesDlsiteWorkUrls)),
     ("Store import classifier recognizes DMM work URLs", () => RunSync(StoreImportClassifierRecognizesDmmWorkUrls)),
     ("DLsite audio export parser maps synthetic works to library metadata", () => RunSync(DlsiteAudioExportParserMapsSyntheticWorksToLibraryMetadata)),
@@ -671,6 +674,71 @@ static void LocalFileImportUsesSourceFolderForRootFiles()
     AssertEqual(2, plan[1].TrackNumber);
     AssertEqual("02_second", plan[1].Title);
     AssertEqual("Single Work_02", plan[1].ImportTitle);
+}
+
+static void WorkMergeCombinesTracksInDiscAndTrackOrder()
+{
+    var target = new LibraryWork
+    {
+        Id = "work_target",
+        WorkTitle = "Test soundtrack",
+        SourceKind = "cd",
+        CreatorName = "Test creator",
+        Creators = [new LibraryCreator { Id = "creator_test", Name = "Test creator" }],
+        Tracks =
+        [
+            new LibraryTrack { Id = "track_disc1_02", DiscNumber = 1, TrackNumber = 2, Title = "D1-02" },
+            new LibraryTrack { Id = "track_disc1_01", DiscNumber = 1, TrackNumber = 1, Title = "D1-01" }
+        ]
+    };
+    var source = new LibraryWork
+    {
+        Id = "work_source",
+        WorkTitle = "Test soundtrack",
+        SourceKind = "cd",
+        CreatorName = "Test creator",
+        Creators = [new LibraryCreator { Id = "creator_test", Name = "Test creator" }],
+        Tracks =
+        [
+            new LibraryTrack { Id = "track_disc2_01", DiscNumber = 2, TrackNumber = 1, Title = "D2-01" }
+        ]
+    };
+
+    var merged = WorkMergeService.CreateMergedWork(target, [source]);
+
+    AssertEqual("work_target", merged.Id);
+    AssertEqual(3, merged.Tracks.Count);
+    AssertEqual("track_disc1_01", merged.Tracks[0].Id);
+    AssertEqual("track_disc1_02", merged.Tracks[1].Id);
+    AssertEqual("track_disc2_01", merged.Tracks[2].Id);
+    AssertEqual(2, merged.Tracks.Select(track => track.DiscNumber).Distinct().Count());
+}
+
+static void WorkMergeRejectsDuplicateDiscTrackPositions()
+{
+    var target = new LibraryWork
+    {
+        Id = "work_target",
+        WorkTitle = "Test soundtrack",
+        Tracks = [new LibraryTrack { Id = "track_a", DiscNumber = 1, TrackNumber = 1 }]
+    };
+    var source = new LibraryWork
+    {
+        Id = "work_source",
+        WorkTitle = "Test soundtrack",
+        Tracks = [new LibraryTrack { Id = "track_b", DiscNumber = 1, TrackNumber = 1 }]
+    };
+
+    try
+    {
+        WorkMergeService.CreateMergedWork(target, [source]);
+    }
+    catch (InvalidOperationException ex) when (ex.Message.Contains("DISC 1-01", StringComparison.Ordinal))
+    {
+        return;
+    }
+
+    throw new InvalidOperationException("Expected duplicate disc track positions to be rejected.");
 }
 
 static void StoreImportClassifierRecognizesDlsiteWorkUrls()

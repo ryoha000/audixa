@@ -18,5 +18,6 @@
     <Compile Include="..\desktop\Models\LibraryModels.cs" Link="Models\LibraryModels.cs" />
     <Compile Include="..\desktop\Services\StoreAudioImportClassifier.cs" Link="Services\StoreAudioImportClassifier.cs" />
     <Compile Include="..\desktop\Services\StoreImportService.cs" Link="Services\StoreImportService.cs" />
+    <Compile Include="..\desktop\Services\WorkMergeService.cs" Link="Services\WorkMergeService.cs" />
   </ItemGroup>
 </Project>

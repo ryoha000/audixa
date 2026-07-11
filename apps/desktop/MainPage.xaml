@@ -459,6 +459,37 @@
                             Visibility="Collapsed">
                             <FontIcon FontSize="13" Glyph="&#xE711;" />
                         </Button>
+                        <Button
+                            x:Name="ToggleWorkSelectionButton"
+                            Height="32"
+                            Padding="8,0"
+                            Click="ToggleWorkSelectionButton_Click"
+                            Content="選択"
+                            ToolTipService.ToolTip="Workを選択" />
+                        <Button
+                            x:Name="MergeSelectedWorksButton"
+                            Height="32"
+                            Padding="8,0"
+                            Click="MergeSelectedWorksButton_Click"
+                            Content="結合"
+                            IsEnabled="False"
+                            ToolTipService.ToolTip="選択したWorkを結合"
+                            Visibility="Collapsed" />
+                        <Button
+                            x:Name="CancelWorkSelectionButton"
+                            Height="32"
+                            Padding="8,0"
+                            Click="CancelWorkSelectionButton_Click"
+                            Content="キャンセル"
+                            ToolTipService.ToolTip="選択をキャンセル"
+                            Visibility="Collapsed" />
+                        <TextBlock
+                            x:Name="SelectedWorkCountText"
+                            VerticalAlignment="Center"
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="0件"
+                            Visibility="Collapsed" />
                         <TextBlock
                             x:Name="SearchResultText"
                             VerticalAlignment="Center"
