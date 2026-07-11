@@ -118,6 +118,9 @@
                             </StackPanel>
                         </Grid>
                         <Image
+                            x:Name="WorkTileCoverImage"
+                            DataContextChanged="WorkTileCoverImage_DataContextChanged"
+                            Loaded="WorkTileCoverImage_Loaded"
                             Source="{Binding CoverAssetUri}"
                             Stretch="UniformToFill" />
                     </Grid>

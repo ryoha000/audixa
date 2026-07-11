@@ -18,6 +18,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
+using Windows.Graphics.Imaging;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage;
@@ -286,6 +287,27 @@ public sealed partial class MainPage : Page
         {
             UpdateWorkTileSelectionVisual(container, work);
         }
+    }
+
+    private void WorkTileCoverImage_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Image image && image.DataContext is LibraryWork work)
+        {
+            RefreshWorkTileCoverImage(image, work);
+        }
+    }
+
+    private void WorkTileCoverImage_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        if (sender is Image image && image.DataContext is LibraryWork work)
+        {
+            RefreshWorkTileCoverImage(image, work);
+        }
+    }
+
+    private void RefreshWorkTileCoverImage(Image image, LibraryWork work)
+    {
+        image.Source = CreateBitmapImage(work.CoverAssetPath);
     }
 
     private void CloseWorkPaneButton_Click(object sender, RoutedEventArgs e)
@@ -4429,6 +4451,7 @@ public sealed partial class MainPage : Page
     {
         CoverArtImage? selectedCoverArt = null;
         DiscMetadata? selectedMetadata = null;
+        var clipboardRequested = false;
         var metadataOptions = new ObservableCollection<MetadataOption>(CreateMetadataOptions([]));
         var searchBox = new TextBox
         {
@@ -4484,6 +4507,12 @@ public sealed partial class MainPage : Page
             IsChecked = true,
             Margin = new Thickness(0, 2, 0, 0)
         };
+        var clipboardButton = new Button
+        {
+            Content = "クリップボードから貼り付け",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        ToolTipService.SetToolTip(clipboardButton, "クリップボードにある画像をカバーとして設定");
         ContentDialog? dialog = null;
         var dialogIsOpen = false;
         var suppressMetadataSelectionChanged = false;
@@ -4711,6 +4740,9 @@ public sealed partial class MainPage : Page
         Grid.SetRow(applyMetadataCheckBox, 3);
         coverPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         coverPanel.Children.Add(applyMetadataCheckBox);
+        Grid.SetRow(clipboardButton, 4);
+        coverPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        coverPanel.Children.Add(clipboardButton);
         Grid.SetColumn(coverPanel, 1);
         mainGrid.Children.Add(coverPanel);
         content.Children.Add(mainGrid);
@@ -4749,8 +4781,19 @@ public sealed partial class MainPage : Page
         {
             dialogIsOpen = false;
         };
+        clipboardButton.Click += (_, _) =>
+        {
+            clipboardRequested = true;
+            dialog?.Hide();
+        };
 
         var result = await dialog.ShowAsync();
+        if (clipboardRequested)
+        {
+            await ChangeWorkCoverImageFromClipboardAsync(work);
+            return;
+        }
+
         if (result == ContentDialogResult.Secondary)
         {
             await ChangeWorkCoverImageFromLocalFileAsync(work);
@@ -4783,6 +4826,79 @@ public sealed partial class MainPage : Page
         }
 
         await SaveWorkCoverImageFromPathAsync(work, file.Path);
+    }
+
+    private async Task ChangeWorkCoverImageFromClipboardAsync(LibraryWork work)
+    {
+        var clipboard = Clipboard.GetContent();
+        if (!clipboard.Contains(StandardDataFormats.Bitmap))
+        {
+            await ShowMessageAsync(
+                "カバー画像を貼り付けられません",
+                "クリップボードに画像がありません。画像をコピーしてからもう一度実行してください。");
+            return;
+        }
+
+        string? tempDirectory = null;
+        try
+        {
+            SetStatus("クリップボード画像を読み込み中");
+            var bitmapReference = await clipboard.GetBitmapAsync();
+            if (bitmapReference is null)
+            {
+                throw new InvalidOperationException("クリップボードの画像を読み込めませんでした。");
+            }
+
+            tempDirectory = Path.Combine(Path.GetTempPath(), "Audixa", "cover-edit", Guid.NewGuid().ToString("n"));
+            Directory.CreateDirectory(tempDirectory);
+            var sourcePath = Path.Combine(tempDirectory, "clipboard.png");
+
+            BitmapDecoder decoder;
+            Windows.Graphics.Imaging.PixelDataProvider pixelData;
+            using (var inputStream = await bitmapReference.OpenReadAsync())
+            {
+                decoder = await BitmapDecoder.CreateAsync(inputStream);
+                pixelData = await decoder.GetPixelDataAsync();
+            }
+
+            var tempFolder = await StorageFolder.GetFolderFromPathAsync(tempDirectory);
+            var outputFile = await tempFolder.CreateFileAsync(
+                Path.GetFileName(sourcePath),
+                CreationCollisionOption.ReplaceExisting);
+            using (var outputStream = await outputFile.OpenAsync(FileAccessMode.ReadWrite))
+            {
+                var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, outputStream);
+                encoder.SetPixelData(
+                    decoder.BitmapPixelFormat,
+                    decoder.BitmapAlphaMode,
+                    decoder.PixelWidth,
+                    decoder.PixelHeight,
+                    decoder.DpiX,
+                    decoder.DpiY,
+                    pixelData.DetachPixelData());
+                await encoder.FlushAsync();
+            }
+
+            await SaveWorkCoverImageFromPathAsync(work, sourcePath);
+        }
+        finally
+        {
+            if (tempDirectory is not null && Directory.Exists(tempDirectory))
+            {
+                try
+                {
+                    Directory.Delete(tempDirectory, recursive: true);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("Failed to delete clipboard cover edit temp directory", ex, new Dictionary<string, object?>
+                    {
+                        ["workId"] = work.Id,
+                        ["tempDirectory"] = tempDirectory
+                    });
+                }
+            }
+        }
     }
 
     private async Task ChangeWorkCoverImageFromCandidateAsync(
