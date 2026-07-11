@@ -20,6 +20,7 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Media.Core;
 using Windows.Media.Playback;
+using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.System;
 using Windows.UI;
@@ -36,6 +37,9 @@ public sealed partial class MainPage : Page
     private static readonly Encoding StoreImportTextEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
     private const double TrackTitleLayoutPadding = 8;
     private const double TrackTitleScrollSpeedPixelsPerSecond = 52;
+    private const string PlaybackVolumePercentSettingKey = "desktop.playbackVolumePercent";
+    private const string PlaybackMutedSettingKey = "desktop.playbackMuted";
+    private const int DefaultPlaybackVolumePercent = 100;
 
     private readonly LibraryStore _libraryStore = new();
     private readonly CdRippingService _cdRippingService = new();
@@ -112,6 +116,8 @@ public sealed partial class MainPage : Page
         _cloudSyncService = new CloudSyncService(_libraryStore);
 
         var mediaPlayer = new MediaPlayer();
+        mediaPlayer.Volume = LoadPlaybackVolumePercent() / 100d;
+        mediaPlayer.IsMuted = LoadPlaybackMuted();
         mediaPlayer.MediaEnded += MediaPlayer_MediaEnded;
         PlayerElement.SetMediaPlayer(mediaPlayer);
 
@@ -6163,7 +6169,9 @@ public sealed partial class MainPage : Page
 
     private void VolumeMuteButton_Click(object sender, RoutedEventArgs e)
     {
-        PlayerElement.MediaPlayer.IsMuted = !PlayerElement.MediaPlayer.IsMuted;
+        var player = PlayerElement.MediaPlayer;
+        player.IsMuted = !player.IsMuted;
+        SavePlaybackVolumeSettings(player);
         UpdateVolumeUi();
     }
 
@@ -6177,7 +6185,84 @@ public sealed partial class MainPage : Page
         var volume = Math.Clamp(e.NewValue, VolumeSlider.Minimum, VolumeSlider.Maximum);
         player.Volume = volume / 100;
         player.IsMuted = volume <= 0;
+        SavePlaybackVolumeSettings(player);
         UpdateVolumeUi();
+    }
+
+    private static int LoadPlaybackVolumePercent()
+    {
+        try
+        {
+            var settings = ApplicationData.Current.LocalSettings.Values;
+            if (!settings.TryGetValue(PlaybackVolumePercentSettingKey, out var value) || value is null)
+            {
+                return DefaultPlaybackVolumePercent;
+            }
+
+            if (value is int percent)
+            {
+                return Math.Clamp(percent, 0, 100);
+            }
+
+            throw new InvalidOperationException(
+                $"保存された音量設定の型が不正です: {value.GetType().FullName}");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("Playback volume setting load failed", ex, new Dictionary<string, object?>
+            {
+                ["settingKey"] = PlaybackVolumePercentSettingKey
+            });
+            return DefaultPlaybackVolumePercent;
+        }
+    }
+
+    private static bool LoadPlaybackMuted()
+    {
+        try
+        {
+            var settings = ApplicationData.Current.LocalSettings.Values;
+            if (!settings.TryGetValue(PlaybackMutedSettingKey, out var value) || value is null)
+            {
+                return false;
+            }
+
+            if (value is bool isMuted)
+            {
+                return isMuted;
+            }
+
+            throw new InvalidOperationException(
+                $"保存されたミュート設定の型が不正です: {value.GetType().FullName}");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("Playback mute setting load failed", ex, new Dictionary<string, object?>
+            {
+                ["settingKey"] = PlaybackMutedSettingKey
+            });
+            return false;
+        }
+    }
+
+    private static void SavePlaybackVolumeSettings(MediaPlayer player)
+    {
+        var volumePercent = Math.Clamp((int)Math.Round(player.Volume * 100), 0, 100);
+        try
+        {
+            var settings = ApplicationData.Current.LocalSettings.Values;
+            settings[PlaybackVolumePercentSettingKey] = volumePercent;
+            settings[PlaybackMutedSettingKey] = player.IsMuted;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Playback volume settings save failed", ex, new Dictionary<string, object?>
+            {
+                ["settingKeys"] = $"{PlaybackVolumePercentSettingKey},{PlaybackMutedSettingKey}",
+                ["volumePercent"] = volumePercent,
+                ["isMuted"] = player.IsMuted
+            });
+        }
     }
 
     private void OpenNowPlayingWorkButton_Click(object sender, RoutedEventArgs e)
