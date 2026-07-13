@@ -156,7 +156,7 @@ interface CatalogDao {
         FROM tracks
         INNER JOIN works ON works.id = tracks.workId
         LEFT JOIN playback_states ON playback_states.trackId = tracks.id
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.discNumber, tracks.trackIndex, tracks.id
         """
     )
     suspend fun getTrackLibraryRows(): List<TrackLibraryRow>
@@ -184,7 +184,7 @@ interface CatalogDao {
         FROM tracks
         INNER JOIN works ON works.id = tracks.workId
         LEFT JOIN playback_states ON playback_states.trackId = tracks.id
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.discNumber, tracks.trackIndex, tracks.id
         """
     )
     fun observeTrackLibraryRows(): Flow<List<TrackLibraryRow>>
@@ -366,7 +366,7 @@ interface CatalogDao {
         INNER JOIN work_creators ON work_creators.workId = works.id
         LEFT JOIN playback_states ON playback_states.trackId = tracks.id
         WHERE work_creators.creatorId = :creatorId
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.discNumber, tracks.trackIndex, tracks.id
         """
     )
     suspend fun getCreatorTrackRows(creatorId: String): List<TrackLibraryRow>
@@ -396,7 +396,7 @@ interface CatalogDao {
         INNER JOIN work_creators ON work_creators.workId = works.id
         LEFT JOIN playback_states ON playback_states.trackId = tracks.id
         WHERE work_creators.creatorId = :creatorId
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.trackIndex
+        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.discNumber, tracks.trackIndex, tracks.id
         """
     )
     fun observeCreatorTrackRows(creatorId: String): Flow<List<TrackLibraryRow>>
@@ -423,10 +423,10 @@ interface CatalogDao {
     )
     fun observeWorkCreators(workId: String): Flow<List<CreatorEntity>>
 
-    @Query("SELECT * FROM tracks WHERE workId = :workId ORDER BY trackIndex")
+    @Query("SELECT * FROM tracks WHERE workId = :workId ORDER BY discNumber, trackIndex, id")
     suspend fun getTracks(workId: String): List<TrackEntity>
 
-    @Query("SELECT * FROM tracks WHERE workId = :workId ORDER BY trackIndex")
+    @Query("SELECT * FROM tracks WHERE workId = :workId ORDER BY discNumber, trackIndex, id")
     fun observeTracks(workId: String): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM assets WHERE workId = :workId ORDER BY id")
@@ -736,7 +736,7 @@ suspend fun AudixaDatabase.applySyncChanges(response: SyncChangesResponse, start
                 id = it.id,
                 workId = it.workId,
                 discNumber = it.discNumber,
-                trackIndex = it.trackNumber,
+                trackNumber = it.trackNumber,
                 title = it.title,
                 durationMs = it.durationMs,
                 audioAssetId = it.audioAssetId
@@ -810,7 +810,7 @@ suspend fun AudixaDatabase.replaceWork(work: Work) {
                 id = it.id,
                 workId = work.id,
                 discNumber = it.discNumber,
-                trackIndex = it.trackNumber,
+                trackNumber = it.trackNumber,
                 title = it.title,
                 durationMs = it.durationMs,
                 audioAssetId = it.audioAssetId

@@ -1362,16 +1362,7 @@ class CatalogRepository(
             originalTitle = work.originalTitle,
             kind = work.kind,
             creators = creators,
-            tracks = tracks.map {
-                Track(
-                    id = it.id,
-                    discNumber = it.discNumber,
-                    trackNumber = it.trackIndex,
-                    title = it.title,
-                    durationMs = it.durationMs,
-                    audioAssetId = it.audioAssetId
-                )
-            },
+            tracks = tracks.map(TrackEntity::toContractTrack),
             assets = assets.map {
                 Asset(
                     id = it.id,

@@ -336,7 +336,8 @@ data class CreatorEditUi(
 
 data class TrackEditUi(
     val id: String,
-    val index: Int,
+    val discNumber: Int,
+    val trackNumber: Int,
     val title: String,
     val durationMs: Long
 )
@@ -1802,7 +1803,13 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                         tagsText = work.tags,
                         coverImageUri = null,
                         tracks = state.tracks.map { trackUi ->
-                            TrackEditUi(trackUi.track.id, trackUi.track.trackIndex, trackUi.track.title, trackUi.track.durationMs)
+                            TrackEditUi(
+                                id = trackUi.track.id,
+                                discNumber = trackUi.track.discNumber,
+                                trackNumber = trackUi.track.trackNumber,
+                                title = trackUi.track.title,
+                                durationMs = trackUi.track.durationMs
+                            )
                         },
                         searchKeyword = work.title
                     ),
@@ -1882,7 +1889,13 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 val candidates = repository.searchMetadata(
                     keyword,
                     draft.tracks.size,
-                    draft.tracks.sortedBy { it.index }.map { (it.durationMs / 1000).toInt() }
+                    draft.tracks
+                        .sortedWith(
+                            compareBy<TrackEditUi> { it.discNumber }
+                                .thenBy { it.trackNumber }
+                                .thenBy { it.id }
+                        )
+                        .map { (it.durationMs / 1000).toInt() }
                 )
                 _uiState.update {
                     it.copy(
@@ -1921,7 +1934,7 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
                 tagsText = candidate.tags.joinToString(", "),
                 coverImageUri = candidate.coverImages.firstOrNull { it.isFront }?.imageUri ?: candidate.coverImages.firstOrNull()?.imageUri,
                 tracks = draft.tracks.map { track ->
-                    candidateTracks[track.index]?.let { track.copy(title = it.title) } ?: track
+                    candidateTracks[track.trackNumber]?.let { track.copy(title = it.title) } ?: track
                 }
             ))
         }

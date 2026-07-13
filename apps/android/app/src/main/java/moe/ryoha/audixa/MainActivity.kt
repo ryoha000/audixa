@@ -2838,7 +2838,12 @@ private fun WorkEditTrackListSection(
                 Text("編集", color = AudixaTeal, style = MaterialTheme.typography.labelLarge)
             }
         }
-        tracks.sortedBy { it.index }.forEach { track ->
+        val showDiscNumber = tracks.map { it.discNumber }.distinct().size > 1
+        tracks.sortedWith(
+            compareBy<TrackEditUi> { it.discNumber }
+                .thenBy { it.trackNumber }
+                .thenBy { it.id }
+        ).forEach { track ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2846,7 +2851,12 @@ private fun WorkEditTrackListSection(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(track.index.toString().padStart(2, '0'), color = AudixaInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(34.dp))
+                Text(
+                    formatTrackNumber(track.discNumber, track.trackNumber, showDiscNumber),
+                    color = AudixaInk,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.width(if (showDiscNumber) 72.dp else 34.dp)
+                )
                 Text(track.title, color = AudixaInk, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(formatDuration(track.durationMs), color = AudixaMuted, style = MaterialTheme.typography.bodyMedium)
             }
@@ -2870,7 +2880,15 @@ private fun WorkEditTrackTitlesSheet(
                 .heightIn(max = 460.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(draft.tracks.sortedBy { it.index }, key = { it.id }) { track ->
+            val showDiscNumber = draft.tracks.map { it.discNumber }.distinct().size > 1
+            items(
+                draft.tracks.sortedWith(
+                    compareBy<TrackEditUi> { it.discNumber }
+                        .thenBy { it.trackNumber }
+                        .thenBy { it.id }
+                ),
+                key = { it.id }
+            ) { track ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2878,7 +2896,12 @@ private fun WorkEditTrackTitlesSheet(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(track.index.toString(), color = AudixaInk, style = MaterialTheme.typography.titleMedium, modifier = Modifier.width(24.dp))
+                    Text(
+                        formatTrackNumber(track.discNumber, track.trackNumber, showDiscNumber),
+                        color = AudixaInk,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.width(if (showDiscNumber) 72.dp else 24.dp)
+                    )
                     EditTextField(
                         value = track.title,
                         onValueChange = { onSetTrackTitle(track.id, it) },
@@ -3832,10 +3855,13 @@ private fun WorkDetailScreen(
                     }
                 }
             } else {
-                items(tracks, key = { it.id }) { track ->
+                val orderedTracks = tracks.sortedByCatalogPosition()
+                val showDiscNumber = orderedTracks.hasMultipleDiscs()
+                items(orderedTracks, key = { it.id }) { track ->
                     val isCurrentTrack = track.id == state.nowPlayingTrackId
                     WorkDetailTrackRow(
                         track = track,
+                        showDiscNumber = showDiscNumber,
                         enabled = canPlay,
                         isCurrentTrack = isCurrentTrack,
                         isPlaying = isCurrentTrack && state.isPlaying,
@@ -3851,6 +3877,7 @@ private fun WorkDetailScreen(
 @Composable
 private fun WorkDetailTrackRow(
     track: TrackEntity,
+    showDiscNumber: Boolean,
     enabled: Boolean,
     isCurrentTrack: Boolean,
     isPlaying: Boolean,
@@ -3870,8 +3897,8 @@ private fun WorkDetailTrackRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            "${track.trackIndex}.",
-            modifier = Modifier.width(30.dp),
+            "${formatTrackNumber(track.discNumber, track.trackNumber, showDiscNumber)}.",
+            modifier = Modifier.width(if (showDiscNumber) 76.dp else 30.dp),
             color = if (enabled) AudixaMuted else AudixaMuted.copy(alpha = 0.55f),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
@@ -6768,7 +6795,7 @@ fun AudixaHomePreview() {
         id = "track_1",
         workId = work.id,
         discNumber = 1,
-        trackIndex = 1,
+        trackNumber = 1,
         title = "第2話 まっさらな私たち",
         durationMs = 2_412_000,
         audioAssetId = "asset_1"
@@ -6903,7 +6930,7 @@ private fun previewTrack(
         id = id,
         workId = work.id,
         discNumber = 1,
-        trackIndex = index,
+        trackNumber = index,
         title = title,
         durationMs = 1_842_000,
         audioAssetId = "preview_asset_$index"

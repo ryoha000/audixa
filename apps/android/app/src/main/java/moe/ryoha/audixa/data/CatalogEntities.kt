@@ -1,7 +1,8 @@
 package moe.ryoha.audixa.data
 
-import androidx.room.Entity
+import androidx.room.ColumnInfo
 import androidx.room.DatabaseView
+import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -61,11 +62,21 @@ data class TrackEntity(
     @PrimaryKey val id: String,
     val workId: String,
     val discNumber: Int,
-    val trackIndex: Int,
+    @ColumnInfo(name = "trackIndex") val trackNumber: Int,
     val title: String,
     val durationMs: Long,
     val audioAssetId: String
 )
+
+internal fun TrackEntity.toContractTrack(): Track =
+    Track(
+        id = id,
+        discNumber = discNumber,
+        trackNumber = trackNumber,
+        title = title,
+        durationMs = durationMs,
+        audioAssetId = audioAssetId
+    )
 
 @Entity(tableName = "creators")
 data class CreatorEntity(

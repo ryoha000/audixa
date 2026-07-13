@@ -1,6 +1,7 @@
 package moe.ryoha.audixa
 
 import moe.ryoha.audixa.data.TrackEntity
+import moe.ryoha.audixa.data.toContractTrack
 import moe.ryoha.audixa.sonos.SonosAudioCompatibility
 import moe.ryoha.audixa.sonos.SonosTransportState
 import moe.ryoha.audixa.sonos.shouldAdvanceSonosQueue
@@ -12,6 +13,35 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class ExampleUnitTest {
+    @Test
+    fun trackOrdering_sortsByDiscThenTrackAndId() {
+        val tracks = listOf(
+            track("d2t1", discNumber = 2, trackNumber = 1),
+            track("d1t2", discNumber = 1, trackNumber = 2),
+            track("d1t1", discNumber = 1, trackNumber = 1),
+            track("d2t1b", discNumber = 2, trackNumber = 1)
+        )
+
+        assertEquals(
+            listOf("d1t1", "d1t2", "d2t1", "d2t1b"),
+            tracks.sortedByCatalogPosition().map { it.id }
+        )
+    }
+
+    @Test
+    fun trackNumberFormat_includesDiscWhenWorkHasMultipleDiscs() {
+        assertEquals("DISC2-01", formatTrackNumber(2, 1, showDiscNumber = true))
+        assertEquals("02", formatTrackNumber(1, 2, showDiscNumber = false))
+    }
+
+    @Test
+    fun trackEntityContractMapping_preservesDiscAndTrackNumber() {
+        val contract = track("disc2-track1", discNumber = 2, trackNumber = 1).toContractTrack()
+
+        assertEquals(2, contract.discNumber)
+        assertEquals(1, contract.trackNumber)
+    }
+
     @Test
     fun playbackQueue_returnsNextTrackAfterCurrent() {
         val queue = PlaybackQueue(tracks("current", "next", "later"), currentTrackId = "current")
@@ -191,17 +221,20 @@ class ExampleUnitTest {
 
     private fun tracks(vararg ids: String): List<TrackEntity> {
         return ids.mapIndexed { index, id ->
-            TrackEntity(
-                id = id,
-                workId = "work",
-                discNumber = 1,
-                trackIndex = index + 1,
-                title = id,
-                durationMs = 180_000,
-                audioAssetId = "asset-$id"
-            )
+            track(id, trackNumber = index + 1)
         }
     }
+
+    private fun track(id: String, discNumber: Int = 1, trackNumber: Int): TrackEntity =
+        TrackEntity(
+            id = id,
+            workId = "work",
+            discNumber = discNumber,
+            trackNumber = trackNumber,
+            title = id,
+            durationMs = 180_000,
+            audioAssetId = "asset-$id"
+        )
 
     private fun writePcmWav(file: File, channels: Int, sampleRate: Int, bitsPerSample: Int, frameCount: Int) {
         val bytesPerSample = bitsPerSample / 8
