@@ -2844,44 +2844,12 @@ public sealed partial class MainPage : Page
             Text = "カバーなし",
             TextWrapping = TextWrapping.Wrap
         };
-        var importPreviewStarted = false;
-        var importPreviewVersion = 0;
-        CancellationTokenSource? importPreviewCancellation = null;
-        var importPlaybackStatusText = new TextBlock
-        {
-            FontSize = 12,
-            Text = "トラックを選択するとCDからプレビューを作成して再生します。",
-            TextWrapping = TextWrapping.Wrap
-        };
-        var previewStopButton = new Button
-        {
-            IsEnabled = false,
-            MinWidth = 88,
-            Padding = new Thickness(10, 5, 10, 5)
-        };
-        ToolTipService.SetToolTip(previewStopButton, "プレビューを停止");
-        var previewStopContent = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8
-        };
-        previewStopContent.Children.Add(new FontIcon
-        {
-            FontSize = 13,
-            Glyph = "\uE71A"
-        });
-        previewStopContent.Children.Add(new TextBlock
-        {
-            Text = "停止"
-        });
-        previewStopButton.Content = previewStopContent;
         var trackPreviewList = new ListView
         {
-            Header = "トラック",
+            Header = "トラック（名前をクリックして編集）",
             ItemsSource = trackPreviews,
             ItemTemplate = CreateImportTrackTemplate(),
-            IsItemClickEnabled = true,
-            SelectionMode = ListViewSelectionMode.Single,
+            SelectionMode = ListViewSelectionMode.None,
             VerticalAlignment = VerticalAlignment.Stretch
         };
 
@@ -2943,96 +2911,6 @@ public sealed partial class MainPage : Page
             }, () => dialogIsOpen);
         }
 
-        void StopImportTrackPreview(string statusText)
-        {
-            importPreviewVersion++;
-            importPreviewCancellation?.Cancel();
-            importPreviewCancellation?.Dispose();
-            importPreviewCancellation = null;
-
-            PlayerElement.MediaPlayer.Pause();
-            PlayerElement.MediaPlayer.Source = null;
-            importPreviewStarted = false;
-            previewStopButton.IsEnabled = false;
-            trackPreviewList.SelectedItem = null;
-            importPlaybackStatusText.Text = statusText;
-            NowPlayingTitleText.Text = "停止中";
-            NowPlayingWorkText.Text = "ワークまたはトラックを選択";
-            SetNowPlayingCoverImageSource(null);
-            UpdateNowPlayingSourceLink(null);
-            UpdatePlaybackUi();
-            SetStatus("待機中");
-        }
-
-        async Task PlayImportTrackPreviewAsync(ImportTrackPreview track)
-        {
-            importPreviewVersion++;
-            importPreviewCancellation?.Cancel();
-            importPreviewCancellation?.Dispose();
-            importPreviewCancellation = new CancellationTokenSource();
-            var cancellationToken = importPreviewCancellation.Token;
-            var previewVersion = importPreviewVersion;
-            previewStopButton.IsEnabled = true;
-            importPreviewStarted = true;
-
-            try
-            {
-                var drive = driveBox.SelectedItem as CompactDiscDrive ?? selectedDrive;
-                importPlaybackStatusText.Text = $"トラック {track.TrackNumber:00} を準備中";
-                SetStatus("CDトラックのプレビューを準備中");
-
-                var progress = new Progress<CdRipProgress>(previewProgress =>
-                {
-                    var percent = Math.Clamp(previewProgress.Percent, 0, 1);
-                    importPlaybackStatusText.Text = $"{previewProgress.Message} · {percent:P0}";
-                });
-                var previewDirectory = Path.Combine(
-                    Path.GetTempPath(),
-                    "Audixa",
-                    "cd-preview",
-                    drive.TableOfContents.DiscId);
-                var previewPath = await _cdRippingService.ExtractPreviewTrackAsync(
-                    drive,
-                    track.TrackNumber,
-                    previewDirectory,
-                    progress,
-                    cancellationToken);
-
-                if (cancellationToken.IsCancellationRequested ||
-                    previewVersion != importPreviewVersion ||
-                    !dialogIsOpen)
-                {
-                    return;
-                }
-
-                PlayerElement.MediaPlayer.Source = MediaSource.CreateFromUri(new Uri(previewPath));
-                PlayerElement.MediaPlayer.Play();
-                NowPlayingTitleText.Text = $"{track.TrackNumber:00}. {track.Title}";
-                NowPlayingWorkText.Text = "CDプレビュー";
-                SetNowPlayingCoverImageSource(null);
-                UpdateNowPlayingSourceLink(null);
-                UpdatePlaybackUi();
-                importPlaybackStatusText.Text = $"再生中: {track.TrackNumber:00}. {track.Title}";
-                SetStatus("CDトラックをプレビュー再生中");
-            }
-            catch (OperationCanceledException)
-            {
-                if (previewVersion == importPreviewVersion)
-                {
-                    importPlaybackStatusText.Text = "プレビューを停止しました。";
-                    previewStopButton.IsEnabled = false;
-                }
-            }
-            catch (Exception ex)
-            {
-                importPlaybackStatusText.Text = "プレビュー再生に失敗しました。";
-                previewStopButton.IsEnabled = false;
-                importPreviewStarted = false;
-                await ShowErrorAsync("トラックを再生できませんでした", ex.Message);
-                SetStatus("待機中");
-            }
-        }
-
         workTitleBox.TextChanged += (_, _) =>
         {
             if (!suppressFieldEditTracking)
@@ -3062,21 +2940,6 @@ public sealed partial class MainPage : Page
             }
         };
 
-        trackPreviewList.SelectionChanged += async (_, _) =>
-        {
-            try
-            {
-                if (trackPreviewList.SelectedItem is ImportTrackPreview track)
-                {
-                    await PlayImportTrackPreviewAsync(track);
-                }
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error("Import Track preview selection failed", ex);
-            }
-        };
-
         metadataList.SelectionChanged += async (_, _) =>
         {
             try
@@ -3103,10 +2966,6 @@ public sealed partial class MainPage : Page
         {
             selectedCoverArt = coverBox.SelectedItem is CoverOption option ? option.Image : null;
             UpdateCoverPreview(selectedCoverArt);
-        };
-        previewStopButton.Click += (_, _) =>
-        {
-            StopImportTrackPreview("プレビューを停止しました。");
         };
         selectedCoverArt = coverBox.SelectedItem is CoverOption initialCoverOption ? initialCoverOption.Image : null;
         UpdateCoverPreview(selectedCoverArt);
@@ -3420,14 +3279,6 @@ public sealed partial class MainPage : Page
         coverPanel.Children.Add(coverPreviewStatusText);
         Grid.SetRow(coverBox, 2);
         coverPanel.Children.Add(coverBox);
-        var previewControlPanel = new Grid { ColumnSpacing = 8 };
-        previewControlPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        previewControlPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        previewControlPanel.Children.Add(importPlaybackStatusText);
-        Grid.SetColumn(previewStopButton, 1);
-        previewControlPanel.Children.Add(previewStopButton);
-        Grid.SetRow(previewControlPanel, 3);
-        coverPanel.Children.Add(previewControlPanel);
         mainGrid.Children.Add(new ScrollViewer
         {
             Content = coverPanel,
@@ -3492,23 +3343,7 @@ public sealed partial class MainPage : Page
             dialogIsOpen = false;
         };
 
-        ContentDialogResult result;
-        try
-        {
-            result = await dialog.ShowAsync();
-        }
-        finally
-        {
-            if (importPreviewStarted)
-            {
-                StopImportTrackPreview("プレビューを停止しました。");
-            }
-            else
-            {
-                importPreviewCancellation?.Dispose();
-                importPreviewCancellation = null;
-            }
-        }
+        var result = await dialog.ShowAsync();
 
         if (result != ContentDialogResult.Primary)
         {
@@ -3524,16 +3359,26 @@ public sealed partial class MainPage : Page
         var workId = Guid.NewGuid().ToString("n");
         var workDirectory = _libraryStore.CreateWorkDirectory(workId);
         discMetadata = await ResolveSelectedMetadataDetailAsync(selectedDrive, discMetadata);
+        var importWorkTitle = NormalizeRequired(workTitleBox.Text, defaultWorkTitle);
+        var importCreatorName = NormalizeRequired(creatorBox.Text, defaultCreatorName);
+        var importWorkKind = (workKindBox.SelectedItem as WorkKindOption)?.Value ?? defaultWorkKind;
+        var importTags = ParseEditableTags(tagsBox.Text);
+        discMetadata = CreateImportMetadata(
+            discMetadata,
+            trackPreviews,
+            importWorkTitle,
+            importCreatorName,
+            importWorkKind);
         using var ripControl = new CdRipControl();
         using var ripCancellation = new CancellationTokenSource();
         _activeImportControl = ripControl;
         _activeImportCancellation = ripCancellation;
         var request = new CdRipRequest(
             selectedDrive,
-            NormalizeRequired(workTitleBox.Text, defaultWorkTitle),
-            NormalizeRequired(creatorBox.Text, defaultCreatorName),
-            (workKindBox.SelectedItem as WorkKindOption)?.Value ?? defaultWorkKind,
-            ParseEditableTags(tagsBox.Text),
+            importWorkTitle,
+            importCreatorName,
+            importWorkKind,
+            importTags,
             workDirectory,
             discMetadata,
             ripControl);
@@ -7693,6 +7538,57 @@ public sealed partial class MainPage : Page
         return tracks;
     }
 
+    private static DiscMetadata CreateImportMetadata(
+        DiscMetadata? metadata,
+        IReadOnlyList<ImportTrackPreview> trackPreviews,
+        string workTitle,
+        string creatorName,
+        string workKind)
+    {
+        var tracks = trackPreviews
+            .OrderBy(track => track.TrackNumber)
+            .Select(track =>
+            {
+                var existingTrack = metadata?.Tracks.FirstOrDefault(candidate => candidate.TrackNumber == track.TrackNumber);
+                var trackCreator = existingTrack?.CreatorName;
+                if (string.IsNullOrWhiteSpace(trackCreator))
+                {
+                    trackCreator = string.IsNullOrWhiteSpace(track.CreatorName)
+                        ? creatorName
+                        : track.CreatorName;
+                }
+
+                return new TrackMetadata(
+                    existingTrack?.DiscNumber ?? metadata?.DiscNumber ?? 1,
+                    track.TrackNumber,
+                    string.IsNullOrWhiteSpace(track.Title)
+                        ? $"トラック {track.TrackNumber:00}"
+                        : track.Title.Trim(),
+                    trackCreator.Trim(),
+                    existingTrack?.DurationSeconds ?? track.DurationSeconds);
+            })
+            .ToList();
+
+        if (metadata is not null)
+        {
+            return metadata with { Tracks = tracks };
+        }
+
+        return new DiscMetadata(
+            "manual",
+            "",
+            workTitle,
+            workTitle,
+            creatorName,
+            workKind,
+            null,
+            null,
+            null,
+            1,
+            1,
+            tracks);
+    }
+
     private static DataTemplate CreateMetadataOptionTemplate()
     {
         const string xaml = """
@@ -7775,36 +7671,37 @@ public sealed partial class MainPage : Page
     {
         const string xaml = """
             <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-                <Grid Height="36" ColumnSpacing="8">
+                <Grid Height="48" ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="30" />
                         <ColumnDefinition Width="34" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="58" />
                     </Grid.ColumnDefinitions>
-                    <FontIcon
-                        Grid.Column="0"
-                        FontSize="13"
-                        Glyph="&#xE768;" />
                     <TextBlock
-                        Grid.Column="1"
+                        Grid.Column="0"
                         VerticalAlignment="Center"
                         FontSize="12"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                         Text="{Binding TrackNumberText}" />
-                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                        <TextBlock
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBox
+                            HorizontalContentAlignment="Left"
                             FontSize="13"
-                            Text="{Binding Title}"
-                            TextTrimming="CharacterEllipsis" />
+                            Text="{Binding Title, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                            TextAlignment="Left"
+                            TextWrapping="NoWrap"
+                            VerticalContentAlignment="Center"
+                            Padding="4,0"
+                            PlaceholderText="トラック名" />
                         <TextBlock
                             FontSize="11"
                             Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                             Text="{Binding CreatorName}"
+                            TextAlignment="Left"
                             TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <TextBlock
-                        Grid.Column="3"
+                        Grid.Column="2"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Center"
                         FontSize="12"
@@ -8150,12 +8047,43 @@ public sealed partial class MainPage : Page
         public override string ToString() => Label;
     }
 
-    private sealed record ImportTrackPreview(
-        int TrackNumber,
-        string Title,
-        string CreatorName,
-        int DurationSeconds)
+    private sealed class ImportTrackPreview : INotifyPropertyChanged
     {
+        private string _title;
+
+        public ImportTrackPreview(
+            int trackNumber,
+            string title,
+            string creatorName,
+            int durationSeconds)
+        {
+            TrackNumber = trackNumber;
+            _title = title;
+            CreatorName = creatorName;
+            DurationSeconds = durationSeconds;
+        }
+
+        public int TrackNumber { get; }
+
+        public string Title
+        {
+            get => _title;
+            set
+            {
+                if (string.Equals(_title, value, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _title = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Title)));
+            }
+        }
+
+        public string CreatorName { get; }
+
+        public int DurationSeconds { get; }
+
         public string TrackNumberText => TrackNumber.ToString("00");
 
         public string DurationText
@@ -8171,6 +8099,8 @@ public sealed partial class MainPage : Page
                 return $"{duration.Minutes}:{duration.Seconds:00}";
             }
         }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
     }
 
     private sealed record LocalFileImportPlan(

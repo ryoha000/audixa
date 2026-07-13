@@ -13,7 +13,7 @@ Audixa は音楽専用ではなく、所有している音声 Work を取り込�
 - [x] CD 取り込み時の Work / Creator / Track 手入力
 - [x] MusicBrainz Disc ID によるメタデータ候補取得
 - [x] キーワード検索による外部メタデータ候補取得（Bangumi / VGMdb）
-- [x] 取り込み前の Track プレビュー再生
+- [x] 取り込み前の Track 名編集
 - [x] カバー候補の取得・選択・保存
 - [x] ローカルライブラリ表示、Work 選択、Track 一覧表示
 - [x] ローカル Track 再生、Work 再生、シャッフル再生

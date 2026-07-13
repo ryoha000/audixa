@@ -297,56 +297,6 @@ public sealed class CdRippingService
         }
     }
 
-    public Task<string> ExtractPreviewTrackAsync(
-        CompactDiscDrive drive,
-        int trackNumber,
-        string destinationDirectory,
-        IProgress<CdRipProgress>? progress = null,
-        CancellationToken cancellationToken = default)
-    {
-        return Task.Run(() =>
-        {
-            Directory.CreateDirectory(destinationDirectory);
-
-            var previewPath = Path.Combine(
-                destinationDirectory,
-                $"{SanitizeFileName(drive.TableOfContents.DiscId)}-{trackNumber:00}.wav");
-            if (File.Exists(previewPath) && new FileInfo(previewPath).Length > 44)
-            {
-                progress?.Report(new CdRipProgress("プレビューを再生できます", 1, trackNumber, drive.AudioTrackCount));
-                return previewPath;
-            }
-
-            using var handle = OpenDrive(drive.DriveLetter);
-            var tracks = ReadAudioTracks(handle);
-            var track = tracks.FirstOrDefault(candidate => candidate.Number == trackNumber);
-            if (track is null)
-            {
-                throw new InvalidOperationException($"選択したオーディオCDにトラック {trackNumber:00} が見つかりません。");
-            }
-
-            progress?.Report(new CdRipProgress(
-                $"トラック {trackNumber:00} のプレビューを準備中",
-                0,
-                trackNumber,
-                tracks.Count));
-
-            var sectorsRead = 0;
-            RipTrack(handle, track, previewPath, read =>
-            {
-                sectorsRead += read;
-                progress?.Report(new CdRipProgress(
-                    $"トラック {trackNumber:00} のプレビューを準備中",
-                    track.SectorCount == 0 ? 0 : Math.Min(0.999, (double)sectorsRead / track.SectorCount),
-                    trackNumber,
-                    tracks.Count));
-            }, control: null, cancellationToken);
-
-            progress?.Report(new CdRipProgress("プレビューを再生できます", 1, trackNumber, tracks.Count));
-            return previewPath;
-        }, cancellationToken);
-    }
-
     private static void RipTrackWithRetry(
         SafeFileHandle handle,
         CdTrackToc track,
