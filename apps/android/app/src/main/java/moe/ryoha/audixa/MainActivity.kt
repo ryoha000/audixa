@@ -12,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -208,7 +209,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT))
         setContent {
             AudixaTheme {
                 val viewModel = audixaViewModel
@@ -304,7 +305,6 @@ private enum class ActiveDialog {
     SkipInterval,
     PlaybackSpeed,
     SleepTimer,
-    Theme,
     ListDensity,
     ArtworkSize,
     PlayerActions
@@ -458,7 +458,6 @@ fun AudixaHome(
                     viewModel.setPlaybackOutput(output)
                 }
             },
-            onSetThemeMode = viewModel::setThemeMode,
             onSetListDensity = viewModel::setListDensity,
             onSetArtworkSize = viewModel::setArtworkSize,
             onSetShowStoreWorks = viewModel::setShowStoreWorks,
@@ -528,7 +527,6 @@ private fun AudixaHomeContent(
     onDiscoverSonosDevices: () -> Unit,
     onSelectSonosDevice: (SonosDevice) -> Unit,
     onSetPlaybackOutput: (PlaybackOutput) -> Unit,
-    onSetThemeMode: (String) -> Unit,
     onSetListDensity: (String) -> Unit,
     onSetArtworkSize: (String) -> Unit,
     onSetShowStoreWorks: (Boolean) -> Unit,
@@ -695,7 +693,6 @@ private fun AudixaHomeContent(
         onSleepTimer = onSleepTimer,
         onSetSkipInterval = onSetSkipInterval,
         onSetPlaybackSpeed = onSetPlaybackSpeed,
-        onSetThemeMode = onSetThemeMode,
         onSetListDensity = onSetListDensity,
         onSetArtworkSize = onSetArtworkSize
     )
@@ -1005,7 +1002,6 @@ private fun AudixaDialogs(
     onSleepTimer: (Int?) -> Unit,
     onSetSkipInterval: (Int) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
-    onSetThemeMode: (String) -> Unit,
     onSetListDensity: (String) -> Unit,
     onSetArtworkSize: (String) -> Unit
 ) {
@@ -1068,14 +1064,6 @@ private fun AudixaDialogs(
             suffix = " 分",
             zeroLabel = "オフ",
             onSelect = { minutes -> onSleepTimer(minutes.takeIf { it > 0 }) },
-            onClose = onClose
-        )
-        ActiveDialog.Theme -> TextChoiceDialog(
-            title = "テーマ",
-            options = listOf("System", "Light", "Dark"),
-            current = state.preferences.themeMode,
-            optionLabel = ::themeModeLabel,
-            onSelect = onSetThemeMode,
             onClose = onClose
         )
         ActiveDialog.ListDensity -> TextChoiceDialog(
@@ -4156,7 +4144,6 @@ private fun SettingsScreen(
         item {
             SettingsCard(compact = true) {
                 SettingsHeaderRow(icon = Icons.Filled.Palette, title = "表示")
-                SettingsLine("テーマ", themeModeLabel(state.preferences.themeMode), onClick = { onOpenDialog(ActiveDialog.Theme) })
                 SettingsLine("密度", listDensityLabel(state.preferences.listDensity), onClick = { onOpenDialog(ActiveDialog.ListDensity) })
                 SettingsLine("カバー", artworkSizeLabel(state.preferences.artworkSize), onClick = { onOpenDialog(ActiveDialog.ArtworkSize) })
             }
@@ -6614,14 +6601,6 @@ private fun AudixaUiState.syncLabel(): String =
     syncState?.lastSyncFinishedAt?.let { "最終同期 ${formatClockTime(it)}" }
         ?: status.ifBlank { "未同期" }
 
-private fun themeModeLabel(value: String): String =
-    when (value) {
-        "System" -> "システム"
-        "Light" -> "ライト"
-        "Dark" -> "ダーク"
-        else -> value
-    }
-
 private fun listDensityLabel(value: String): String =
     when (value) {
         "Comfortable" -> "標準"
@@ -6877,7 +6856,6 @@ fun AudixaHomePreview() {
             onDiscoverSonosDevices = {},
             onSelectSonosDevice = {},
             onSetPlaybackOutput = {},
-            onSetThemeMode = {},
             onSetListDensity = {},
             onSetArtworkSize = {},
             onSetShowStoreWorks = {},

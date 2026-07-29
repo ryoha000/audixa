@@ -215,7 +215,6 @@ private fun String.kindLabel(): String =
 data class AudixaUserPreferences(
     val skipIntervalSeconds: Int = 30,
     val playbackSpeed: Float = 1.0f,
-    val themeMode: String = "System",
     val listDensity: String = "Comfortable",
     val artworkSize: String = "Medium",
     val showStoreWorks: Boolean = false,
@@ -225,7 +224,6 @@ data class AudixaUserPreferences(
 private const val USER_PREFS_NAME = "audixa_user_preferences"
 private const val PREF_SKIP_INTERVAL_SECONDS = "skipIntervalSeconds"
 private const val PREF_PLAYBACK_SPEED = "playbackSpeed"
-private const val PREF_THEME_MODE = "themeMode"
 private const val PREF_LIST_DENSITY = "listDensity"
 private const val PREF_ARTWORK_SIZE = "artworkSize"
 private const val PREF_EXPLICIT_CONTENT_LEGACY = "explicitContent"
@@ -252,7 +250,6 @@ private fun SharedPreferences.loadAudixaUserPreferences(): AudixaUserPreferences
     return AudixaUserPreferences(
         skipIntervalSeconds = getInt(PREF_SKIP_INTERVAL_SECONDS, defaults.skipIntervalSeconds),
         playbackSpeed = getFloat(PREF_PLAYBACK_SPEED, defaults.playbackSpeed),
-        themeMode = getString(PREF_THEME_MODE, defaults.themeMode) ?: defaults.themeMode,
         listDensity = getString(PREF_LIST_DENSITY, defaults.listDensity) ?: defaults.listDensity,
         artworkSize = getString(PREF_ARTWORK_SIZE, defaults.artworkSize) ?: defaults.artworkSize,
         showStoreWorks = if (contains(PREF_SHOW_STORE_WORKS)) {
@@ -268,7 +265,6 @@ private fun SharedPreferences.saveAudixaUserPreferences(preferences: AudixaUserP
     edit()
         .putInt(PREF_SKIP_INTERVAL_SECONDS, preferences.skipIntervalSeconds)
         .putFloat(PREF_PLAYBACK_SPEED, preferences.playbackSpeed)
-        .putString(PREF_THEME_MODE, preferences.themeMode)
         .putString(PREF_LIST_DENSITY, preferences.listDensity)
         .putString(PREF_ARTWORK_SIZE, preferences.artworkSize)
         .putBoolean(PREF_SHOW_STORE_WORKS, preferences.showStoreWorks)
@@ -2010,10 +2006,6 @@ class AudixaViewModel(application: Application) : AndroidViewModel(application) 
         updateUserPreferences(status = "再生速度: ${"%.2f".format(speed)}×") { it.copy(playbackSpeed = speed) }
     }
 
-    fun setThemeMode(value: String) {
-        updateUserPreferences(status = "テーマ: ${themeModeStatusLabel(value)}") { it.copy(themeMode = value) }
-    }
-
     fun setListDensity(value: String) {
         updateUserPreferences(status = "リスト密度: ${listDensityStatusLabel(value)}") { it.copy(listDensity = value) }
     }
@@ -2506,14 +2498,6 @@ private fun metadataSearchErrorMessage(error: Throwable): String {
         "メタデータ検索に失敗しました ($type): $detail"
     }
 }
-
-private fun themeModeStatusLabel(value: String): String =
-    when (value) {
-        "System" -> "システム"
-        "Light" -> "ライト"
-        "Dark" -> "ダーク"
-        else -> value
-    }
 
 private fun listDensityStatusLabel(value: String): String =
     when (value) {
