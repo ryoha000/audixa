@@ -113,11 +113,13 @@ public sealed class GoogleDriveAssetStore
         var uploadFailed = false;
         try
         {
-            await using (var input = File.OpenRead(asset.Path))
-            await using (var output = File.Create(encryptedTempPath))
+            // Keep file reads and CPU work off the dispatcher during parallel transfers.
+            await Task.Run(async () =>
             {
+                await using var input = File.OpenRead(asset.Path);
+                await using var output = File.Create(encryptedTempPath);
                 await EncryptedDriveBlobCodec.EncryptAsync(input, output, key, cancellationToken);
-            }
+            }, cancellationToken);
             AppLog.Info("Google Drive Asset encrypted", new Dictionary<string, object?>
             {
                 ["workId"] = work.Id,

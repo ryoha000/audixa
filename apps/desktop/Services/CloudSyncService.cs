@@ -41,7 +41,7 @@ public sealed record CloudSyncProgress(
     string CurrentTitle,
     string Detail);
 
-public sealed record CloudSyncCheckpoint(string Kind, string EntityId);
+public sealed record CloudSyncCheckpoint(string Kind, string EntityId, LibraryWork? ChangedWork = null);
 
 public sealed class CloudSyncService
 {
@@ -68,6 +68,22 @@ public sealed class CloudSyncService
         IReadOnlyCollection<LibraryWork> works,
         CancellationToken cancellationToken = default)
     {
+        // Probing every audio file can take several seconds on a hard disk.
+        // Keep the plan tied to the live objects for subsequent upload checkpoints.
+        var originals = works.ToDictionary(work => work.Snapshot(), work => work);
+        var plan = await Task.Run(() => BuildPlanAsync(originals.Keys, cancellationToken), cancellationToken);
+        return plan with
+        {
+            Works = plan.Works.Select(item => item with { Work = originals[item.Work] }).ToList(),
+            BlockedWorks = plan.BlockedWorks.Select(item => item with { Work = originals[item.Work] }).ToList(),
+            CoverRepairCandidates = plan.CoverRepairCandidates.Select(work => originals[work]).ToList()
+        };
+    }
+
+    private async Task<CloudSyncPlan> BuildPlanAsync(
+        IReadOnlyCollection<LibraryWork> works,
+        CancellationToken cancellationToken)
+    {
         AppLog.Info("Cloud sync plan creation started", new Dictionary<string, object?>
         {
             ["localWorkCount"] = works.Count
@@ -76,6 +92,7 @@ public sealed class CloudSyncService
         var workItems = works
             .Select(work =>
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var workId = GetWorkId(work);
                 if (work.Tracks.Count == 0)
                 {
@@ -136,7 +153,11 @@ public sealed class CloudSyncService
 
         var repairCandidates = works
             .Where(work => work.Tracks.Count > 0)
-            .Where(work => !string.IsNullOrWhiteSpace(work.CoverAssetPath) && File.Exists(work.CoverAssetPath))
+            .Where(work =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return !string.IsNullOrWhiteSpace(work.CoverAssetPath) && File.Exists(work.CoverAssetPath);
+            })
             .ToList();
         var plan = new CloudSyncPlan(workList, deleted, blockedWorks)
         {
@@ -611,10 +632,11 @@ public sealed class CloudSyncService
                 });
                 if (checkpointAsync is not null)
                 {
-                    await checkpointSemaphore.WaitAsync(cancellationToken);
+                    // A completed upload must be recorded even when the next transfer is canceled.
+                    await checkpointSemaphore.WaitAsync();
                     try
                     {
-                        await checkpointAsync(new CloudSyncCheckpoint("asset", asset.Id), cancellationToken);
+                        await checkpointAsync(new CloudSyncCheckpoint("asset", asset.Id, work), CancellationToken.None);
                         AppLog.Info("Cloud sync Asset checkpoint completed", new Dictionary<string, object?>
                         {
                             ["assetId"] = asset.Id,

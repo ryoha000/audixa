@@ -87,8 +87,8 @@
                     CornerRadius="6">
                     <Border.Width>148</Border.Width>
                     <Border.Height>148</Border.Height>
-                    <Grid>
-                        <Grid>
+                    <Grid Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                        <Grid x:Name="WorkTileCoverFallback">
                             <Grid.Background>
                                 <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
                                     <GradientStop Offset="0" Color="#26383D" />
@@ -119,9 +119,11 @@
                         </Grid>
                         <Image
                             x:Name="WorkTileCoverImage"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
                             DataContextChanged="WorkTileCoverImage_DataContextChanged"
                             Loaded="WorkTileCoverImage_Loaded"
-                            Source="{Binding CoverAssetUri}"
+                            Unloaded="WorkTileCoverImage_Unloaded"
                             Stretch="UniformToFill" />
                     </Grid>
                 </Border>
@@ -142,87 +144,101 @@
             </Grid>
         </DataTemplate>
 
-        <DataTemplate x:Key="TrackRowTemplate">
-            <Grid
-                Height="32"
-                Padding="0">
-                <Grid.ContextFlyout>
-                    <MenuFlyout>
-                        <MenuFlyoutItem
-                            Click="FavoriteTrackMenuItem_Click"
-                            Tag="{Binding}"
-                            Text="お気に入りを切り替え">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE734;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem
-                            Click="SkipTrackMenuItem_Click"
-                            Tag="{Binding}"
-                            Text="スキップとして記録">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE893;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutItem
-                            Click="AddBookmarkMenuItem_Click"
-                            Tag="{Binding}"
-                            Text="ブックマークを追加">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE8A4;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem
-                            Click="ShowTrackBookmarksMenuItem_Click"
-                            Tag="{Binding}"
-                            Text="ブックマーク">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE8A5;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                    </MenuFlyout>
-                </Grid.ContextFlyout>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="48" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="56" />
-                </Grid.ColumnDefinitions>
+        <Style x:Key="TrackButtonStyle" TargetType="Button">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="10,2" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
 
-                <TextBlock
-                    Grid.Column="0"
-                    VerticalAlignment="Center"
-                    FontSize="12"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="{Binding DiscTrackNumberText}" />
-                <ScrollViewer
-                    Grid.Column="1"
-                    HorizontalScrollBarVisibility="Hidden"
-                    HorizontalScrollMode="Disabled"
-                    DataContextChanged="TrackTitleViewport_DataContextChanged"
-                    IsHitTestVisible="False"
-                    IsTabStop="False"
-                    Loaded="TrackTitleViewport_Loaded"
-                    SizeChanged="TrackTitleViewport_SizeChanged"
-                    VerticalAlignment="Center"
-                    VerticalScrollBarVisibility="Disabled"
-                    VerticalScrollMode="Disabled"
-                    Unloaded="TrackTitleViewport_Unloaded"
-                    ZoomMode="Disabled">
+        <DataTemplate x:Key="TrackRowTemplate">
+            <Button
+                AutomationProperties.Name="{Binding Title}"
+                Click="TrackButton_Click"
+                Style="{StaticResource TrackButtonStyle}">
+                <Grid
+                    Height="32"
+                    Padding="0">
+                    <Grid.ContextFlyout>
+                        <MenuFlyout>
+                            <MenuFlyoutItem
+                                Click="FavoriteTrackMenuItem_Click"
+                                Tag="{Binding}"
+                                Text="お気に入りを切り替え">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon Glyph="&#xE734;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem
+                                Click="SkipTrackMenuItem_Click"
+                                Tag="{Binding}"
+                                Text="スキップとして記録">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon Glyph="&#xE893;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem
+                                Click="AddBookmarkMenuItem_Click"
+                                Tag="{Binding}"
+                                Text="ブックマークを追加">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon Glyph="&#xE8A4;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem
+                                Click="ShowTrackBookmarksMenuItem_Click"
+                                Tag="{Binding}"
+                                Text="ブックマーク">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon Glyph="&#xE8A5;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                        </MenuFlyout>
+                    </Grid.ContextFlyout>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="56" />
+                    </Grid.ColumnDefinitions>
+
                     <TextBlock
-                        FontSize="13"
-                        Text="{Binding Title}"
-                        TextTrimming="None"
-                        TextWrapping="NoWrap" />
-                </ScrollViewer>
-                <TextBlock
-                    Grid.Column="2"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Center"
-                    FontSize="12"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="{Binding DurationText}" />
-            </Grid>
+                        Grid.Column="0"
+                        MinWidth="42"
+                        Margin="0,0,6,0"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{Binding DiscTrackNumberText}" />
+                    <Canvas
+                        Grid.Column="1"
+                        Height="22"
+                        VerticalAlignment="Center"
+                        IsHitTestVisible="False"
+                        Loaded="TrackTitleViewport_Loaded"
+                        SizeChanged="TrackTitleViewport_SizeChanged"
+                        Unloaded="TrackTitleViewport_Unloaded">
+                        <TextBlock
+                            Canvas.Top="2"
+                            FontSize="13"
+                            SizeChanged="TrackTitle_SizeChanged"
+                            Text="{Binding Title}"
+                            TextWrapping="NoWrap">
+                            <TextBlock.RenderTransform>
+                                <TranslateTransform />
+                            </TextBlock.RenderTransform>
+                        </TextBlock>
+                    </Canvas>
+                    <TextBlock
+                        Grid.Column="2"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{Binding DurationText}" />
+                </Grid>
+            </Button>
         </DataTemplate>
     </Page.Resources>
 
@@ -262,7 +278,7 @@
                         Text="音声ライブラリ" />
                 </StackPanel>
 
-                <StackPanel Grid.Row="1">
+                <StackPanel x:Name="LibraryActions" Grid.Row="1">
                     <Button Style="{StaticResource SidebarButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon FontSize="15" Glyph="&#xE8D6;" />
@@ -372,7 +388,7 @@
                         <TextBlock
                             x:Name="LibrarySummaryText"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Text="0 ワーク" />
+                            Text="読み込み中…" />
                         <Button
                             Margin="0,10,0,0"
                             Click="OpenLibraryFolder_Click">
@@ -416,6 +432,7 @@
                         x:Name="SearchBox"
                         Header="検索"
                         PlaceholderText="ライブラリを検索"
+                        KeyDown="SearchBox_KeyDown"
                         TextChanged="SearchBox_TextChanged" />
                     <ComboBox
                         x:Name="SmartCollectionComboBox"
@@ -642,7 +659,13 @@
                     ScrollViewer.VerticalScrollBarVisibility="Auto"
                     SelectionChanged="RecentWorksView_SelectionChanged"
                     VerticalAlignment="Stretch"
-                    SelectionMode="Single" />
+                    SelectionMode="Single">
+                    <GridView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ItemsWrapGrid Orientation="Horizontal" CacheLength="1.25" />
+                        </ItemsPanelTemplate>
+                    </GridView.ItemsPanel>
+                </GridView>
                 <Border
                     x:Name="EmptyLibraryPanel"
                     Grid.Row="2"
@@ -748,23 +771,22 @@
             <Border
                 x:Name="SelectedWorkPane"
                 Grid.Row="1"
-                MinHeight="420"
-                MaxHeight="460"
+                Height="420"
                 VerticalAlignment="Top"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                 BorderThickness="0">
                 <ScrollViewer
-                    MaxHeight="460"
+                    x:Name="WorkDetailsScrollViewer"
                     HorizontalScrollBarVisibility="Disabled"
                     VerticalScrollBarVisibility="Auto">
                     <Grid Padding="32,6,32,18">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="344" />
+                            <ColumnDefinition x:Name="SelectedCoverColumn" Width="344" />
                             <ColumnDefinition Width="40" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
 
-                        <StackPanel Grid.Column="0" Width="344">
+                        <StackPanel Grid.Column="0">
                             <Border
                                 x:Name="SelectedCoverFrame"
                                 Width="344"
@@ -806,6 +828,8 @@
                                     </Grid>
                                     <Image
                                         x:Name="SelectedCoverImage"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
                                         Stretch="UniformToFill" />
                                     <Border
                                         x:Name="SelectedCoverHoverOverlay"
@@ -856,7 +880,8 @@
                                     Margin="0,0,46,0"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                     Text="ワークが選択されていません"
-                                    TextTrimming="CharacterEllipsis" />
+                                    TextTrimming="CharacterEllipsis"
+                                    ToolTipService.ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                                 <Button
                                     x:Name="WorkShuffleButton"
                                     HorizontalAlignment="Right"
@@ -893,21 +918,29 @@
                                         x:Name="SelectedWorkTitleText"
                                         FontSize="25"
                                         FontWeight="SemiBold"
+                                        MaxLines="2"
                                         Text="ワークがありません"
-                                        TextWrapping="WrapWholeWords" />
+                                        TextTrimming="CharacterEllipsis"
+                                        TextWrapping="WrapWholeWords"
+                                        ToolTipService.ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                                     <TextBlock
                                         x:Name="SelectedCreatorText"
                                         Margin="0,1,0,0"
                                         FontSize="23"
                                         Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                        Text="取り込んでライブラリを開始" />
+                                        Text="取り込んでライブラリを開始"
+                                        TextTrimming="CharacterEllipsis"
+                                        ToolTipService.ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                                     <TextBlock
                                         x:Name="SelectedMetadataText"
                                         Margin="0,8,0,0"
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="CD、音声、朗読、ASMR、オーディオブックも同じワークとして扱います。"
-                                    TextWrapping="WrapWholeWords" />
+                                        FontSize="12"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        MaxLines="2"
+                                        Text="CD、音声、朗読、ASMR、オーディオブックも同じワークとして扱います。"
+                                        TextTrimming="CharacterEllipsis"
+                                        TextWrapping="WrapWholeWords"
+                                        ToolTipService.ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                                 </StackPanel>
                                 <Button
                                     x:Name="FavoriteWorkButton"
@@ -975,27 +1008,23 @@
                                 </Button>
                             </Grid>
 
-                            <Grid Grid.Row="1" Margin="0,20,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="48" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-
-                                <ListView
-                                    x:Name="LeftTrackList"
-                                    IsItemClickEnabled="True"
-                                    ItemClick="TrackList_ItemClick"
-                                    ItemTemplate="{StaticResource TrackRowTemplate}"
-                                    SelectionMode="Single" />
-                                <ListView
-                                    x:Name="RightTrackList"
-                                    Grid.Column="2"
-                                    IsItemClickEnabled="True"
-                                    ItemClick="TrackList_ItemClick"
-                                    ItemTemplate="{StaticResource TrackRowTemplate}"
-                                    SelectionMode="Single" />
-                            </Grid>
+                            <ItemsRepeater
+                                x:Name="TrackRows"
+                                SizeChanged="TrackRows_SizeChanged"
+                                Grid.Row="1"
+                                Margin="0,20,0,0"
+                                ItemTemplate="{StaticResource TrackRowTemplate}"
+                                VerticalCacheLength="1">
+                                <ItemsRepeater.Layout>
+                                    <UniformGridLayout
+                                        ItemsStretch="Fill"
+                                        MaximumRowsOrColumns="2"
+                                        MinColumnSpacing="48"
+                                        MinItemHeight="38"
+                                        MinItemWidth="1"
+                                        Orientation="Horizontal" />
+                                </ItemsRepeater.Layout>
+                            </ItemsRepeater>
                         </Grid>
                     </Grid>
                 </ScrollViewer>
@@ -1077,6 +1106,8 @@
                                     Glyph="&#xE8D6;" />
                                 <Image
                                     x:Name="NowPlayingCoverImage"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
                                     CacheMode="BitmapCache"
                                     Stretch="UniformToFill" />
                             </Grid>
@@ -1269,6 +1300,15 @@
                     Opacity="0" />
             </Grid>
         </Border>
+
+        <InfoBar
+            x:Name="SaveErrorInfoBar"
+            Grid.Column="1"
+            Margin="24,12,32,12"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Bottom"
+            IsOpen="False"
+            Severity="Error" />
 
         <InfoBar
             x:Name="DeleteUndoInfoBar"

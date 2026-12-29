@@ -264,6 +264,28 @@ public sealed class LibraryWork : INotifyPropertyChanged
         return aliases.Any(alias => string.Equals(alias, value, StringComparison.CurrentCultureIgnoreCase));
     }
 
+    // Capture mutable UI data before a background save. Do not retain XAML subscribers.
+    internal LibraryWork Snapshot()
+    {
+        var work = (LibraryWork)MemberwiseClone();
+        work.PropertyChanged = null;
+        work.SearchAliases = new(SearchAliases);
+        work.Creators = new(Creators.Select(item => item.Snapshot()));
+        work.Tags = new(Tags);
+        work.Assets = new(Assets.Select(item => item.Snapshot()));
+        work.Tracks = new(Tracks.Select(item => item.Snapshot()));
+        work.PlaybackHistory = new(PlaybackHistory.Select(item => item.Snapshot()));
+        work.Bookmarks = new(Bookmarks.Select(item => item.Snapshot()));
+        return work;
+    }
+
+    internal void NotifyTileChanged()
+    {
+        OnPropertyChanged(nameof(WorkTitle));
+        OnPropertyChanged(nameof(WorkKindLabel));
+        OnPropertyChanged(nameof(TileSubtitleLine));
+    }
+
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
     {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
@@ -295,6 +317,8 @@ public sealed class LibraryCreator
 {
     public string Id { get; set; } = "creator_" + Guid.NewGuid().ToString("n");
     public string Name { get; set; } = "不明なクリエイター";
+
+    internal LibraryCreator Snapshot() => (LibraryCreator)MemberwiseClone();
 }
 
 public sealed class LibraryAsset
@@ -305,6 +329,8 @@ public sealed class LibraryAsset
     public string DriveFileId { get; set; } = "";
     public string FileName { get; set; } = "";
     public long ByteLength { get; set; }
+
+    internal LibraryAsset Snapshot() => (LibraryAsset)MemberwiseClone();
 }
 
 public sealed class LibraryTrack
@@ -325,6 +351,15 @@ public sealed class LibraryTrack
     public DateTimeOffset? LastSkippedAt { get; set; }
     public ObservableCollection<LibraryPlaybackEvent> PlaybackHistory { get; set; } = [];
     public ObservableCollection<LibraryBookmark> Bookmarks { get; set; } = [];
+
+    internal LibraryTrack Snapshot()
+    {
+        var track = (LibraryTrack)MemberwiseClone();
+        track.SearchAliases = new(SearchAliases);
+        track.PlaybackHistory = new(PlaybackHistory.Select(item => item.Snapshot()));
+        track.Bookmarks = new(Bookmarks.Select(item => item.Snapshot()));
+        return track;
+    }
 
     [JsonIgnore]
     public bool ShowDiscNumber { get; set; }
@@ -354,6 +389,8 @@ public sealed class LibraryPlaybackEvent
     public int PositionSeconds { get; set; }
     public DateTimeOffset OccurredAt { get; set; } = DateTimeOffset.Now;
     public string Kind { get; set; } = "play";
+
+    internal LibraryPlaybackEvent Snapshot() => (LibraryPlaybackEvent)MemberwiseClone();
 }
 
 public sealed class LibraryBookmark
@@ -363,4 +400,6 @@ public sealed class LibraryBookmark
     public int PositionSeconds { get; set; }
     public string Title { get; set; } = "";
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
+
+    internal LibraryBookmark Snapshot() => (LibraryBookmark)MemberwiseClone();
 }

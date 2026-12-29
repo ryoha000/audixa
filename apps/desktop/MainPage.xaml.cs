@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -9,12 +10,14 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Audixa.Desktop.Models;
 using Audixa.Desktop.Services;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
@@ -49,12 +52,13 @@ public sealed partial class MainPage : Page
     private readonly CoverArtArchiveService _coverArtService = new();
     private readonly CloudSyncService _cloudSyncService;
     private readonly ObservableCollection<LibraryWork> _works = [];
-    private readonly ObservableCollection<LibraryWork> _visibleWorks = [];
-    private readonly ObservableCollection<LibraryTrack> _leftTracks = [];
-    private readonly ObservableCollection<LibraryTrack> _rightTracks = [];
-    private readonly Dictionary<TextBlock, TrackTitleAnimationState> _trackTitleAnimations = [];
-    private readonly Dictionary<string, BitmapImage> _coverImageCache = new(StringComparer.OrdinalIgnoreCase);
-    private string? _nowPlayingCoverPath;
+    private readonly LibrarySearchIndex _searchIndex = new();
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _searchTimer;
+    private readonly WorkResults _visibleWorks = [];
+    private readonly Dictionary<TextBlock, Storyboard> _trackTitleAnimations = [];
+    private IReadOnlyList<LibraryTrack> _displayedTracks = [];
+    private bool _twoTrackColumns = true;
+    private readonly CoverImageLoader _covers = new();
 
     private LibraryWork? _SelectedWork;
     private LibraryWork? _NowPlayingWork;
@@ -67,7 +71,8 @@ public sealed partial class MainPage : Page
     private int _playbackPersistenceTicks;
     private bool _isImportCdFlowActive;
     private bool _isWorkSelectionMode;
-    private bool _isWorkPaneOpen = true;
+    private bool _libraryReady;
+    private bool _closing;
     private PendingDeletedWork? _PendingDeletedWork;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _deleteUndoTimer;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _playbackProgressTimer;
@@ -114,6 +119,8 @@ public sealed partial class MainPage : Page
     {
         AppLog.Info("MainPage constructing");
         InitializeComponent();
+        SetLibraryActionsEnabled(false);
+        RecentWorksView.ItemsSource = _visibleWorks;
         _cloudSyncService = new CloudSyncService(_libraryStore);
 
         var mediaPlayer = new MediaPlayer();
@@ -122,25 +129,97 @@ public sealed partial class MainPage : Page
         mediaPlayer.MediaEnded += MediaPlayer_MediaEnded;
         PlayerElement.SetMediaPlayer(mediaPlayer);
 
-        RecentWorksView.ItemsSource = _visibleWorks;
-        LeftTrackList.ItemsSource = _leftTracks;
-        RightTrackList.ItemsSource = _rightTracks;
+        _searchTimer = DispatcherQueue.CreateTimer();
+        _searchTimer.IsRepeating = false;
+        _searchTimer.Interval = TimeSpan.FromMilliseconds(120);
+        _searchTimer.Tick += (_, _) => ApplyLibraryFilters(selectFirstIfNeeded: true);
         SmartCollectionComboBox.SelectedIndex = 0;
         SortComboBox.SelectedIndex = 0;
         _playbackProgressTimer = DispatcherQueue.CreateTimer();
         _playbackProgressTimer.Interval = TimeSpan.FromSeconds(1);
         _playbackProgressTimer.Tick += PlaybackProgressTimer_Tick;
-        _playbackProgressTimer.Start();
-        SetWorkPaneOpen(isOpen: true);
+        mediaPlayer.PlaybackSession.PlaybackStateChanged += PlaybackSession_PlaybackStateChanged;
+        SetWorkPaneOpen(isOpen: false);
         UpdatePlaybackUi();
 
+        SizeChanged += MainPage_SizeChanged;
         Loaded += MainPage_Loaded;
         AppLog.Info("MainPage constructed");
     }
 
+    private void MainPage_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // Leave space for a complete row of covers above the selected work.
+        var paneHeight = Math.Clamp(e.NewSize.Height - 428, 212, 448);
+        SelectedWorkPane.Height = paneHeight;
+        SelectedCoverColumn.Width = new GridLength(Math.Min(344, paneHeight - 76));
+        UpdateSelectedCoverFallback(_SelectedWork);
+    }
+
     private async void MainPage_Loaded(object sender, RoutedEventArgs e)
     {
+        Loaded -= MainPage_Loaded;
+        if (App.MainWindow is { } window)
+        {
+            window.AppWindow.Closing += AppWindow_Closing;
+        }
+
         await RunUiOperationAsync("MainPage loaded", LoadLibraryAsync, showError: true);
+        if (!_libraryReady)
+        {
+            LibrarySummaryText.Text = "読み込みに失敗しました";
+        }
+    }
+
+    private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (!_libraryReady || App.MainWindow is not { } window)
+        {
+            return;
+        }
+
+        args.Cancel = true;
+        if (_closing)
+        {
+            return;
+        }
+
+        _closing = true;
+        IsEnabled = false;
+        try
+        {
+            // Complete the native close event before requesting Close again.
+            await Task.Yield();
+            if (_NowPlayingWork is { } work &&
+                PlayerElement.MediaPlayer.PlaybackSession.PlaybackState == MediaPlaybackState.Playing)
+            {
+                PlayerElement.MediaPlayer.Pause();
+                _playbackProgressTimer!.Stop();
+                SaveCurrentPlaybackPosition();
+                await _libraryStore.SaveCheckpointAsync(work);
+            }
+
+            await _libraryStore.FlushCheckpointsAsync();
+            sender.Closing -= AppWindow_Closing;
+            window.Close();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Could not finish library saves on exit", ex);
+            _closing = false;
+            IsEnabled = true;
+            SaveErrorInfoBar.Message = $"終了時の保存に失敗しました。{ex.Message} 再度閉じると未保存の変更が失われる可能性があります。";
+            SaveErrorInfoBar.IsOpen = true;
+            sender.Closing -= AppWindow_Closing;
+        }
+    }
+
+    private void SetLibraryActionsEnabled(bool enabled)
+    {
+        foreach (var button in LibraryActions.Children.OfType<Button>())
+        {
+            button.IsEnabled = enabled;
+        }
     }
 
     private async Task LoadLibraryAsync()
@@ -148,15 +227,20 @@ public sealed partial class MainPage : Page
         await AppLog.OperationAsync("Load library", async () =>
         {
             SetStatus("ライブラリを読み込み中");
-            _works.Clear();
-
-            var works = await _libraryStore.LoadAsync();
+            var works = await Task.Run(() => _libraryStore.LoadAsync());
             foreach (var work in works)
             {
                 _works.Add(work);
             }
 
             AppLog.Info("Library works loaded into UI", LibrarySummaryContext(_works));
+
+            _libraryReady = true;
+            SetLibraryActionsEnabled(true);
+            ApplyLibraryFilters(selectFirstIfNeeded: true);
+            UpdateLibrarySummary();
+            AppLog.Info("Library UI ready", LibrarySummaryContext(_works));
+            LogFireAndForget(_searchIndex.PrepareAsync(_works), "Prepare library search");
 
             var updatedDurations = await BackfillLocalImportDurationsAsync(_works);
             if (updatedDurations > 0)
@@ -166,12 +250,14 @@ public sealed partial class MainPage : Page
                     ["updatedDurations"] = updatedDurations
                 });
                 await _libraryStore.SaveAsync(_works);
+                ApplyLibraryFilters(selectFirstIfNeeded: false);
+                if (_SelectedWork is not null)
+                {
+                    SelectedWorkStatsText.Text = CreateWorkStatsText(_SelectedWork);
+                    ArrangeTracks();
+                }
+                SetStatus("ローカルファイルの再生時間を更新しました");
             }
-
-            ApplyLibraryFilters(selectFirstIfNeeded: true);
-            UpdateLibrarySummary();
-            SetStatus(updatedDurations > 0 ? "ローカルファイルの再生時間を更新しました" : "待機中");
-            AppLog.Info("Library UI ready", LibrarySummaryContext(_works));
         });
     }
 
@@ -283,7 +369,7 @@ public sealed partial class MainPage : Page
 
     private void RecentWorksView_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
-        if (args.ItemContainer is GridViewItem container && args.Item is LibraryWork work)
+        if (!args.InRecycleQueue && args.ItemContainer is GridViewItem container && args.Item is LibraryWork work)
         {
             UpdateWorkTileSelectionVisual(container, work);
         }
@@ -291,23 +377,27 @@ public sealed partial class MainPage : Page
 
     private void WorkTileCoverImage_Loaded(object sender, RoutedEventArgs e)
     {
-        if (sender is Image image && image.DataContext is LibraryWork work)
-        {
-            RefreshWorkTileCoverImage(image, work);
-        }
+        ShowTileCover((Image)sender);
     }
 
     private void WorkTileCoverImage_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
-        if (sender is Image image && image.DataContext is LibraryWork work)
+        if (sender is Image { IsLoaded: true } image)
         {
-            RefreshWorkTileCoverImage(image, work);
+            ShowTileCover(image);
         }
     }
 
-    private void RefreshWorkTileCoverImage(Image image, LibraryWork work)
+    private void WorkTileCoverImage_Unloaded(object sender, RoutedEventArgs e)
     {
-        image.Source = CreateBitmapImage(work.CoverAssetPath);
+        _covers.Release((Image)sender);
+    }
+
+    private void ShowTileCover(Image image)
+    {
+        var work = image.DataContext as LibraryWork;
+        var fallback = image.FindName("WorkTileCoverFallback") as FrameworkElement;
+        _covers.Show(image, work?.CoverAssetPath, fallback);
     }
 
     private void CloseWorkPaneButton_Click(object sender, RoutedEventArgs e)
@@ -317,7 +407,6 @@ public sealed partial class MainPage : Page
 
     private void SetWorkPaneOpen(bool isOpen)
     {
-        _isWorkPaneOpen = isOpen;
         SelectedWorkPane.Visibility = isOpen ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -503,10 +592,6 @@ public sealed partial class MainPage : Page
             new StoreImportModeOption("取り込みのみ", "既存の候補JSONとダウンロード済みファイルだけをライブラリへ反映します。", RefreshCandidates: false, DownloadAudio: false)
         };
         var selectedMode = modeOptions[0];
-        var exportPath = FindStoreExportPath(selectedProvider);
-        var downloadsRoot = FindStoreDownloadsRoot(selectedProvider);
-        var exportedCount = TryReadDlsiteAudioExportCount(exportPath);
-        var downloadedCount = CountDownloadedDlsiteWorks(downloadsRoot);
 
         var content = new Grid
         {
@@ -539,7 +624,7 @@ public sealed partial class MainPage : Page
 
         var summary = new TextBlock
         {
-            Text = $"候補 {FormatCount(exportedCount)} / ダウンロード済み {downloadedCount} 件",
+            Text = "候補とダウンロード済みの件数を確認中…",
             TextWrapping = TextWrapping.WrapWholeWords
         };
         Grid.SetRow(summary, 2);
@@ -574,6 +659,38 @@ public sealed partial class MainPage : Page
             forceCheckBox.IsEnabled = selectedMode.DownloadAudio;
         }
 
+        var summaries = new Dictionary<StoreProviderOption, Task<string>>();
+        async Task UpdateSummaryAsync(StoreProviderOption provider)
+        {
+            summary.Text = "候補とダウンロード済みの件数を確認中…";
+            if (!summaries.TryGetValue(provider, out var counts))
+            {
+                counts = Task.Run(() =>
+                {
+                    var candidates = ReadStoreExportCount(FindStoreExportPath(provider));
+                    var downloaded = CountDownloadedDlsiteWorks(FindStoreDownloadsRoot(provider));
+                    return $"候補 {FormatCount(candidates)} / ダウンロード済み {downloaded} 件";
+                });
+                summaries.Add(provider, counts);
+            }
+
+            string text;
+            try
+            {
+                text = await counts;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("Store counts unavailable", ex, new Dictionary<string, object?> { ["provider"] = provider.Id });
+                text = $"件数を確認できませんでした。{ex.Message}";
+            }
+
+            if (selectedProvider == provider)
+            {
+                summary.Text = text;
+            }
+        }
+
         providerBox.SelectionChanged += (_, _) =>
         {
             if (providerBox.SelectedItem is not StoreProviderOption provider)
@@ -582,7 +699,7 @@ public sealed partial class MainPage : Page
             }
 
             selectedProvider = provider;
-            summary.Text = $"候補 {FormatCount(TryReadDlsiteAudioExportCount(FindStoreExportPath(provider)))} / ダウンロード済み {CountDownloadedDlsiteWorks(FindStoreDownloadsRoot(provider))} 件";
+            _ = UpdateSummaryAsync(provider);
         };
         modeBox.SelectionChanged += (_, _) =>
         {
@@ -593,6 +710,7 @@ public sealed partial class MainPage : Page
             }
         };
         UpdateDownloadControls();
+        _ = UpdateSummaryAsync(selectedProvider);
 
         var result = await ShowAppDialogAsync(
             "DMM/DLsite連携",
@@ -619,6 +737,48 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async Task<CloudSyncPlan?> PrepareSyncPlanAsync()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var progress = new ProgressBar { IsIndeterminate = true, Margin = new Thickness(0, 12, 0, 12) };
+        var dialog = ShowAppDialogAsync("同期するファイルを確認中", progress, "", "", "キャンセル", 480);
+        SyncSidebarButton.IsEnabled = false;
+        try
+        {
+            var works = _works.ToList();
+            var planning = _cloudSyncService.CreatePlanAsync(works, cancellation.Token);
+            if (await Task.WhenAny(planning, dialog) == dialog)
+            {
+                cancellation.Cancel();
+            }
+
+            var plan = await planning;
+            if (dialog.IsCompleted)
+            {
+                return null;
+            }
+
+            if (!works.SequenceEqual(_works))
+            {
+                throw new InvalidOperationException("確認中にライブラリが変更されました。もう一度同期してください。");
+            }
+
+            return plan;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            SyncSidebarButton.IsEnabled = true;
+            if (!dialog.IsCompleted)
+            {
+                CompleteAppDialog(AppDialogResult.Close);
+            }
+        }
+    }
+
     private async void SyncButton_Click(object sender, RoutedEventArgs e)
     {
         if (_isSyncing)
@@ -629,7 +789,12 @@ public sealed partial class MainPage : Page
 
         try
         {
-            var plan = await _cloudSyncService.CreatePlanAsync(_works.ToList());
+            var plan = await PrepareSyncPlanAsync();
+            if (plan is null)
+            {
+                return;
+            }
+
             AppLog.Info("Sync plan created", new Dictionary<string, object?>
             {
                 ["workCount"] = plan.Works.Count,
@@ -655,7 +820,9 @@ public sealed partial class MainPage : Page
             await _cloudSyncService.SyncAsync(
                 plan,
                 progress,
-                async (_, cancellationToken) => await _libraryStore.SaveAsync(_works, cancellationToken),
+                (checkpoint, token) => checkpoint.ChangedWork is { } changed
+                    ? _libraryStore.SaveCheckpointAsync(changed, token)
+                    : _libraryStore.SaveAsync(_works, token),
                 syncCancellation.Token);
             await _libraryStore.SaveAsync(_works, syncCancellation.Token);
             AppLog.Info("Sync completed", new Dictionary<string, object?>
@@ -714,6 +881,7 @@ public sealed partial class MainPage : Page
         string sourcePath;
         string sourceName;
         string? tempExtractPath = null;
+        string? zipPath = null;
         if (choice == ContentDialogResult.Primary)
         {
             var picker = new FolderPicker();
@@ -747,20 +915,27 @@ public sealed partial class MainPage : Page
             }
 
             tempExtractPath = Path.Combine(Path.GetTempPath(), "Audixa", "zip-import", Guid.NewGuid().ToString("n"));
-            Directory.CreateDirectory(tempExtractPath);
             AppLog.Info("Extracting local ZIP import", new Dictionary<string, object?>
             {
                 ["zipPath"] = file.Path,
                 ["tempExtractPath"] = tempExtractPath
             });
-            System.IO.Compression.ZipFile.ExtractToDirectory(file.Path, tempExtractPath);
+            zipPath = file.Path;
             sourcePath = tempExtractPath;
             sourceName = Path.GetFileNameWithoutExtension(file.Name);
         }
 
         try
         {
-            var importPlan = CreateLocalFileImportPlan(sourcePath, sourceName);
+            var importPlan = await Task.Run(() =>
+            {
+                if (zipPath is not null)
+                {
+                    ZipFile.ExtractToDirectory(zipPath, sourcePath);
+                }
+
+                return CreateLocalFileImportPlan(sourcePath, sourceName);
+            });
             AppLog.Info("Local import plan created", new Dictionary<string, object?>
             {
                 ["sourcePath"] = importPlan.SourcePath,
@@ -779,7 +954,7 @@ public sealed partial class MainPage : Page
                 return;
             }
 
-            var imported = await CreateWorkFromLocalImportPlanAsync(importPlan);
+            var imported = await Task.Run(() => CreateWorkFromLocalImportPlanAsync(importPlan));
             _works.Insert(0, imported);
             await _libraryStore.SaveAsync(_works);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
@@ -804,7 +979,7 @@ public sealed partial class MainPage : Page
             {
                 try
                 {
-                    Directory.Delete(tempExtractPath, recursive: true);
+                    await Task.Run(() => Directory.Delete(tempExtractPath, recursive: true));
                     AppLog.Info("Deleted local import temp directory", new Dictionary<string, object?>
                     {
                         ["tempExtractPath"] = tempExtractPath
@@ -1017,7 +1192,7 @@ public sealed partial class MainPage : Page
             });
             SetStatus($"{provider.Label}音声候補を読み込み中");
             var json = await File.ReadAllTextAsync(exportPath);
-            var metadataWorks = DlsiteAudioExportParser.Parse(json);
+            var metadataWorks = await Task.Run(() => DlsiteAudioExportParser.Parse(json));
             AppLog.Info("Store audio export parsed", new Dictionary<string, object?>
             {
                 ["provider"] = provider.Id,
@@ -1099,12 +1274,6 @@ public sealed partial class MainPage : Page
             if (coversAdded > 0)
             {
                 await _libraryStore.SaveAsync(_works);
-                ApplyLibraryFilters(selectFirstIfNeeded: false);
-                UpdateLibrarySummary();
-                if (_SelectedWork is not null)
-                {
-                    SelectWork(_SelectedWork);
-                }
             }
 
             UpdateStoreImportProgress(new StoreImportProgress(attachStep, Math.Max(0, attachStep - 1), totalSteps, "Track紐づけ", provider.Label, "ダウンロード済み音声をTrackに紐づけ中")
@@ -1200,19 +1369,22 @@ public sealed partial class MainPage : Page
         IReadOnlyList<StoreWorkMetadata> metadataWorks,
         IReadOnlyDictionary<string, LibraryWork> worksById)
     {
-        var candidates = metadataWorks
+        var covers = metadataWorks
             .Select((metadata, index) => new { Metadata = metadata, Index = index })
             .Where(item => item.Metadata.CoverImageUri is not null)
             .Select(item =>
             {
                 var workId = DlsiteAudioExportParser.CreateLibraryWorkId(item.Metadata.SourceKind, item.Metadata.ExternalWorkId);
-                return worksById.TryGetValue(workId, out var work) && ShouldRefreshStoreCover(work.CoverAssetPath)
-                    ? new StoreCoverDownloadCandidate(item.Index, item.Metadata, work)
+                return worksById.TryGetValue(workId, out var work)
+                    ? new StoreCoverDownloadCandidate(item.Index, item.Metadata, work, work.CoverAssetPath)
                     : null;
             })
             .Where(candidate => candidate is not null)
             .Select(candidate => candidate!)
             .ToList();
+        var candidates = await Task.Run(() => covers
+            .Where(candidate => ShouldRefreshStoreCover(candidate.CoverPath))
+            .ToList());
         if (candidates.Count == 0)
         {
             return 0;
@@ -1260,19 +1432,23 @@ public sealed partial class MainPage : Page
                     return;
                 }
 
-                var workDirectory = _libraryStore.CreateWorkDirectory(candidate.Work.Id);
-                var coverDirectory = Path.Combine(workDirectory, "cover_image");
-                Directory.CreateDirectory(coverDirectory);
-                var extension = GetImageExtension(response.Content.Headers.ContentType?.MediaType, candidate.Metadata.CoverImageUri!);
-                var coverPath = Path.Combine(coverDirectory, $"001-cover{extension}");
-                await using (var output = File.Create(coverPath))
+                var asset = await Task.Run(async () =>
                 {
-                    await response.Content.CopyToAsync(output);
-                }
+                    var coverDirectory = Path.Combine(_libraryStore.CreateWorkDirectory(candidate.Work.Id), "cover_image");
+                    Directory.CreateDirectory(coverDirectory);
+                    var extension = GetImageExtension(response.Content.Headers.ContentType?.MediaType, candidate.Metadata.CoverImageUri!);
+                    var coverPath = Path.Combine(coverDirectory, $"001-cover{extension}");
+                    await using (var output = File.Create(coverPath))
+                    {
+                        await response.Content.CopyToAsync(output);
+                    }
+
+                    return LocalAssetFactory.Create(candidate.Work, coverPath, "cover_image", 1);
+                });
 
                 lock (resultsLock)
                 {
-                    results.Add(new StoreCoverDownloadResult(candidate.Index, candidate.Work, coverPath));
+                    results.Add(new StoreCoverDownloadResult(candidate.Index, candidate.Work, asset));
                 }
             }
             catch (Exception ex)
@@ -1304,31 +1480,17 @@ public sealed partial class MainPage : Page
         }));
 
         var added = 0;
-        var lastListRefresh = Stopwatch.StartNew();
         foreach (var result in results.OrderBy(result => result.Index))
         {
-            var asset = LocalAssetFactory.Create(result.Work, result.CoverPath, "cover_image", 1);
-            if (!result.Work.Assets.Any(existing => string.Equals(existing.Path, result.CoverPath, StringComparison.OrdinalIgnoreCase)))
+            var asset = result.Asset;
+            if (!result.Work.Assets.Any(existing => string.Equals(existing.Path, asset.Path, StringComparison.OrdinalIgnoreCase)))
             {
                 result.Work.Assets.Add(asset);
             }
 
-            ClearCachedCoverImage(result.Work.CoverAssetPath);
-            result.Work.CoverAssetPath = result.CoverPath;
-            ClearCachedCoverImage(result.Work.CoverAssetPath);
+            result.Work.CoverAssetPath = asset.Path;
+            RefreshCoverDisplay(result.Work);
             added++;
-            RefreshStoreCoverDisplay(result.Work, refreshList: added <= 3 || lastListRefresh.Elapsed >= TimeSpan.FromMilliseconds(750));
-            if (lastListRefresh.Elapsed >= TimeSpan.FromMilliseconds(750))
-            {
-                lastListRefresh.Restart();
-            }
-
-            await Task.Yield();
-        }
-
-        if (added > 0)
-        {
-            RefreshRecentWorkBindings();
         }
 
         return added;
@@ -1383,9 +1545,25 @@ public sealed partial class MainPage : Page
             }
 
             var downloadDirectory = Path.Combine(downloadsRoot, metadata.ExternalWorkId);
-            if (!Directory.Exists(downloadDirectory))
+            var trackPaths = work.Tracks.Select(track => track.AssetPath).ToArray();
+            var (hasTracks, hasDirectory, completedFiles, listFilesStopwatch) = await Task.Run(() =>
             {
-                if (HasUsableStoreTracks(work))
+                var usable = HasUsableStoreTracks(trackPaths);
+                var exists = Directory.Exists(downloadDirectory);
+                var timer = Stopwatch.StartNew();
+                List<string> files = exists
+                    ? Directory.EnumerateFiles(downloadDirectory, "*", SearchOption.TopDirectoryOnly)
+                        .Where(file => !file.EndsWith(".crdownload", StringComparison.OrdinalIgnoreCase))
+                        .Where(file => IsImportableAudioFile(file) || Path.GetExtension(file).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(file => file, StringComparer.CurrentCultureIgnoreCase)
+                        .ToList()
+                    : [];
+                timer.Stop();
+                return (usable, exists, files, timer);
+            });
+            if (!hasDirectory)
+            {
+                if (hasTracks)
                 {
                     itemStopwatch.Stop();
                     diagnostics.Add(StoreTrackImportDiagnosticItem.Skipped(metadata, work.Id, "tracks_already_registered", itemStopwatch.ElapsedMilliseconds));
@@ -1398,16 +1576,9 @@ public sealed partial class MainPage : Page
                 continue;
             }
 
-            var listFilesStopwatch = Stopwatch.StartNew();
-            var completedFiles = Directory.EnumerateFiles(downloadDirectory, "*", SearchOption.TopDirectoryOnly)
-                .Where(file => !file.EndsWith(".crdownload", StringComparison.OrdinalIgnoreCase))
-                .Where(file => IsImportableAudioFile(file) || Path.GetExtension(file).Equals(".zip", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(file => file, StringComparer.CurrentCultureIgnoreCase)
-                .ToList();
-            listFilesStopwatch.Stop();
             if (completedFiles.Count == 0)
             {
-                if (HasUsableStoreTracks(work))
+                if (hasTracks)
                 {
                     itemStopwatch.Stop();
                     diagnostics.Add(StoreTrackImportDiagnosticItem.Skipped(metadata, work.Id, "tracks_already_registered", itemStopwatch.ElapsedMilliseconds) with
@@ -1426,7 +1597,7 @@ public sealed partial class MainPage : Page
                 continue;
             }
 
-            if (HasUsableStoreTracks(work) && !resetExistingTracks)
+            if (hasTracks && !resetExistingTracks)
             {
                 alreadyRegisteredDownloads++;
                 DeleteUnreferencedWorkAudioFiles(work);
@@ -1458,6 +1629,7 @@ public sealed partial class MainPage : Page
                 }
 
                 work.Tracks.Clear();
+                RefreshWorkMetadata(work);
             }
 
             try
@@ -1486,6 +1658,7 @@ public sealed partial class MainPage : Page
                 {
                     work.Tracks.Add(track);
                 }
+                RefreshWorkMetadata(work);
                 addTracksStopwatch.Stop();
 
                 worksUpdated++;
@@ -1800,10 +1973,9 @@ public sealed partial class MainPage : Page
         return Path.Combine(_libraryStore.GetWorkDirectory(work.Id), "store-import", "archive-manifest.json");
     }
 
-    private static bool HasUsableStoreTracks(LibraryWork work)
+    private static bool HasUsableStoreTracks(string[] paths)
     {
-        return work.Tracks.Count > 0 &&
-            work.Tracks.All(track => !string.IsNullOrWhiteSpace(track.AssetPath) && File.Exists(track.AssetPath));
+        return paths.Length > 0 && paths.All(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path));
     }
 
     private static void DeleteUnreferencedWorkAudioFiles(LibraryWork work)
@@ -2151,11 +2323,11 @@ public sealed partial class MainPage : Page
     private static async Task<int> BackfillLocalImportDurationsAsync(IEnumerable<LibraryWork> works)
     {
         var updatedCount = 0;
-        foreach (var work in works.Where(work => work.SourceKind == "local_files"))
+        foreach (var work in works.Where(work => work.SourceKind == "local_files").ToList())
         {
-            foreach (var track in work.Tracks.Where(ShouldBackfillDuration))
+            foreach (var track in work.Tracks.Where(ShouldBackfillDuration).ToList())
             {
-                var durationSeconds = await AudioDurationReader.ReadDurationSecondsAsync(track.AssetPath);
+                var durationSeconds = await Task.Run(() => AudioDurationReader.ReadDurationSecondsAsync(track.AssetPath));
                 if (durationSeconds <= 0)
                 {
                     continue;
@@ -2172,9 +2344,7 @@ public sealed partial class MainPage : Page
 
     private static bool ShouldBackfillDuration(LibraryTrack track)
     {
-        return track.DurationSeconds <= 0 &&
-            !string.IsNullOrWhiteSpace(track.AssetPath) &&
-            File.Exists(track.AssetPath);
+        return track.DurationSeconds <= 0 && !string.IsNullOrWhiteSpace(track.AssetPath);
     }
 
     private async Task<bool> ShowLocalFileImportPreviewAsync(LocalFileImportPlan importPlan)
@@ -2351,14 +2521,17 @@ public sealed partial class MainPage : Page
 
     private async Task WriteRegisteredStoreWorkIdsAsync(StoreProviderOption provider)
     {
-        var ids = _works
-            .Where(HasUsableStoreTracks)
-            .Select(work => FindStoreExternalWorkId(work, provider))
-            .Where(id => !string.IsNullOrWhiteSpace(id))
-            .Select(id => id!)
+        var candidates = _works
+            .Select(work => (Work: work, Id: FindStoreExternalWorkId(work, provider)))
+            .Where(item => !string.IsNullOrWhiteSpace(item.Id))
+            .Select(item => (Id: item.Id!, Paths: item.Work.Tracks.Select(track => track.AssetPath).ToArray()))
+            .ToList();
+        var ids = await Task.Run(() => candidates
+            .Where(item => HasUsableStoreTracks(item.Paths))
+            .Select(item => item.Id)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .ToList());
         var path = FindRegisteredStoreWorkIdsPath(provider);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllTextAsync(
@@ -2491,6 +2664,18 @@ public sealed partial class MainPage : Page
 
     private static string? FindRepositoryRoot()
     {
+        var installedRoot = Path.Combine(AppContext.BaseDirectory, "audixa-repository.txt");
+        if (File.Exists(installedRoot))
+        {
+            var path = File.ReadAllText(installedRoot).Trim();
+            if (!Path.IsPathFullyQualified(path) || !File.Exists(Path.Combine(path, "tools", "store-browser.ps1")))
+            {
+                throw new DirectoryNotFoundException($"ストア連携ツールが見つかりません。現在のリポジトリから再インストールしてください: {path}");
+            }
+
+            return path;
+        }
+
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null)
         {
@@ -2506,24 +2691,19 @@ public sealed partial class MainPage : Page
         return null;
     }
 
-    private static int? TryReadDlsiteAudioExportCount(string? exportPath)
+    private static int? ReadStoreExportCount(string? exportPath)
     {
-        if (string.IsNullOrWhiteSpace(exportPath) || !File.Exists(exportPath))
+        if (string.IsNullOrWhiteSpace(exportPath))
         {
             return null;
         }
 
         try
         {
-            var json = File.ReadAllText(exportPath);
-            return DlsiteAudioExportParser.Parse(json).Count;
+            return DlsiteAudioExportParser.Parse(File.ReadAllText(exportPath)).Count;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            AppLog.Warn("Store audio export count read failed", ex, new Dictionary<string, object?>
-            {
-                ["exportPath"] = exportPath
-            });
             return null;
         }
     }
@@ -3445,9 +3625,7 @@ public sealed partial class MainPage : Page
         {
             SetStatus("カバー画像を取得中");
             UpdateImportJobStep("カバー画像を取得中", "ワーク画像を保存しています", 1);
-            ClearCachedCoverImage(work.CoverAssetPath);
             work.CoverAssetPath = await _coverArtService.DownloadPreferredAsync(coverArt, workDirectory);
-            ClearCachedCoverImage(work.CoverAssetPath);
         }
         catch (Exception ex)
         {
@@ -3728,7 +3906,24 @@ public sealed partial class MainPage : Page
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        ApplyLibraryFilters(selectFirstIfNeeded: true);
+        _searchTimer.Stop();
+        if (string.IsNullOrWhiteSpace(SearchBox.Text))
+        {
+            ApplyLibraryFilters(selectFirstIfNeeded: true);
+        }
+        else
+        {
+            _searchTimer.Start();
+        }
+    }
+
+    private void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter && _searchTimer.IsRunning)
+        {
+            ApplyLibraryFilters(selectFirstIfNeeded: true);
+            e.Handled = true;
+        }
     }
 
     private void ClearSearchButton_Click(object sender, RoutedEventArgs e)
@@ -3755,26 +3950,33 @@ public sealed partial class MainPage : Page
 
     private void ApplyLibraryFilters(bool selectFirstIfNeeded)
     {
-        if (SearchBox is null || SmartCollectionComboBox is null || SortComboBox is null)
+        if (!_libraryReady)
         {
             return;
         }
 
+        _searchTimer.Stop();
         var query = SearchBox.Text.Trim();
+        var tokens = LibrarySearchIndex.CreateSearchTokens(query);
         var smartCollection = GetSelectedComboTag(SmartCollectionComboBox, "all");
         var sortMode = GetSelectedComboTag(SortComboBox, "imported_desc");
         var filtered = _works
             .Where(work => _showStoreWorks || !IsStoreSourceWork(work))
-            .Where(work => MatchesSearch(work, query))
+            .Where(work => _searchIndex.Matches(work, tokens))
             .Where(work => MatchesSmartCollection(work, smartCollection));
+        var results = ApplyLibrarySort(filtered, sortMode).ToList();
 
-        filtered = ApplyLibrarySort(filtered, sortMode);
-
-        var SelectedWork = _SelectedWork;
-        _visibleWorks.Clear();
-        foreach (var work in filtered)
+        // Leave the scroll position and containers alone for metadata-only changes.
+        if (!_visibleWorks.SequenceEqual(results))
         {
-            _visibleWorks.Add(work);
+            var selected = _isWorkSelectionMode
+                ? RecentWorksView.SelectedItems.OfType<LibraryWork>().Intersect(results).ToList()
+                : [];
+            _visibleWorks.ReplaceAll(results);
+            foreach (var work in selected)
+            {
+                RecentWorksView.SelectedItems.Add(work);
+            }
         }
 
         SearchResultText.Text = $"{_visibleWorks.Count} 件";
@@ -3782,7 +3984,6 @@ public sealed partial class MainPage : Page
         ClearSearchButton.Visibility = query.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         var isEmptyLibrary = _works.Count == 0;
         EmptyLibraryPanel.Visibility = isEmptyLibrary ? Visibility.Visible : Visibility.Collapsed;
-        UpdateLibraryDensityLayout();
 
         if (_isWorkSelectionMode)
         {
@@ -3791,9 +3992,9 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        if (SelectedWork is not null && _visibleWorks.Contains(SelectedWork))
+        if (_SelectedWork is not null && _visibleWorks.Contains(_SelectedWork))
         {
-            RecentWorksView.SelectedItem = SelectedWork;
+            RecentWorksView.SelectedItem = _SelectedWork;
             return;
         }
 
@@ -3801,61 +4002,33 @@ public sealed partial class MainPage : Page
         {
             SelectWork(_visibleWorks.FirstOrDefault());
         }
-        else if (SelectedWork is not null && !_visibleWorks.Contains(SelectedWork))
+        else if (_SelectedWork is not null)
         {
             SelectWork(null);
         }
     }
 
-    private void UpdateLibraryDensityLayout()
+    // One reset lets GridView reuse its existing containers across searches.
+    private sealed class WorkResults : ObservableCollection<LibraryWork>
     {
-        LibraryTopRow.Height = new GridLength(1, GridUnitType.Star);
-        SelectedPaneRow.Height = GridLength.Auto;
-        LibraryItemsRow.Height = new GridLength(1, GridUnitType.Star);
+        public void ReplaceAll(IEnumerable<LibraryWork> results)
+        {
+            CheckReentrancy();
+            Items.Clear();
+            foreach (var work in results)
+            {
+                Items.Add(work);
+            }
+
+            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        }
     }
 
     private static string GetSelectedComboTag(ComboBox comboBox, string fallback)
     {
         return (comboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? fallback;
-    }
-
-    private static bool MatchesSearch(LibraryWork work, string query)
-    {
-        if (string.IsNullOrWhiteSpace(query))
-        {
-            return true;
-        }
-
-        var queryTokens = CreateSearchTokens(query);
-        if (queryTokens.Count == 0)
-        {
-            return true;
-        }
-
-        var fields = new List<string?>
-        {
-            work.WorkTitle,
-            work.WorkTitle,
-            work.CreatorName,
-            work.CreatorLine,
-            work.Genre
-        };
-        fields.AddRange(work.Tags);
-        fields.AddRange(work.SearchAliases);
-        foreach (var creator in work.Creators)
-        {
-            fields.Add(creator.Name);
-        }
-
-        foreach (var track in work.Tracks)
-        {
-            fields.Add(track.Title);
-            fields.Add(track.CreatorName);
-            fields.AddRange(track.SearchAliases);
-        }
-
-        var searchable = CreateSearchableText(fields);
-        return queryTokens.All(token => searchable.Contains(token, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool IsStoreSourceWork(LibraryWork work)
@@ -3927,137 +4100,6 @@ public sealed partial class MainPage : Page
             (track.DurationSeconds == 0 || track.PlaybackPositionSeconds < Math.Max(0, track.DurationSeconds - 30)));
     }
 
-    private static IReadOnlyList<string> CreateSearchTokens(string value)
-    {
-        return CreateSearchableText([value])
-            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-    }
-
-    private static string CreateSearchableText(IEnumerable<string?> values)
-    {
-        var tokens = new List<string>();
-        foreach (var value in values)
-        {
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                continue;
-            }
-
-            var normalized = NormalizeSearchText(value);
-            if (normalized.Length == 0)
-            {
-                continue;
-            }
-
-            tokens.Add(normalized);
-            var romanized = RomanizeKana(normalized);
-            if (!string.Equals(normalized, romanized, StringComparison.Ordinal))
-            {
-                tokens.Add(romanized);
-            }
-        }
-
-        return string.Join(' ', tokens);
-    }
-
-    private static string NormalizeSearchText(string value)
-    {
-        var normalized = value.Normalize(NormalizationForm.FormKC).ToLowerInvariant();
-        var builder = new StringBuilder(normalized.Length);
-        foreach (var character in normalized)
-        {
-            var current = character;
-            if (current is >= '\u30A1' and <= '\u30F6')
-            {
-                current = (char)(current - 0x60);
-            }
-
-            builder.Append(char.IsLetterOrDigit(current) || IsKana(current) ? current : ' ');
-        }
-
-        return string.Join(' ', builder.ToString()
-            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-    }
-
-    private static bool IsKana(char value)
-    {
-        return value is >= '\u3040' and <= '\u309F';
-    }
-
-    private static string RomanizeKana(string value)
-    {
-        var builder = new StringBuilder(value.Length);
-        for (var index = 0; index < value.Length; index++)
-        {
-            var current = value[index];
-            if (current == 'っ' && index + 1 < value.Length)
-            {
-                var next = RomanizeKanaSyllable(value[index + 1].ToString());
-                if (next.Length > 0)
-                {
-                    builder.Append(next[0]);
-                }
-
-                continue;
-            }
-
-            if (index + 1 < value.Length)
-            {
-                var pair = value.Substring(index, 2);
-                var romanizedPair = RomanizeKanaSyllable(pair);
-                if (romanizedPair.Length > 0)
-                {
-                    builder.Append(romanizedPair);
-                    index++;
-                    continue;
-                }
-            }
-
-            var romanized = RomanizeKanaSyllable(current.ToString());
-            builder.Append(romanized.Length == 0 ? current : romanized);
-        }
-
-        return builder.ToString();
-    }
-
-    private static string RomanizeKanaSyllable(string value)
-    {
-        return value switch
-        {
-            "きゃ" => "kya", "きゅ" => "kyu", "きょ" => "kyo",
-            "しゃ" => "sha", "しゅ" => "shu", "しょ" => "sho",
-            "ちゃ" => "cha", "ちゅ" => "chu", "ちょ" => "cho",
-            "にゃ" => "nya", "にゅ" => "nyu", "にょ" => "nyo",
-            "ひゃ" => "hya", "ひゅ" => "hyu", "ひょ" => "hyo",
-            "みゃ" => "mya", "みゅ" => "myu", "みょ" => "myo",
-            "りゃ" => "rya", "りゅ" => "ryu", "りょ" => "ryo",
-            "ぎゃ" => "gya", "ぎゅ" => "gyu", "ぎょ" => "gyo",
-            "じゃ" => "ja", "じゅ" => "ju", "じょ" => "jo",
-            "びゃ" => "bya", "びゅ" => "byu", "びょ" => "byo",
-            "ぴゃ" => "pya", "ぴゅ" => "pyu", "ぴょ" => "pyo",
-            "あ" => "a", "い" => "i", "う" => "u", "え" => "e", "お" => "o",
-            "か" => "ka", "き" => "ki", "く" => "ku", "け" => "ke", "こ" => "ko",
-            "さ" => "sa", "し" => "shi", "す" => "su", "せ" => "se", "そ" => "so",
-            "た" => "ta", "ち" => "chi", "つ" => "tsu", "て" => "te", "と" => "to",
-            "な" => "na", "に" => "ni", "ぬ" => "nu", "ね" => "ne", "の" => "no",
-            "は" => "ha", "ひ" => "hi", "ふ" => "fu", "へ" => "he", "ほ" => "ho",
-            "ま" => "ma", "み" => "mi", "む" => "mu", "め" => "me", "も" => "mo",
-            "や" => "ya", "ゆ" => "yu", "よ" => "yo",
-            "ら" => "ra", "り" => "ri", "る" => "ru", "れ" => "re", "ろ" => "ro",
-            "わ" => "wa", "を" => "wo", "ん" => "n",
-            "が" => "ga", "ぎ" => "gi", "ぐ" => "gu", "げ" => "ge", "ご" => "go",
-            "ざ" => "za", "じ" => "ji", "ず" => "zu", "ぜ" => "ze", "ぞ" => "zo",
-            "だ" => "da", "ぢ" => "ji", "づ" => "zu", "で" => "de", "ど" => "do",
-            "ば" => "ba", "び" => "bi", "ぶ" => "bu", "べ" => "be", "ぼ" => "bo",
-            "ぱ" => "pa", "ぴ" => "pi", "ぷ" => "pu", "ぺ" => "pe", "ぽ" => "po",
-            "ぁ" => "a", "ぃ" => "i", "ぅ" => "u", "ぇ" => "e", "ぉ" => "o",
-            "ゃ" => "ya", "ゅ" => "yu", "ょ" => "yo", "ー" => "",
-            _ => ""
-        };
-    }
-
     private static string CreateWorkStatsText(LibraryWork work)
     {
         var parts = new List<string>
@@ -4100,19 +4142,18 @@ public sealed partial class MainPage : Page
             work = null;
         }
 
+        var selectionChanged = !ReferenceEquals(_SelectedWork, work);
         _SelectedWork = work;
         RecentWorksView.SelectedItem = work;
-        UpdateWorkTileSelectionVisuals();
-        _leftTracks.Clear();
-        _rightTracks.Clear();
+        if (selectionChanged || (work is not null && !_displayedTracks.SequenceEqual(work.Tracks)))
+        {
+            ShowTracks(work);
+            UpdateWorkTileSelectionVisuals();
+        }
 
         if (work is null)
         {
-            if (_works.Count == 0)
-            {
-                SetWorkPaneOpen(isOpen: false);
-            }
-
+            SetWorkPaneOpen(isOpen: false);
             SelectedWorkTitleText.Text = "ワークがありません";
             SelectedCreatorText.Text = "CDまたはローカルファイルからワークを作成";
             SelectedMetadataText.Text = "CD、音声、朗読、ASMR、オーディオブックも同じワークとして扱います。";
@@ -4128,7 +4169,7 @@ public sealed partial class MainPage : Page
             EditCoverImageButton.IsEnabled = false;
             EditCoverImageButton.Visibility = Visibility.Collapsed;
             SelectedCoverHoverOverlay.Visibility = Visibility.Collapsed;
-            SelectedCoverImage.Source = null;
+            _covers.Release(SelectedCoverImage);
             UpdateSelectedCoverFallback(null);
             UpdateIdleNowPlayingSummary();
             return;
@@ -4149,54 +4190,95 @@ public sealed partial class MainPage : Page
         EditCoverImageButton.IsEnabled = true;
         EditCoverImageButton.Visibility = Visibility.Collapsed;
         SelectedCoverHoverOverlay.Visibility = Visibility.Collapsed;
-        SelectedCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
         UpdateSelectedCoverFallback(work);
-
-        var showDiscNumber = HasMultipleDiscs(work.Tracks);
-        foreach (var track in work.Tracks)
-        {
-            track.ShowDiscNumber = showDiscNumber;
-        }
-
-        var splitIndex = (int)Math.Ceiling(work.Tracks.Count / 2.0);
-        foreach (var track in work.Tracks.Take(splitIndex))
-        {
-            _leftTracks.Add(track);
-        }
-
-        foreach (var track in work.Tracks.Skip(splitIndex))
-        {
-            _rightTracks.Add(track);
-        }
+        _covers.Show(SelectedCoverImage, work.CoverAssetPath, SelectedCoverFallback, detail: true);
 
         SetWorkPaneOpen(isOpen: true);
         UpdateIdleNowPlayingSummary();
     }
 
-    private void RefreshStoreCoverDisplay(LibraryWork work, bool refreshList)
+    private void ShowTracks(LibraryWork? work)
     {
+        _displayedTracks = work?.Tracks.ToArray() ?? [];
+        var showDiscNumber = HasMultipleDiscs(_displayedTracks);
+        foreach (var track in _displayedTracks)
+        {
+            track.ShowDiscNumber = showDiscNumber;
+        }
+
+        ArrangeTracks();
+        WorkDetailsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+    }
+
+    private void TrackRows_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var twoColumns = e.NewSize.Width >= 600;
+        if (e.NewSize.Width > 0 && twoColumns != _twoTrackColumns)
+        {
+            _twoTrackColumns = twoColumns;
+            ArrangeTracks();
+        }
+    }
+
+    private void ArrangeTracks()
+    {
+        ((UniformGridLayout)TrackRows.Layout).MaximumRowsOrColumns = _twoTrackColumns ? 2 : 1;
+        if (!_twoTrackColumns)
+        {
+            TrackRows.ItemsSource = _displayedTracks.ToList();
+            return;
+        }
+
+        // Keep the existing reading order (down the left column, then the right)
+        // and share the outer ScrollViewer's viewport for row virtualization.
+        var split = (_displayedTracks.Count + 1) / 2;
+        var interleaved = new List<LibraryTrack>(_displayedTracks.Count);
+        for (var i = 0; i < split; i++)
+        {
+            interleaved.Add(_displayedTracks[i]);
+            if (i + split < _displayedTracks.Count)
+            {
+                interleaved.Add(_displayedTracks[i + split]);
+            }
+        }
+
+        TrackRows.ItemsSource = interleaved;
+    }
+
+    private void RefreshCoverDisplay(LibraryWork work)
+    {
+        _covers.Invalidate(work.CoverAssetPath);
+        if (RecentWorksView.ContainerFromItem(work) is GridViewItem { ContentTemplateRoot: FrameworkElement root } &&
+            root.FindName("WorkTileCoverImage") is Image tile)
+        {
+            _covers.Release(tile);
+            ShowTileCover(tile);
+        }
+
         if (ReferenceEquals(_SelectedWork, work))
         {
-            SelectedCoverImage.Source = CreateBitmapImage(work.CoverAssetPath);
+            _covers.Release(SelectedCoverImage);
             UpdateSelectedCoverFallback(work);
+            _covers.Show(SelectedCoverImage, work.CoverAssetPath, SelectedCoverFallback, detail: true);
         }
 
-        if (ReferenceEquals(_NowPlayingWork, work))
+        if (ReferenceEquals(_NowPlayingWork ?? _SelectedWork, work))
         {
-            SetNowPlayingCoverImageSource(work.CoverAssetPath, force: true);
-        }
-
-        if (refreshList)
-        {
-            RefreshRecentWorkBindings();
+            _covers.Release(NowPlayingCoverImage);
+            _covers.Show(NowPlayingCoverImage, work.CoverAssetPath);
         }
     }
 
     private void UpdateWorkTileSelectionVisuals()
     {
-        foreach (var work in _visibleWorks)
+        if (RecentWorksView.ItemsPanelRoot is not { } panel)
         {
-            if (RecentWorksView.ContainerFromItem(work) is GridViewItem container)
+            return;
+        }
+
+        foreach (var container in panel.Children.OfType<GridViewItem>())
+        {
+            if (container.Content is LibraryWork work)
             {
                 UpdateWorkTileSelectionVisual(container, work);
             }
@@ -4238,10 +4320,13 @@ public sealed partial class MainPage : Page
     private void UpdateSelectedCoverFallback(LibraryWork? work)
     {
         var hasCover = work is not null && !string.IsNullOrWhiteSpace(work.CoverAssetPath);
-        var coverSize = hasCover ? 344 : 284;
+        var coverSize = Math.Min(SelectedCoverColumn.Width.Value, hasCover ? 344 : 284);
         SelectedCoverFrame.Width = coverSize;
         SelectedCoverFrame.Height = coverSize;
-        SelectedCoverFallback.Visibility = hasCover ? Visibility.Collapsed : Visibility.Visible;
+        if (!hasCover)
+        {
+            SelectedCoverFallback.Visibility = Visibility.Visible;
+        }
         SelectedCoverInitialText.Text = work is null ? "ワーク" : LibraryWork.FormatWorkKind(work.WorkKind);
         SelectedCoverInitialText.FontSize = hasCover ? 48 : 42;
         SelectedCoverKindText.Text = "カバーなし";
@@ -4801,7 +4886,7 @@ public sealed partial class MainPage : Page
         {
             var workDirectory = _libraryStore.CreateWorkDirectory(work.Id);
             var nextCoverIndex = work.Assets.Count(asset => asset.Kind == "cover_image") + 1;
-            copiedCoverPath = CopyImportAsset(sourcePath, workDirectory, "cover_image", nextCoverIndex);
+            copiedCoverPath = await Task.Run(() => CopyImportAsset(sourcePath, workDirectory, "cover_image", nextCoverIndex));
             addedAsset = LocalAssetFactory.Create(work, copiedCoverPath, "cover_image", nextCoverIndex);
             work.Assets.Add(addedAsset);
             work.CoverAssetPath = copiedCoverPath;
@@ -4811,15 +4896,10 @@ public sealed partial class MainPage : Page
             }
 
             await _libraryStore.SaveAsync(_works);
-            ClearCachedCoverImage(originalCoverPath);
-            ClearCachedCoverImage(copiedCoverPath);
+            RefreshCoverDisplay(work);
+            RefreshWorkMetadata(work);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
-            RefreshRecentWorkBindings();
             SelectWork(work);
-            if (ReferenceEquals(_NowPlayingWork, work))
-            {
-                SetNowPlayingCoverImageSource(work.CoverAssetPath, force: true);
-            }
 
             SetStatus("カバー画像を変更しました");
         }
@@ -5475,8 +5555,8 @@ public sealed partial class MainPage : Page
         try
         {
             await _libraryStore.SaveAsync(_works);
+            RefreshWorkMetadata(work);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
-            RefreshRecentWorkBindings();
             SelectWork(work);
             SetStatus("ワークを保存しました");
         }
@@ -5488,8 +5568,8 @@ public sealed partial class MainPage : Page
             work.Creators = new ObservableCollection<LibraryCreator>(originalCreators);
             work.Tags = new ObservableCollection<string>(originalTags);
             work.SearchAliases = new ObservableCollection<string>(originalAliases);
+            RefreshWorkMetadata(work);
             ApplyLibraryFilters(selectFirstIfNeeded: false);
-            RefreshRecentWorkBindings();
             SelectWork(work);
             await ShowErrorAsync("ワークを保存できませんでした", ex.Message);
         }
@@ -5790,6 +5870,11 @@ public sealed partial class MainPage : Page
     {
         SaveCurrentPlaybackPosition();
         PlayerElement.MediaPlayer.Pause();
+        _playbackProgressTimer!.Stop();
+        if (_NowPlayingWork is { } work)
+        {
+            LogFireAndForget(SavePlaybackPositionAsync(work), "Save playback position on stop", TrackContext(_nowPlayingTrack, work));
+        }
         PlayerElement.MediaPlayer.Source = null;
         _NowPlayingWork = null;
         _nowPlayingTrack = null;
@@ -5810,13 +5895,13 @@ public sealed partial class MainPage : Page
         if (_SelectedWork is { } work)
         {
             NowPlayingWorkText.Text = work.WorkTitle;
-            SetNowPlayingCoverImageSource(work.CoverAssetPath);
+            _covers.Show(NowPlayingCoverImage, work.CoverAssetPath);
             UpdateNowPlayingSourceLink(work);
         }
         else
         {
             NowPlayingWorkText.Text = _works.Count == 0 ? "ワークを追加" : "ワークを選択";
-            SetNowPlayingCoverImageSource(null);
+            _covers.Show(NowPlayingCoverImage, null);
             UpdateNowPlayingSourceLink(null);
         }
 
@@ -5850,9 +5935,9 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private void TrackList_ItemClick(object sender, ItemClickEventArgs e)
+    private void TrackButton_Click(object sender, RoutedEventArgs e)
     {
-        if (e.ClickedItem is LibraryTrack track)
+        if (sender is Button { DataContext: LibraryTrack track })
         {
             PlayTrackFromTrack(track);
         }
@@ -5860,83 +5945,77 @@ public sealed partial class MainPage : Page
 
     private void TrackTitleViewport_Loaded(object sender, RoutedEventArgs e)
     {
-        if (sender is ScrollViewer viewport)
-        {
-            QueueTrackTitleAnimationUpdate(viewport);
-        }
+        UpdateTrackTitleAnimation((Canvas)sender);
     }
 
     private void TrackTitleViewport_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (sender is ScrollViewer viewport)
-        {
-            QueueTrackTitleAnimationUpdate(viewport);
-        }
+        UpdateTrackTitleAnimation((Canvas)sender);
     }
 
-    private void TrackTitleViewport_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    private void TrackTitle_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (sender is ScrollViewer viewport)
+        if (sender is TextBlock { Parent: Canvas viewport })
         {
-            QueueTrackTitleAnimationUpdate(viewport);
+            UpdateTrackTitleAnimation(viewport);
         }
     }
 
     private void TrackTitleViewport_Unloaded(object sender, RoutedEventArgs e)
     {
-        if (sender is ScrollViewer { Content: TextBlock titleText })
-        {
-            StopTrackTitleAnimation(titleText);
-        }
+        StopTrackTitleAnimation((TextBlock)((Canvas)sender).Children[0]);
     }
 
-    private void QueueTrackTitleAnimationUpdate(ScrollViewer viewport)
+    private void UpdateTrackTitleAnimation(Canvas viewport)
     {
-        DispatcherQueue.TryEnqueue(() => UpdateTrackTitleAnimation(viewport));
-    }
-
-    private void UpdateTrackTitleAnimation(ScrollViewer viewport)
-    {
-        if (viewport.Content is not TextBlock titleText || viewport.ActualWidth <= 0)
+        if (!viewport.IsLoaded || viewport.ActualWidth <= 0)
         {
             return;
         }
 
-        StopTrackTitleAnimation(titleText);
-
-        titleText.Width = double.NaN;
-        titleText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        var textWidth = titleText.DesiredSize.Width + TrackTitleLayoutPadding;
-        var scrollDistance = Math.Max(0, textWidth - viewport.ActualWidth);
-        if (scrollDistance <= 1)
+        var title = (TextBlock)viewport.Children[0];
+        StopTrackTitleAnimation(title);
+        viewport.Clip = new RectangleGeometry { Rect = new Rect(0, 0, viewport.ActualWidth, viewport.ActualHeight) };
+        var distance = title.ActualWidth + TrackTitleLayoutPadding - viewport.ActualWidth;
+        if (distance <= 1)
         {
-            titleText.Width = double.NaN;
-            titleText.Opacity = 1;
-            titleText.RenderTransform = new TranslateTransform();
             return;
         }
 
-        titleText.Width = textWidth;
-        var translate = new TranslateTransform();
-        titleText.RenderTransform = translate;
-        titleText.Opacity = 1;
+        // Independent transform and opacity animations keep the marquee off the UI timer.
+        var end = 900 + distance / TrackTitleScrollSpeedPixelsPerSecond * 1000;
+        var cycle = new Storyboard
+        {
+            Duration = TimeSpan.FromMilliseconds(end + 2230),
+            RepeatBehavior = RepeatBehavior.Forever
+        };
+        var movement = new DoubleAnimationUsingKeyFrames();
+        movement.KeyFrames.Add(Frame(900, 0));
+        movement.KeyFrames.Add(Frame(end, -distance));
+        movement.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(end + 1070), Value = 0 });
+        Storyboard.SetTarget(movement, title.RenderTransform);
+        Storyboard.SetTargetProperty(movement, "X");
+        cycle.Children.Add(movement);
 
-        var animation = new TrackTitleAnimationState(
-            viewport,
-            titleText,
-            translate,
-            scrollDistance,
-            TrackTitleScrollSpeedPixelsPerSecond,
-            DispatcherQueue.CreateTimer());
-        _trackTitleAnimations[titleText] = animation;
-        animation.Start();
+        var fade = new DoubleAnimationUsingKeyFrames();
+        fade.KeyFrames.Add(Frame(end + 850, 1));
+        fade.KeyFrames.Add(Frame(end + 1070, 0));
+        fade.KeyFrames.Add(Frame(end + 1330, 1));
+        Storyboard.SetTarget(fade, title);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        cycle.Children.Add(fade);
+        _trackTitleAnimations[title] = cycle;
+        cycle.Begin();
+
+        static LinearDoubleKeyFrame Frame(double milliseconds, double value) =>
+            new() { KeyTime = TimeSpan.FromMilliseconds(milliseconds), Value = value };
     }
 
-    private void StopTrackTitleAnimation(TextBlock titleText)
+    private void StopTrackTitleAnimation(TextBlock title)
     {
-        if (_trackTitleAnimations.Remove(titleText, out var animation))
+        if (_trackTitleAnimations.Remove(title, out var storyboard))
         {
-            animation.Stop();
+            storyboard.Stop();
         }
     }
 
@@ -5983,6 +6062,7 @@ public sealed partial class MainPage : Page
                 CompleteCurrentPlaybackItem();
                 if (_playQueueIndex + 1 >= _playQueue.Count)
                 {
+                    _playbackProgressTimer!.Stop();
                     SetStatus("待機中");
                     UpdatePlaybackUi();
                     LogFireAndForget(SaveLibraryStateAsync(refreshLibraryView: true), "Save library state after media ended", TrackContext(_nowPlayingTrack, _NowPlayingWork));
@@ -6042,7 +6122,7 @@ public sealed partial class MainPage : Page
         NowPlayingWorkText.Text = work is null
             ? "ローカルライブラリ"
             : $"{work.WorkTitle} · {work.CreatorLine}";
-        SetNowPlayingCoverImageSource(work?.CoverAssetPath);
+        _covers.Show(NowPlayingCoverImage, work?.CoverAssetPath);
         UpdateNowPlayingSourceLink(work);
         UpdatePlaybackUi();
         SetStatus("再生中");
@@ -6072,6 +6152,10 @@ public sealed partial class MainPage : Page
             SaveCurrentPlaybackPosition();
             player.Pause();
             SetStatus("待機中");
+            if (_NowPlayingWork is { } pausedWork)
+            {
+                LogFireAndForget(SavePlaybackPositionAsync(pausedWork), "Save playback position on pause", TrackContext(_nowPlayingTrack, pausedWork));
+            }
         }
         else
         {
@@ -6406,6 +6490,30 @@ public sealed partial class MainPage : Page
             : 0;
     }
 
+    private void PlaybackSession_PlaybackStateChanged(MediaPlaybackSession sender, object args)
+    {
+        // Play and Pause return before the media engine finishes changing state.
+        // Reflect the actual state immediately, including transport controls outside the app.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closing || !IsLoaded)
+            {
+                return;
+            }
+
+            if (sender.PlaybackState == MediaPlaybackState.Playing && _nowPlayingTrack is not null)
+            {
+                _playbackProgressTimer!.Start();
+            }
+            else
+            {
+                _playbackProgressTimer!.Stop();
+            }
+
+            UpdatePlaybackUi();
+        });
+    }
+
     private void PlaybackProgressTimer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
     {
         try
@@ -6425,7 +6533,10 @@ public sealed partial class MainPage : Page
 
             _playbackPersistenceTicks = 0;
             SaveCurrentPlaybackPosition();
-            LogFireAndForget(SaveLibraryStateAsync(refreshLibraryView: false), "Save periodic playback position", TrackContext(_nowPlayingTrack, _NowPlayingWork));
+            if (_NowPlayingWork is { } work)
+            {
+                LogFireAndForget(SavePlaybackPositionAsync(work), "Save periodic playback position", TrackContext(_nowPlayingTrack, work));
+            }
         }
         catch (Exception ex)
         {
@@ -6503,20 +6614,38 @@ public sealed partial class MainPage : Page
         return _works.FirstOrDefault(work => work.Tracks.Any(candidate => candidate.Id == track.Id));
     }
 
+    private async Task SavePlaybackPositionAsync(LibraryWork work)
+    {
+        try
+        {
+            await _libraryStore.SaveCheckpointAsync(work);
+        }
+        catch
+        {
+            SaveErrorInfoBar.Message = "再生位置を保存できませんでした。ログを確認してください。";
+            SaveErrorInfoBar.IsOpen = true;
+            throw;
+        }
+    }
+
     private async Task SaveLibraryStateAsync(bool refreshLibraryView = false)
     {
         try
         {
             await _libraryStore.SaveAsync(_works);
-            if (refreshLibraryView)
-            {
-                ApplyLibraryFilters(selectFirstIfNeeded: false);
-            }
         }
-        catch (Exception ex)
+        catch
         {
-            AppLog.Warn("Playback library state save failed", ex, TrackContext(_nowPlayingTrack, _NowPlayingWork));
-            // Playback state is useful but should not interrupt playback.
+            SaveErrorInfoBar.Message = "ライブラリを保存できませんでした。ログを確認してください。";
+            SaveErrorInfoBar.IsOpen = true;
+            throw;
+        }
+
+        if (refreshLibraryView &&
+            (GetSelectedComboTag(SmartCollectionComboBox, "all") != "all" ||
+             GetSelectedComboTag(SortComboBox, "imported_desc") == "last_played_desc"))
+        {
+            ApplyLibraryFilters(selectFirstIfNeeded: false);
         }
     }
 
@@ -7230,55 +7359,6 @@ public sealed partial class MainPage : Page
         completion?.TrySetResult(result);
     }
 
-    private void SetNowPlayingCoverImageSource(string? path, bool force = false)
-    {
-        var normalizedPath = NormalizeExistingPath(path);
-        if (!force && string.Equals(_nowPlayingCoverPath, normalizedPath, StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        _nowPlayingCoverPath = normalizedPath;
-        NowPlayingCoverImage.Source = normalizedPath is null
-            ? null
-            : CreateBitmapImage(normalizedPath);
-    }
-
-    private BitmapImage? CreateBitmapImage(string? path)
-    {
-        var fullPath = NormalizeExistingPath(path);
-        if (fullPath is null)
-        {
-            return null;
-        }
-
-        if (_coverImageCache.TryGetValue(fullPath, out var image))
-        {
-            return image;
-        }
-
-        image = new BitmapImage(new Uri(fullPath));
-        _coverImageCache[fullPath] = image;
-        return image;
-    }
-
-    private void ClearCachedCoverImage(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return;
-        }
-
-        _coverImageCache.Remove(Path.GetFullPath(path));
-    }
-
-    private static string? NormalizeExistingPath(string? path)
-    {
-        return string.IsNullOrWhiteSpace(path) || !File.Exists(path)
-            ? null
-            : Path.GetFullPath(path);
-    }
-
     private async Task ShowMessageAsync(string title, string message)
     {
         var dialog = new ContentDialog
@@ -7316,12 +7396,10 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private void RefreshRecentWorkBindings()
+    private void RefreshWorkMetadata(LibraryWork work)
     {
-        var selected = RecentWorksView.SelectedItem;
-        RecentWorksView.ItemsSource = null;
-        RecentWorksView.ItemsSource = _visibleWorks;
-        RecentWorksView.SelectedItem = selected;
+        _searchIndex.Invalidate(work);
+        work.NotifyTileChanged();
     }
 
     private static IEnumerable<LibraryCreator> ReadCreatorRows(IEnumerable<CreatorEditorRow> rows)
@@ -8136,12 +8214,13 @@ public sealed partial class MainPage : Page
     private sealed record StoreCoverDownloadCandidate(
         int Index,
         StoreWorkMetadata Metadata,
-        LibraryWork Work);
+        LibraryWork Work,
+        string? CoverPath);
 
     private sealed record StoreCoverDownloadResult(
         int Index,
         LibraryWork Work,
-        string CoverPath);
+        LibraryAsset Asset);
 
     private sealed record StoreTrackImportDiagnosticReport(
         DateTimeOffset GeneratedAt,
@@ -8498,110 +8577,6 @@ public sealed partial class MainPage : Page
         public void Report(T value)
         {
             report(value);
-        }
-    }
-
-    private sealed class TrackTitleAnimationState(
-        ScrollViewer viewport,
-        TextBlock titleText,
-        TranslateTransform translate,
-        double scrollDistance,
-        double scrollSpeedPixelsPerSecond,
-        Microsoft.UI.Dispatching.DispatcherQueueTimer timer)
-    {
-        private static readonly TimeSpan InitialDelay = TimeSpan.FromMilliseconds(900);
-        private static readonly TimeSpan EndPause = TimeSpan.FromMilliseconds(850);
-        private static readonly TimeSpan FadeOutDuration = TimeSpan.FromMilliseconds(220);
-        private static readonly TimeSpan FadeInDuration = TimeSpan.FromMilliseconds(260);
-        private static readonly TimeSpan RestartDelay = TimeSpan.FromMilliseconds(900);
-
-        private readonly TimeSpan _scrollDuration = TimeSpan.FromMilliseconds(Math.Max(1, scrollDistance / scrollSpeedPixelsPerSecond * 1000));
-        private DateTimeOffset _startedAt;
-        private bool _timerFailureLogged;
-
-        public void Start()
-        {
-            _startedAt = DateTimeOffset.UtcNow;
-            timer.Interval = TimeSpan.FromMilliseconds(16);
-            timer.Tick += Timer_Tick;
-            timer.Start();
-            ApplyFrame(0);
-        }
-
-        public void Stop()
-        {
-            timer.Stop();
-            timer.Tick -= Timer_Tick;
-            translate.X = 0;
-            titleText.Opacity = 1;
-        }
-
-        private void Timer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
-        {
-            try
-            {
-                if (viewport.ActualWidth <= 0)
-                {
-                    return;
-                }
-
-                var cycleDuration = InitialDelay + _scrollDuration + EndPause + FadeOutDuration + FadeInDuration + RestartDelay;
-                var elapsed = (DateTimeOffset.UtcNow - _startedAt).TotalMilliseconds % cycleDuration.TotalMilliseconds;
-                ApplyFrame(elapsed);
-            }
-            catch (Exception ex)
-            {
-                if (!_timerFailureLogged)
-                {
-                    _timerFailureLogged = true;
-                    AppLog.Error("Track title animation timer failed", ex);
-                }
-            }
-        }
-
-        private void ApplyFrame(double elapsedMilliseconds)
-        {
-            if (elapsedMilliseconds < InitialDelay.TotalMilliseconds)
-            {
-                SetFrame(0, 1);
-                return;
-            }
-
-            elapsedMilliseconds -= InitialDelay.TotalMilliseconds;
-            if (elapsedMilliseconds < _scrollDuration.TotalMilliseconds)
-            {
-                SetFrame(-scrollDistance * (elapsedMilliseconds / _scrollDuration.TotalMilliseconds), 1);
-                return;
-            }
-
-            elapsedMilliseconds -= _scrollDuration.TotalMilliseconds;
-            if (elapsedMilliseconds < EndPause.TotalMilliseconds)
-            {
-                SetFrame(-scrollDistance, 1);
-                return;
-            }
-
-            elapsedMilliseconds -= EndPause.TotalMilliseconds;
-            if (elapsedMilliseconds < FadeOutDuration.TotalMilliseconds)
-            {
-                SetFrame(-scrollDistance, 1 - elapsedMilliseconds / FadeOutDuration.TotalMilliseconds);
-                return;
-            }
-
-            elapsedMilliseconds -= FadeOutDuration.TotalMilliseconds;
-            if (elapsedMilliseconds < FadeInDuration.TotalMilliseconds)
-            {
-                SetFrame(0, elapsedMilliseconds / FadeInDuration.TotalMilliseconds);
-                return;
-            }
-
-            SetFrame(0, 1);
-        }
-
-        private void SetFrame(double x, double opacity)
-        {
-            translate.X = x;
-            titleText.Opacity = Math.Clamp(opacity, 0, 1);
         }
     }
 

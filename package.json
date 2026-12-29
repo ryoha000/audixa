@@ -8,6 +8,7 @@
   "scripts": {
     "contracts:validate": "node tools/validate-contracts.mjs",
     "desktop:build": "powershell -ExecutionPolicy Bypass -File tools/build-desktop.ps1",
+    "desktop:install": "powershell -NoProfile -File tools/install-desktop.ps1",
     "store:browser": "node tools/store-browser.mjs",
     "worker:dev": "npm --workspace @audixa/worker run dev",
     "worker:typecheck": "npm --workspace @audixa/worker run typecheck"

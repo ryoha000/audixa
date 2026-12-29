@@ -12,7 +12,17 @@ public sealed class LibraryStore
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    public string RootPath { get; } = AudixaPaths.DataRoot;
+    private readonly LibraryFile _file;
+
+    public LibraryStore() : this(AudixaPaths.DataRoot) { }
+
+    internal LibraryStore(string rootPath)
+    {
+        RootPath = rootPath;
+        _file = new LibraryFile(rootPath);
+    }
+
+    public string RootPath { get; }
 
     public string WorksPath => Path.Combine(RootPath, "Works");
 
@@ -33,26 +43,8 @@ public sealed class LibraryStore
             Directory.CreateDirectory(RootPath);
             Directory.CreateDirectory(WorksPath);
 
-            if (!File.Exists(LibraryPath))
-            {
-                AppLog.Info("Library load completed", new Dictionary<string, object?>
-                {
-                    ["libraryPath"] = LibraryPath,
-                    ["missing"] = true,
-                    ["workCount"] = 0,
-                    ["trackCount"] = 0,
-                    ["assetCount"] = 0
-                });
-                return [];
-            }
-
-            await using var stream = File.OpenRead(LibraryPath);
-            var works = await JsonSerializer.DeserializeAsync<List<LibraryWork>>(
-                stream,
-                SerializerOptions,
-                cancellationToken);
-
-            var normalizedWorks = (works ?? [])
+            var works = await _file.ReadAsync(cancellationToken);
+            var normalizedWorks = works
                 .Select(NormalizeWork)
                 .OrderByDescending(work => work.ImportedAt)
                 .ThenBy(work => work.WorkTitle, StringComparer.CurrentCultureIgnoreCase)
@@ -61,7 +53,6 @@ public sealed class LibraryStore
             AppLog.Info("Library load completed", new Dictionary<string, object?>
             {
                 ["libraryPath"] = LibraryPath,
-                ["missing"] = false,
                 ["workCount"] = normalizedWorks.Count,
                 ["trackCount"] = normalizedWorks.Sum(work => work.Tracks.Count),
                 ["assetCount"] = normalizedWorks.Sum(work => work.Assets.Count)
@@ -79,50 +70,14 @@ public sealed class LibraryStore
         }
     }
 
-    public async Task SaveAsync(IEnumerable<LibraryWork> works, CancellationToken cancellationToken = default)
-    {
-        AppLog.Info("Library save started", new Dictionary<string, object?>
-        {
-            ["libraryPath"] = LibraryPath,
-            ["rootPath"] = RootPath,
-            ["worksPath"] = WorksPath
-        });
+    public Task SaveAsync(IEnumerable<LibraryWork> works, CancellationToken cancellationToken = default) =>
+        _file.SaveAsync(works, cancellationToken);
 
-        try
-        {
-            Directory.CreateDirectory(RootPath);
-            Directory.CreateDirectory(WorksPath);
+    public Task SaveCheckpointAsync(LibraryWork work, CancellationToken cancellationToken = default) =>
+        _file.SaveCheckpointAsync(work, cancellationToken);
 
-            var orderedWorks = works.OrderByDescending(work => work.ImportedAt).ToList();
-            var tempPath = LibraryPath + ".tmp";
-            await using (var stream = File.Create(tempPath))
-            {
-                await JsonSerializer.SerializeAsync(
-                    stream,
-                    orderedWorks,
-                    SerializerOptions,
-                    cancellationToken);
-            }
-
-            File.Move(tempPath, LibraryPath, overwrite: true);
-            AppLog.Info("Library save completed", new Dictionary<string, object?>
-            {
-                ["libraryPath"] = LibraryPath,
-                ["workCount"] = orderedWorks.Count,
-                ["trackCount"] = orderedWorks.Sum(work => work.Tracks.Count),
-                ["assetCount"] = orderedWorks.Sum(work => work.Assets.Count),
-                ["byteLength"] = new FileInfo(LibraryPath).Length
-            });
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error("Library save failed", ex, new Dictionary<string, object?>
-            {
-                ["libraryPath"] = LibraryPath
-            });
-            throw;
-        }
-    }
+    public Task FlushCheckpointsAsync(CancellationToken cancellationToken = default) =>
+        _file.FlushCheckpointsAsync(cancellationToken);
 
     public string CreateWorkDirectory(string workId)
     {
@@ -209,6 +164,17 @@ public sealed class LibraryStore
         work.CoverAssetPath = string.IsNullOrWhiteSpace(work.CoverAssetPath)
             ? null
             : work.CoverAssetPath.Trim();
+
+        // A single registered cover has no alternative to resolve. Its existence
+        // is checked when displaying or syncing it, not on every library load.
+        if (!string.IsNullOrWhiteSpace(work.CoverAssetPath) &&
+            work.Assets.Any(asset => asset.Kind == "cover_image" &&
+                string.Equals(asset.Path, work.CoverAssetPath, StringComparison.OrdinalIgnoreCase)) &&
+            !work.Assets.Any(asset => asset.Kind == "cover_image" &&
+                !string.Equals(asset.Path, work.CoverAssetPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
 
         var hasUsableCoverPath = !string.IsNullOrWhiteSpace(work.CoverAssetPath) &&
             File.Exists(work.CoverAssetPath);

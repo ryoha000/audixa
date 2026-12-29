@@ -31,6 +31,18 @@ tools/       Local automation scripts.
 - Cloud: Cloudflare Workers + D1, with Google Drive for audio and cover files
 - Contracts: OpenAPI for Worker APIs, JSON Schema for durable catalog and sync formats
 
+## Install the Windows desktop app
+
+Close Audixa after any imports or syncs finish. From this checkout, run the following in a regular PowerShell window.
+
+```powershell
+.\tools\install-desktop.ps1
+```
+
+The equivalent npm command is `npm run desktop:install`. Both build the current source in Release mode and register Audixa for the current Windows user. Open Audixa from the Start menu. Run the same command to update.
+
+The build requires the .NET 10 SDK and the Windows desktop build prerequisites. Windows Developer Mode must already be enabled. The script does not request elevation, install a certificate, change Windows settings, or stop a running app. It registers a development package in `%LOCALAPPDATA%\Programs\Audixa` and leaves the library in place. For DMM/DLsite integration, keep the checkout available and run `npm install` in it to provide Playwright. Pass `-StoreToolsRoot <path>` to use the store tools in another checkout.
+
 ## Development mock library
 
 Local development can use real audio files copied into ignored `local/` directories instead of generated test tones:

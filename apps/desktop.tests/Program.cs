@@ -9,6 +9,15 @@ Environment.SetEnvironmentVariable(
 
 var tests = new (string Name, Func<Task> Body)[]
 {
+    ("Search indexes kana, aliases and edited metadata", LibrarySearchIndexFollowsChanges),
+    ("Checkpoints restore upload IDs and playback without rewriting the base", LibraryCheckpointsRestoreChanges),
+    ("Queued saves capture independent snapshots in request order", LibrarySavesAreOrdered),
+    ("Unrelated or incomplete checkpoints cannot replace library data", LibraryRejectsStaleCheckpoints),
+    ("A crash before or after the library swap recovers the right version", LibraryRecoversInterruptedSave),
+    ("Completed checkpoints compact without publishing pending edits", LibraryFlushesCompletedWrites),
+    ("Corrupted checkpoint payloads are never silently applied", LibraryRejectsCorruptedWork),
+    ("A stale session cannot overwrite a newer library or its checkpoints", LibraryDetectsConcurrentWriters),
+    ("Missing primary covers still resolve an alternative", LibraryResolvesAlternativeCover),
     ("MusicBrainz Disc ID matches the documented CD-DA example", () => RunSync(DiscIdMatchesDocumentedExample)),
     ("MusicBrainz TOC parameter uses sector offsets in API order", () => RunSync(TocParameterUsesApiOrder)),
     ("MusicBrainz lookup URIs escape query values", () => RunSync(LookupUrisEscapeQueryValues)),
@@ -49,6 +58,225 @@ foreach (var test in activeTests)
 {
     await test.Body();
     Console.WriteLine($"PASS {test.Name}");
+}
+
+static async Task LibrarySearchIndexFollowsChanges()
+{
+    var work = new LibraryWork
+    {
+        WorkTitle = "夜のラジオ",
+        Creators = [new LibraryCreator { Name = "あさひ" }],
+        SearchAliases = ["Ｐｏｄｃａｓｔ"],
+        Tags = ["朗読"],
+        Tracks = [new LibraryTrack { Title = "春の声", CreatorName = "花", SearchAliases = ["episode 12"] }]
+    };
+    var index = new LibrarySearchIndex();
+    var preparing = index.PrepareAsync([work]);
+    bool Match(string query) => index.Matches(work, LibrarySearchIndex.CreateSearchTokens(query));
+    AssertEqual(true, Match("らじお ASAHI"));
+    AssertEqual(true, Match("  podcast 朗読 １２ 春 花  "));
+    AssertEqual(false, Match("rajio　エピソード"));
+    AssertEqual(true, Match("  ！ "));
+    work.WorkTitle = "朝のニュース";
+    work.Tracks[0].Title = "秋の声";
+    index.Invalidate(work);
+    await preparing;
+    AssertEqual(true, Match("ニュース 秋"));
+    AssertEqual(false, Match("春"));
+    AssertEqual(false, Match("ラジオ"));
+    AssertEqual(true, Match("episode 12"));
+}
+
+static string TestLibraryRoot() => Path.Combine(AudixaPaths.DataRoot, Guid.NewGuid().ToString("n"));
+
+static async Task LibraryCheckpointsRestoreChanges()
+{
+    var root = TestLibraryRoot();
+    var store = new LibraryStore(root);
+    var first = new LibraryWork
+    {
+        WorkTitle = "Playback", Tracks = [new LibraryTrack { DurationSeconds = 500 }]
+    };
+    var second = new LibraryWork { WorkTitle = "Upload", Assets = [new LibraryAsset()] };
+    await store.SaveAsync([first, second]);
+    var path = Path.Combine(root, "library.json");
+    var original = await File.ReadAllTextAsync(path);
+    first.Tracks[0].PlaybackPositionSeconds = 73;
+    first.LastPlayedTrackId = first.Tracks[0].Id;
+    first.PlaybackPositionSeconds = 73;
+    await store.SaveCheckpointAsync(first);
+    second.Assets[0].DriveFileId = "new-drive-file";
+    await store.SaveCheckpointAsync(second);
+    AssertEqual(original, await File.ReadAllTextAsync(path));
+
+    var restarted = new LibraryStore(root);
+    var recovered = await restarted.LoadAsync();
+    AssertEqual(73, recovered.Single(work => work.Id == first.Id).Tracks.Single().PlaybackPositionSeconds);
+    AssertEqual("new-drive-file", recovered.Single(work => work.Id == second.Id).Assets.Single().DriveFileId);
+    await restarted.SaveAsync(recovered);
+    AssertEqual(false, File.Exists(Path.Combine(root, "library.pending.json")));
+    AssertEqual(73, (await new LibraryStore(root).LoadAsync()).Single(work => work.Id == first.Id).PlaybackPositionSeconds);
+}
+
+static async Task LibrarySavesAreOrdered()
+{
+    var root = TestLibraryRoot();
+    var store = new LibraryStore(root);
+    var work = new LibraryWork { WorkTitle = "Original", Tracks = [new LibraryTrack { Title = "Track" }] };
+    var save = store.SaveAsync([work]);
+    work.WorkTitle = "Updated";
+    work.Tracks[0].Title = "New";
+    var update = store.SaveCheckpointAsync(work);
+    work.Tracks.Clear();
+    work.WorkTitle = "Not saved";
+    await Task.WhenAll(save, update);
+    var loaded = (await new LibraryStore(root).LoadAsync()).Single();
+    AssertEqual("Updated", loaded.WorkTitle);
+    AssertEqual("New", loaded.Tracks.Single().Title);
+
+    var writes = new List<Task>();
+    for (var i = 0; i < 10; i++)
+    {
+        work.PlayCount = i;
+        writes.Add(i % 3 == 0 ? store.SaveAsync([work]) : store.SaveCheckpointAsync(work));
+    }
+    await Task.WhenAll(writes);
+    AssertEqual(9, (await new LibraryStore(root).LoadAsync()).Single().PlayCount);
+
+    using var cancellation = new CancellationTokenSource();
+    cancellation.Cancel();
+    work.PlayCount = 77;
+    await ExpectFailure<OperationCanceledException>(() => store.SaveCheckpointAsync(work, cancellation.Token));
+    AssertEqual(9, (await new LibraryStore(root).LoadAsync()).Single().PlayCount);
+    await ExpectFailure<InvalidOperationException>(() => store.SaveCheckpointAsync(new LibraryWork()));
+}
+
+static async Task LibraryRejectsStaleCheckpoints()
+{
+    var root = TestLibraryRoot();
+    var store = new LibraryStore(root);
+    var work = new LibraryWork();
+    await store.SaveAsync([work]);
+    work.PlayCount = 1;
+    await store.SaveCheckpointAsync(work);
+    var path = Path.Combine(root, "library.json");
+    await File.WriteAllTextAsync(path, "[]");
+    await ExpectFailure<InvalidDataException>(() => new LibraryStore(root).LoadAsync());
+    AssertEqual("[]", await File.ReadAllTextAsync(path));
+    await File.WriteAllTextAsync(Path.Combine(root, "library.pending.json"), "{");
+    await ExpectFailure<JsonException>(() => new LibraryStore(root).LoadAsync());
+    AssertEqual("[]", await File.ReadAllTextAsync(path));
+}
+
+static async Task LibraryRecoversInterruptedSave()
+{
+    var root = TestLibraryRoot();
+    var store = new LibraryStore(root);
+    var work = new LibraryWork();
+    await store.SaveAsync([work]);
+    work.PlayCount = 11;
+    await store.SaveCheckpointAsync(work);
+    var path = Path.Combine(root, "library.json");
+    var journalPath = Path.Combine(root, "library.pending.json");
+    var journal = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(journalPath))!;
+    var next = "[]"u8.ToArray();
+    journal["committingRevision"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(next));
+    await File.WriteAllTextAsync(journalPath, journal.ToJsonString());
+    AssertEqual(11, (await new LibraryStore(root).LoadAsync()).Single().PlayCount);
+    await File.WriteAllBytesAsync(path, next);
+    AssertEqual(0, (await new LibraryStore(root).LoadAsync()).Count);
+    AssertEqual(false, File.Exists(journalPath));
+}
+
+static async Task LibraryFlushesCompletedWrites()
+{
+    var root = TestLibraryRoot();
+    var store = new LibraryStore(root);
+    var first = new LibraryWork { WorkTitle = "日本語のテスト", PlayCount = 1 };
+    var second = new LibraryWork { WorkTitle = "Original" };
+    await store.SaveAsync([first, second]);
+    first.PlayCount = 2;
+    var saving = store.SaveCheckpointAsync(first);
+    first.PlayCount = 3;
+    second.WorkTitle = "Not saved";
+    await Task.WhenAll(saving, store.FlushCheckpointsAsync());
+    AssertEqual(false, File.Exists(Path.Combine(root, "library.pending.json")));
+    var works = await new LibraryStore(root).LoadAsync();
+    AssertEqual(2, works.Single(work => work.Id == first.Id).PlayCount);
+    AssertEqual("Original", works.Single(work => work.Id == second.Id).WorkTitle);
+    await store.SaveCheckpointAsync(first);
+    await File.WriteAllTextAsync(Path.Combine(root, "library.json"), "[]");
+    await ExpectFailure<InvalidDataException>(() => store.FlushCheckpointsAsync());
+    AssertEqual("[]", await File.ReadAllTextAsync(Path.Combine(root, "library.json")));
+}
+
+static async Task LibraryRejectsCorruptedWork()
+{
+    var root = TestLibraryRoot();
+    var store = new LibraryStore(root);
+    var work = new LibraryWork { WorkTitle = "Untouched", Tracks = [new LibraryTrack()] };
+    await store.SaveAsync([work]);
+    work.PlayCount++;
+    await store.SaveCheckpointAsync(work);
+    var path = Path.Combine(root, "library.pending.json");
+    var json = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(path))!;
+    json["works"]![0]!.AsObject().Remove("tracks");
+    await File.WriteAllTextAsync(path, json.ToJsonString());
+    await ExpectFailure<InvalidDataException>(() => new LibraryStore(root).LoadAsync());
+    AssertEqual(true, File.Exists(path));
+}
+
+static async Task LibraryDetectsConcurrentWriters()
+{
+    var root = TestLibraryRoot();
+    var original = new LibraryStore(root);
+    var work = new LibraryWork { WorkTitle = "First" };
+    await original.SaveAsync([work]);
+    var other = new LibraryStore(root);
+    var stale = await other.LoadAsync();
+    work.PlayCount = 42;
+    await original.SaveCheckpointAsync(work);
+    await ExpectFailure<InvalidDataException>(() => other.SaveAsync(stale));
+    await ExpectFailure<InvalidDataException>(() => other.SaveCheckpointAsync(stale.Single()));
+    AssertEqual(42, (await other.LoadAsync()).Single().PlayCount);
+    work.WorkTitle = "Second, longer title";
+    await original.SaveAsync([work]);
+    await ExpectFailure<InvalidDataException>(() => other.SaveAsync(stale));
+    AssertEqual(work.WorkTitle, (await other.LoadAsync()).Single().WorkTitle);
+}
+
+static async Task LibraryResolvesAlternativeCover()
+{
+    var root = TestLibraryRoot();
+    Directory.CreateDirectory(root);
+    var alternative = Path.Combine(root, "available.jpg");
+    var missing = Path.Combine(root, "missing.jpg");
+    await File.WriteAllBytesAsync(alternative, [1]);
+    var work = new LibraryWork
+    {
+        CoverAssetPath = missing,
+        Assets =
+        [
+            new LibraryAsset { Kind = "cover_image", Path = missing, ByteLength = 1 },
+            new LibraryAsset { Kind = "cover_image", Path = alternative, ByteLength = 1 }
+        ]
+    };
+    var store = new LibraryStore(root);
+    await store.SaveAsync([work]);
+    AssertEqual(alternative, (await store.LoadAsync()).Single().CoverAssetPath);
+}
+
+static async Task ExpectFailure<T>(Func<Task> action) where T : Exception
+{
+    try
+    {
+        await action();
+    }
+    catch (T)
+    {
+        return;
+    }
+    throw new InvalidOperationException($"Expected {typeof(T).Name}.");
 }
 
 static void DiscIdMatchesDocumentedExample()
