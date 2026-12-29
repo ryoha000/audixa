@@ -8,6 +8,8 @@ import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.net.URLEncoder
 import java.net.HttpURLConnection
@@ -20,8 +22,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.runningReduce
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import moe.ryoha.audixa.BuildConfig
 import moe.ryoha.audixa.sonos.SonosAudioCompatibility
@@ -48,14 +54,7 @@ data class CatalogSyncProgress(
     val phaseProgress: Float? = null,
     val activeAssetName: String? = null
 ) {
-    val progress: Float =
-        if (totalBytes > 0L) {
-            (completedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-        } else if (totalAssets > 0) {
-            (completedAssets.toFloat() / totalAssets.toFloat()).coerceIn(0f, 1f)
-        } else {
-            1f
-        }
+    val progress: Float = transferFraction(completedBytes, totalBytes, completedAssets, totalAssets)
 }
 
 data class WorkAssetDownloadStatus(
@@ -68,15 +67,34 @@ data class WorkAssetDownloadStatus(
     val isAudioDownloaded: Boolean =
         audioAssetCount > 0 && downloadedAudioAssetCount >= audioAssetCount
 
-    val progress: Float =
-        if (totalAudioBytes > 0L) {
-            (downloadedAudioBytes.toDouble() / totalAudioBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-        } else if (audioAssetCount > 0) {
-            (downloadedAudioAssetCount.toFloat() / audioAssetCount.toFloat()).coerceIn(0f, 1f)
-        } else {
-            0f
-    }
+    val progress: Float = if (audioAssetCount == 0) 0f else transferFraction(
+        downloadedAudioBytes, totalAudioBytes, downloadedAudioAssetCount, audioAssetCount
+    )
 }
+
+// The temporary file and destination are siblings. Validate before publishing it to readers.
+internal fun installDownloadedAsset(asset: AssetEntity, source: File, target: File) {
+    val length = source.length()
+    check(source.isFile && source.canRead() && length > 0L && (asset.byteLength == 0L || length == asset.byteLength)) {
+        "Incomplete download for ${asset.id}: expected ${asset.byteLength} bytes, received $length"
+    }
+    Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+}
+
+// Room re-reads a query when any playback row changes. Keep the unaffected immutable rows and
+// their lazy search indexes, and compare the potentially large result off the UI thread.
+internal fun <T> Flow<List<T>>.reuseUnchangedRows(): Flow<List<T>> =
+    runningReduce { previous, next ->
+        if (previous.size != next.size) return@runningReduce next
+        var changed: MutableList<T>? = null
+        for (index in next.indices) {
+            if (previous[index] != next[index]) {
+                if (changed == null) changed = previous.toMutableList()
+                changed[index] = next[index]
+            }
+        }
+        changed ?: previous
+    }.distinctUntilChanged { old, new -> old === new }.flowOn(Dispatchers.Default)
 
 private data class GoogleOpenIdAccount(
     val subject: String,
@@ -106,7 +124,7 @@ class CatalogRepository(
     )
     private var cachedDriveKey: ByteArray? = null
 
-    suspend fun sync(onProgress: (CatalogSyncProgress) -> Unit = {}): SyncStateEntity {
+    suspend fun sync(onProgress: (CatalogSyncProgress) -> Unit = {}): SyncStateEntity = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         dao.upsertSyncState(
             (dao.getSyncState() ?: SyncStateEntity()).copy(
@@ -115,7 +133,7 @@ class CatalogRepository(
             )
         )
 
-        return try {
+        try {
             ensureDeviceToken()
             var lastSeq = dao.getSyncState()?.lastSeq ?: 0
             val shouldDownloadChangedAudioAssets = lastSeq > 0
@@ -159,23 +177,43 @@ class CatalogRepository(
 
     fun observeSyncState(): Flow<SyncStateEntity?> = dao.observeSyncState()
 
-    fun observeWorkSearchRows(): Flow<List<WorkSearchRow>> = dao.observeWorkSearchRows()
+    fun observeWorkSearchRows(): Flow<List<WorkSearchRow>> = dao.observeWorkSearchRows().reuseUnchangedRows()
 
-    fun observeTrackLibraryRows(): Flow<List<TrackLibraryRow>> = dao.observeTrackLibraryRows()
+    fun observeTrackLibraryRows(showStoreWorks: Boolean): Flow<List<TrackLibraryRow>> =
+        dao.observeTrackLibraryRows(showStoreWorks).reuseUnchangedRows()
 
-    fun observeCreatorLibraryRows(): Flow<List<CreatorLibraryRow>> = dao.observeCreatorLibraryRows()
+    fun observeWorkCreatorNames(): Flow<List<WorkCreatorName>> = dao.observeWorkCreatorNames()
+
+    suspend fun tracksForWorksInOrder(workIds: List<String>): List<TrackEntity> = withContext(Dispatchers.Default) {
+        // Stay below SQLite's parameter limit and restore the user's work order after the batched reads.
+        val tracks = workIds.chunked(900).flatMap { dao.getTracksForWorks(it) }.groupBy { it.workId }
+        workIds.flatMap { tracks[it].orEmpty() }
+    }
+
+    fun observeCreatorLibraryRows(): Flow<List<CreatorLibraryRow>> = dao.observeCreatorLibraryRows().reuseUnchangedRows()
 
     fun observeSmartCollections(): Flow<List<SmartCollectionEntity>> = dao.observeSmartCollections()
 
-    fun observeCreatorWorkRows(creatorId: String): Flow<List<WorkSearchRow>> = dao.observeCreatorWorkRows(creatorId)
+    fun observeCreatorWorkRows(creatorId: String): Flow<List<WorkSearchRow>> = dao.observeCreatorWorkRows(creatorId).reuseUnchangedRows()
 
-    fun observeCreatorTrackRows(creatorId: String): Flow<List<TrackLibraryRow>> = dao.observeCreatorTrackRows(creatorId)
+    fun observeCreatorTrackRows(creatorId: String): Flow<List<TrackLibraryRow>> = dao.observeCreatorTrackRows(creatorId).reuseUnchangedRows()
 
     fun observeWorkCreators(workId: String): Flow<List<CreatorEntity>> = dao.observeWorkCreators(workId)
 
     fun observeTracks(workId: String): Flow<List<TrackEntity>> = dao.observeTracks(workId)
 
-    fun observeAssets(workId: String): Flow<List<AssetEntity>> = dao.observeAssets(workId)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeWorkDownloadStatus(workId: String): Flow<WorkAssetDownloadStatus?> =
+        dao.observeWork(workId).distinctUntilChanged().flatMapLatest { work ->
+            // Other sources fetch individual tracks on demand. Only store works gate playback on this count.
+            if (work == null || !work.requiresExplicitAssetDownload()) {
+                flowOf(null)
+            } else {
+                dao.observeAssets(workId).distinctUntilChanged().mapLatest { assets ->
+                    workAssetDownloadStatus(work, assets)
+                }
+            }
+        }
 
     fun observePlaybackStates(workId: String): Flow<List<PlaybackStateEntity>> = dao.observePlaybackStates(workId)
 
@@ -803,18 +841,22 @@ class CatalogRepository(
         return workAssetDownloadStatus(work, dao.getAssets(workId))
     }
 
-    fun workAssetDownloadStatus(work: WorkEntity, assets: List<AssetEntity>): WorkAssetDownloadStatus {
+    suspend fun explicitDownloadStatus(work: WorkEntity): WorkAssetDownloadStatus? =
+        if (work.requiresExplicitAssetDownload()) workAssetDownloadStatus(work, dao.getAssets(work.id)) else null
+
+    private suspend fun workAssetDownloadStatus(work: WorkEntity, assets: List<AssetEntity>): WorkAssetDownloadStatus = withContext(Dispatchers.IO) {
         val audioAssets = assets.filter { it.kind == "audio" }
         var downloadedAudioAssetCount = 0
         var downloadedAudioBytes = 0L
         for (asset in audioAssets) {
+            currentCoroutineContext().ensureActive()
             val cached = resolvedCachedFile(asset)
             if (cached != null) {
                 downloadedAudioAssetCount += 1
                 downloadedAudioBytes += asset.byteLength.coerceAtLeast(cached.length())
             }
         }
-        return WorkAssetDownloadStatus(
+        WorkAssetDownloadStatus(
             isStoreDerived = work.requiresExplicitAssetDownload(),
             audioAssetCount = audioAssets.size,
             downloadedAudioAssetCount = downloadedAudioAssetCount,
@@ -823,7 +865,7 @@ class CatalogRepository(
         )
     }
 
-    suspend fun downloadWorkAssets(workId: String, onProgress: (CatalogSyncProgress) -> Unit = {}) {
+    suspend fun downloadWorkAssets(workId: String, onProgress: (CatalogSyncProgress) -> Unit = {}): Unit = withContext(Dispatchers.IO) {
         val work = dao.getWork(workId) ?: error("Work not found: $workId")
         val assets = dao.getAssets(workId).filter { it.kind == "audio" || it.kind == "cover_image" }
         if (assets.none { it.kind == "audio" }) {
@@ -839,43 +881,54 @@ class CatalogRepository(
         )
     }
 
-    suspend fun downloadAsset(assetId: String): File {
+    suspend fun downloadAsset(assetId: String): File = withContext(Dispatchers.IO) {
         val asset = dao.getAsset(assetId) ?: error("Asset not found: $assetId")
-        asset.localPath?.let { path ->
-            val cached = File(path)
-            if (cached.exists()) {
-                dao.markAssetCached(asset.id, cached.absolutePath, asset.cachedAt ?: System.currentTimeMillis(), System.currentTimeMillis())
-                prepareSonosCompatibleAudio(asset, cached)
-                return cached
-            }
+        asset.checkedLocalFile()?.let { cached ->
+            val now = System.currentTimeMillis()
+            dao.markAssetCached(asset.id, cached.absolutePath, asset.cachedAt ?: now, now)
+            return@withContext cached
         }
         ensureDeviceToken()
-        return downloadAsset(asset, getGoogleDriveAccessToken())
+        // Local playback uses the source file. SonosLocalMediaServer prepares a compatible copy on demand.
+        downloadAsset(asset, getGoogleDriveAccessToken())
+    }
+
+    // Avoid a redundant write and asset-observer invalidation on every track transition.
+    internal suspend fun fetchMissingCover(workId: String, assetId: String): Boolean = withContext(Dispatchers.IO) {
+        val asset = dao.getAsset(assetId) ?: error("Cover asset not found: $assetId for work $workId")
+        check(asset.kind == "cover_image" && asset.workId == workId) {
+            "Invalid cover asset $assetId for work $workId"
+        }
+        if (asset.checkedLocalFile() != null) return@withContext false
+        ensureDeviceToken()
+        downloadAsset(asset, getGoogleDriveAccessToken())
+        true
+    }
+
+    private fun AssetEntity.checkedLocalFile(): File? {
+        val cached = localPath?.let(::File) ?: return null
+        if (!cached.exists()) return null
+        check(cached.isCompleteCachedFile(this) && cached.canRead()) {
+            "Cached asset is incomplete or unreadable: $id at ${cached.absolutePath}"
+        }
+        return cached
     }
 
     private suspend fun downloadAsset(
         asset: AssetEntity,
         accessToken: String,
         onBytesDownloaded: (Long) -> Unit = {},
-        onCompatibilityProgress: (Long, Long) -> Unit = { _, _ -> }
+        onCompatibilityProgress: ((Long, Long) -> Unit)? = null
     ): File {
-        asset.localPath?.let { path ->
-            val cached = File(path)
-            if (cached.exists()) {
-                dao.markAssetCached(asset.id, cached.absolutePath, asset.cachedAt ?: System.currentTimeMillis(), System.currentTimeMillis())
-                prepareSonosCompatibleAudio(asset, cached, onCompatibilityProgress)
-                return cached
-            }
+        // Another transfer may have installed the asset while this one was waiting for a permit.
+        resolvedCachedFile(asset)?.let { cached ->
+            val now = System.currentTimeMillis()
+            dao.markAssetCached(asset.id, cached.absolutePath, asset.cachedAt ?: now, now)
+            if (onCompatibilityProgress != null) prepareSonosCompatibleAudio(asset, cached, onCompatibilityProgress)
+            return cached
         }
-
         val target = targetFileFor(asset).also {
             it.parentFile?.mkdirs()
-        }
-        if (target.isReusableCachedFile(asset)) {
-            val now = System.currentTimeMillis()
-            dao.markAssetCached(asset.id, target.absolutePath, asset.cachedAt ?: now, now)
-            prepareSonosCompatibleAudio(asset, target, onCompatibilityProgress)
-            return target
         }
         withContext(Dispatchers.IO) {
             val encryptedDownload = File(target.parentFile, ".${asset.id}.${System.nanoTime()}.drive")
@@ -902,25 +955,21 @@ class CatalogRepository(
                         }
                     }
                 }
-                encryptedDownload.inputStream().use { probe ->
-                    if (EncryptedDriveBlobCodec.hasMagic(probe)) {
-                        val key = getExistingDriveKey(accessToken)
-                        encryptedDownload.inputStream().use { encryptedInput ->
-                            installTemporaryFile.outputStream().use { output ->
-                                EncryptedDriveBlobCodec.decrypt(encryptedInput, output, key)
-                            }
+                val encrypted = encryptedDownload.inputStream().use { EncryptedDriveBlobCodec.hasMagic(it) }
+                val ready = if (encrypted) {
+                    val key = getExistingDriveKey(accessToken)
+                    encryptedDownload.inputStream().use { encryptedInput ->
+                        installTemporaryFile.outputStream().use { output ->
+                            EncryptedDriveBlobCodec.decrypt(encryptedInput, output, key)
                         }
-                    } else {
-                        encryptedDownload.copyTo(installTemporaryFile, overwrite = true)
                     }
+                    installTemporaryFile
+                } else {
+                    // A plaintext download is already ready to install. Avoid copying the entire audio file.
+                    encryptedDownload
                 }
-                if (target.exists() && !target.delete()) {
-                    error("既存のキャッシュファイルを置き換えられませんでした: ${target.absolutePath}")
-                }
-                if (!installTemporaryFile.renameTo(target)) {
-                    installTemporaryFile.copyTo(target, overwrite = true)
-                    installTemporaryFile.delete()
-                }
+                currentCoroutineContext().ensureActive()
+                installDownloadedAsset(asset, ready, target)
             } finally {
                 connection.disconnect()
                 encryptedDownload.delete()
@@ -930,7 +979,7 @@ class CatalogRepository(
 
         val now = System.currentTimeMillis()
         dao.markAssetCached(asset.id, target.absolutePath, now, now)
-        prepareSonosCompatibleAudio(asset, target, onCompatibilityProgress)
+        if (onCompatibilityProgress != null) prepareSonosCompatibleAudio(asset, target, onCompatibilityProgress)
         return target
     }
 
@@ -939,17 +988,15 @@ class CatalogRepository(
         changedAudioAssetIds: Set<String>
     ): String? {
         val works = dao.getWorks().associateBy { it.id }
-        val allAssets = dao.getAllAssets()
-        val coverAssets = allAssets.filter { it.kind == "cover_image" }
-        val changedAudioAssets = if (changedAudioAssetIds.isEmpty()) {
-            emptyList()
-        } else {
-            allAssets.filter { asset ->
-                asset.kind == "audio" &&
-                    asset.id in changedAudioAssetIds &&
-                    works[asset.workId]?.requiresExplicitAssetDownload() != true
+        val coverAssets = dao.getCoverAssets()
+        val changedAudioAssets = changedAudioAssetIds.chunked(900)
+            .flatMap { dao.getAssetsById(it) }
+            .filter { asset ->
+                asset.kind == "audio" && !checkNotNull(works[asset.workId]) {
+                    "Missing work ${asset.workId} for changed audio asset ${asset.id}"
+                }.requiresExplicitAssetDownload()
             }
-        }
+            .sortedWith(compareBy<AssetEntity> { it.workId }.thenBy { it.id })
         if (coverAssets.isEmpty() && changedAudioAssets.isEmpty()) {
             onProgress(CatalogSyncProgress(0, 0, 0L, 0L, emptyList()))
             return null
@@ -983,161 +1030,81 @@ class CatalogRepository(
         onProgress: (CatalogSyncProgress) -> Unit,
         continueOnAssetError: Boolean = false
     ): List<String> {
-        val progressByAsset = assets.associate { asset ->
-            val cached = resolvedCachedFile(asset)
-            asset.id to (cached?.length()?.takeIf { it > 0L } ?: 0L)
-        }.toMutableMap()
+        val progress = AssetTransferProgress(assets, works, onProgress)
         val failures = mutableListOf<String>()
-        val progressLock = Any()
-
-        fun reportLocked(
-            phase: String? = null,
-            phaseProgress: Float? = null,
-            activeAssetName: String? = null
-        ) {
-            val completedBytes = progressByAsset.values.sum()
-            val completedAssets = assets.count { asset ->
-                val completed = progressByAsset[asset.id] ?: 0L
-                completed >= asset.byteLength.coerceAtLeast(1L)
-            }
-            val workProgress = assets
-                .groupBy { it.workId }
-                .mapNotNull { (workId, workAssets) ->
-                    val work = works[workId] ?: return@mapNotNull null
-                    val audioAssets = workAssets.filter { it.kind == "audio" }
-                    val totalTracks = audioAssets.size.coerceAtLeast(work.trackCount).coerceAtLeast(1)
-                    val completedTracks = audioAssets.count { asset ->
-                        val completed = progressByAsset[asset.id] ?: 0L
-                        completed >= asset.byteLength.coerceAtLeast(1L)
-                    }.coerceIn(0, totalTracks)
-                    val totalBytes = workAssets.sumOf { it.byteLength.coerceAtLeast(0L) }.coerceAtLeast(1L)
-                    val completedWorkBytes = workAssets.sumOf { asset -> (progressByAsset[asset.id] ?: 0L).coerceAtMost(asset.byteLength.coerceAtLeast(0L)) }
-                    CatalogSyncWorkProgress(
-                        workId = workId,
-                        title = work.title,
-                        totalTracks = totalTracks,
-                        completedTracks = completedTracks,
-                        totalBytes = totalBytes,
-                        completedBytes = completedWorkBytes,
-                        progress = (completedWorkBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-                    )
-                }
-                .sortedWith(compareBy<CatalogSyncWorkProgress> { it.progress >= 1f }.thenByDescending { it.totalBytes })
-
-            onProgress(
-                CatalogSyncProgress(
-                    completedAssets = completedAssets,
-                    totalAssets = assets.size,
-                    completedBytes = completedBytes,
-                    totalBytes = assets.sumOf { it.byteLength.coerceAtLeast(0L) },
-                    works = workProgress,
-                    phase = phase,
-                    phaseProgress = phaseProgress,
-                    activeAssetName = activeAssetName
-                )
-            )
-        }
-
-        fun report() {
-            synchronized(progressLock) {
-                reportLocked()
-            }
-        }
-
-        fun reportCompatibilityProgress(asset: AssetEntity, convertedBytes: Long, totalBytes: Long) {
-            synchronized(progressLock) {
-                reportLocked(
-                    phase = "Sonos用音源を準備中",
-                    phaseProgress = if (totalBytes > 0L) {
-                        (convertedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-                    } else {
-                        null
-                    },
-                    activeAssetName = asset.fileName ?: asset.id
-                )
-            }
-        }
-
-        report()
-        val pendingAssets = mutableListOf<AssetEntity>()
+        val cached = mutableListOf<Pair<AssetEntity, File>>()
+        val pending = mutableListOf<AssetEntity>()
+        progress.flush()
         for (asset in assets) {
-            val cached = resolvedCachedFile(asset)
-            if (cached != null) {
-                val now = System.currentTimeMillis()
-                dao.markAssetCached(asset.id, cached.absolutePath, asset.cachedAt ?: now, now)
-                prepareSonosCompatibleAudio(asset, cached) { convertedBytes, totalBytes ->
-                    reportCompatibilityProgress(asset, convertedBytes, totalBytes)
-                }
-                synchronized(progressLock) {
-                    progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(cached.length())
-                    reportLocked()
-                }
-                continue
-            }
-
-            pendingAssets += asset
+            currentCoroutineContext().ensureActive()
+            val file = resolvedCachedFile(asset)
+            if (file == null) pending += asset else cached += asset to file
         }
 
-        val transferSemaphore = Semaphore(driveTransferConcurrency)
+        if (cached.isNotEmpty()) {
+            // A single commit avoids invalidating Room's asset observers once for every cached cover.
+            database.withTransaction {
+                val now = System.currentTimeMillis()
+                for ((asset, file) in cached) {
+                    dao.markAssetCached(asset.id, file.absolutePath, asset.cachedAt ?: now, now)
+                }
+            }
+            for ((asset, file) in cached) {
+                currentCoroutineContext().ensureActive()
+                prepareSonosCompatibleAudio(asset, file) { converted, total ->
+                    progress.converting(asset, converted, total)
+                }
+                progress.installed(asset)
+            }
+        }
+
+        // Bound both the number of transfers and the number of suspended coroutines for large catalogs.
+        val iterator = pending.iterator()
         coroutineScope {
-            pendingAssets.map { asset ->
+            List(minOf(pending.size, driveTransferConcurrency)) {
                 async {
-                    transferSemaphore.withPermit {
-                        var downloadedBytes = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val asset = synchronized(iterator) {
+                            if (iterator.hasNext()) iterator.next() else null
+                        } ?: break
                         try {
                             downloadAsset(
                                 asset = asset,
                                 accessToken = accessToken,
-                                onBytesDownloaded = { bytes ->
-                                    downloadedBytes += bytes
-                                    synchronized(progressLock) {
-                                        progressByAsset[asset.id] = downloadedBytes.coerceAtMost(asset.byteLength.coerceAtLeast(downloadedBytes))
-                                        reportLocked()
-                                    }
-                                },
-                                onCompatibilityProgress = { convertedBytes, totalBytes ->
-                                    reportCompatibilityProgress(asset, convertedBytes, totalBytes)
-                                }
+                                onBytesDownloaded = { bytes -> progress.downloaded(asset, bytes) },
+                                onCompatibilityProgress = { converted, total -> progress.converting(asset, converted, total) }
                             )
-                            synchronized(progressLock) {
-                                progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(downloadedBytes)
-                                reportLocked()
-                            }
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
                             if (!continueOnAssetError) throw error
-                            synchronized(progressLock) {
+                            synchronized(failures) {
                                 failures += error.message ?: "Asset download failed: ${asset.id}"
-                                progressByAsset[asset.id] = asset.byteLength.coerceAtLeast(1L)
-                                reportLocked()
                             }
+                            continue
                         }
+                        progress.installed(asset)
                     }
                 }
             }.awaitAll()
         }
+        progress.flush()
         return failures
     }
 
     private fun WorkEntity.requiresExplicitAssetDownload(): Boolean =
         sourceKind.lowercase() in explicitDownloadSourceKinds
 
-    private fun resolvedCachedFile(asset: AssetEntity): File? {
-        asset.localPath?.let { path ->
-            val file = File(path)
-            if (file.isCompleteCachedFile(asset)) return file
-        }
-        val target = targetFileFor(asset)
-        return target.takeIf { it.isReusableCachedFile(asset) }
+    // A path on disk alone cannot establish that a file belongs to the current Drive object.
+    private fun resolvedCachedFile(asset: AssetEntity): File? =
+        asset.localPath?.let(::File)?.takeIf { it.isCompleteCachedFile(asset) && it.canRead() }
+
+    private fun File.isCompleteCachedFile(asset: AssetEntity): Boolean {
+        if (!isFile) return false
+        val size = length()
+        return size > 0L && (asset.byteLength == 0L || size == asset.byteLength)
     }
-
-    private fun File.isCompleteCachedFile(asset: AssetEntity): Boolean =
-        exists() && length() > 0L && (asset.byteLength <= 0L || length() >= asset.byteLength)
-
-    private fun File.isReusableCachedFile(asset: AssetEntity): Boolean =
-        isCompleteCachedFile(asset) &&
-            (asset.kind != "cover_image" || asset.localPath?.let { File(it).absolutePath == absolutePath } == true)
 
     private fun targetFileFor(asset: AssetEntity): File =
         if (asset.kind == "cover_image") {
@@ -1171,24 +1138,27 @@ class CatalogRepository(
             else -> "jpg"
         }
 
-    suspend fun clearCachedAssets(): Long {
+    suspend fun clearCachedAssets(): Long = withContext(Dispatchers.IO) {
         var clearedBytes = 0L
         for (asset in dao.getCachedAssetsOldestFirst()) {
             val path = asset.localPath ?: continue
             val file = File(path)
             if (file.exists()) {
-                clearedBytes += file.length()
-                file.delete()
+                val bytes = file.length()
+                check(file.delete()) { "Could not clear cached asset ${asset.id}: $path" }
+                clearedBytes += bytes
             }
             dao.clearAssetCache(asset.id)
         }
         if (sonosCompatibleAudioDirectory.exists()) {
             sonosCompatibleAudioDirectory.walkBottomUp().forEach { file ->
                 if (file.isFile) clearedBytes += file.length()
-                if (file != sonosCompatibleAudioDirectory) file.delete()
+                if (file != sonosCompatibleAudioDirectory) {
+                    check(file.delete()) { "Could not clear Sonos cache: ${file.absolutePath}" }
+                }
             }
         }
-        return clearedBytes
+        clearedBytes
     }
 
     private suspend fun ensureDeviceToken(): String {

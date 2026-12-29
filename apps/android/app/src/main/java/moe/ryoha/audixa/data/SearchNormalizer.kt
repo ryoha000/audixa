@@ -4,6 +4,15 @@ import java.text.Normalizer
 import java.util.Locale
 
 object SearchNormalizer {
+    private val whitespace = Regex("\\s+")
+    private data class Alias(val latin: String, val words: List<String>) {
+        private val kana = words.map(::normalizeKana)
+        val suffix = " $latin " + kana.joinToString(" ")
+
+        fun matches(input: String, normalized: String): Boolean =
+            normalized.contains(latin) || words.any(input::contains) || kana.any(normalized::contains)
+    }
+
     private val aliases = mapOf(
         "voice" to listOf("ボイス", "音声", "声"),
         "audio" to listOf("音声", "オーディオ"),
@@ -15,30 +24,31 @@ object SearchNormalizer {
         "healing" to listOf("癒し", "ヒーリング"),
         "creator" to listOf("作者", "制作者", "サークル"),
         "favorite" to listOf("お気に入り", "好き")
-    )
+    ).map { (latin, words) -> Alias(latin, words) }
 
     fun tokens(query: String): List<String> =
-        expand(query).split(Regex("\\s+")).filter { it.isNotBlank() }.distinct()
+        expand(query).split(whitespace).filter { it.isNotBlank() }.distinct()
+
+    /** Split once per edit. All terms must match, with any spelling allowed within each term. */
+    fun queryTerms(query: String): List<List<String>> =
+        if (query.isBlank()) emptyList() else query.split(whitespace).filter(String::isNotBlank).map(::tokens)
 
     fun expand(input: String): String {
         val normalized = normalizeKana(input)
-        val aliasText = aliases.flatMap { (latin, words) ->
-            val joined = words.joinToString(" ") { normalizeKana(it) }
-            if (normalized.contains(latin) || words.any { input.contains(it) || normalized.contains(normalizeKana(it)) }) {
-                listOf(latin, joined)
-            } else {
-                emptyList()
+        return buildString(input.length * 3 + 16) {
+            append(input).append(' ').append(normalized).append(' ')
+            appendRomanizedKana(normalized)
+            for (alias in aliases) {
+                if (alias.matches(input, normalized)) append(alias.suffix)
             }
-        }
-        return (listOf(input, normalized, romanizeKana(normalized)) + aliasText)
-            .joinToString(" ")
-            .lowercase(Locale.JAPAN)
+        }.lowercase(Locale.JAPAN)
     }
 
     private fun normalizeKana(input: String): String {
         val nfkc = Normalizer.normalize(input, Normalizer.Form.NFKC)
             .lowercase(Locale.JAPAN)
-        return buildString {
+        if (nfkc.none { it in 'ァ'..'ン' }) return nfkc
+        return buildString(nfkc.length) {
             for (char in nfkc) {
                 append(
                     if (char in 'ァ'..'ン') {
@@ -51,36 +61,30 @@ object SearchNormalizer {
         }
     }
 
-    private fun romanizeKana(input: String): String {
-        val result = StringBuilder()
+    private fun StringBuilder.appendRomanizedKana(input: String) {
         var doubleNext = false
         var index = 0
         while (index < input.length) {
-            val two = input.substring(index, minOf(index + 2, input.length))
-            val romanized = kanaDigraphs[two] ?: kanaSingles[input[index]]
+            val char = input[index]
+            val digraph = if (index + 1 < input.length && input[index + 1] in "ゃゅょ") {
+                kanaDigraphs[input.substring(index, index + 2)]
+            } else null
+            val romanized = digraph ?: kanaTable.getOrNull(char - 'ぁ')
             when {
-                input[index] == 'っ' -> doubleNext = true
+                char == 'っ' -> doubleNext = true
                 romanized != null -> {
-                    if (doubleNext && romanized.isNotEmpty()) {
-                        result.append(romanized.first())
-                    }
-                    result.append(romanized)
+                    if (doubleNext && romanized.isNotEmpty()) append(romanized.first())
+                    append(romanized)
                     doubleNext = false
-                    index += if (kanaDigraphs.containsKey(two)) 2 else 1
-                    continue
+                    if (digraph != null) index++
                 }
                 else -> {
-                    if (input[index].isLetterOrDigit()) {
-                        result.append(input[index])
-                    } else {
-                        result.append(' ')
-                    }
+                    append(if (char.isLetterOrDigit()) char else ' ')
                     doubleNext = false
                 }
             }
             index += 1
         }
-        return result.toString()
     }
 
     private val kanaDigraphs = mapOf(
@@ -97,7 +101,7 @@ object SearchNormalizer {
         "ぴゃ" to "pya", "ぴゅ" to "pyu", "ぴょ" to "pyo"
     )
 
-    private val kanaSingles = mapOf(
+    private val kanaTable = mapOf(
         'あ' to "a", 'い' to "i", 'う' to "u", 'え' to "e", 'お' to "o",
         'か' to "ka", 'き' to "ki", 'く' to "ku", 'け' to "ke", 'こ' to "ko",
         'さ' to "sa", 'し' to "shi", 'す' to "su", 'せ' to "se", 'そ' to "so",
@@ -114,5 +118,7 @@ object SearchNormalizer {
         'ば' to "ba", 'び' to "bi", 'ぶ' to "bu", 'べ' to "be", 'ぼ' to "bo",
         'ぱ' to "pa", 'ぴ' to "pi", 'ぷ' to "pu", 'ぺ' to "pe", 'ぽ' to "po",
         'ー' to ""
-    )
+    ).let { singles ->
+        Array('ー' - 'ぁ' + 1) { offset -> singles['ぁ' + offset] }
+    }
 }

@@ -1,15 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.Audixa" parent="android:Theme.Material.Light.NoActionBar">
+    <style name="Base.Theme.Audixa" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowBackground">@color/audixa_cream</item>
         <item name="android:statusBarColor">@color/audixa_cream</item>
         <item name="android:navigationBarColor">@color/audixa_cream</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
     </style>
+
+    <style name="Theme.Audixa" parent="Base.Theme.Audixa" />
 
     <style name="Theme.Audixa.Starting" parent="Theme.Audixa">
         <item name="android:windowBackground">@drawable/splash_screen</item>

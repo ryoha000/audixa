@@ -26,11 +26,18 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("performance") {
+            initWith(getByName("release"))
+            // Local, release-like upgrades over Android Studio installs. Never sign release with this key.
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
         }
     }
     compileOptions {
@@ -40,6 +47,10 @@ android {
     buildFeatures {
         buildConfig = true
         compose = true
+    }
+    androidResources {
+        // The UI uses several weights of the same large variable font. Let Android map it directly.
+        noCompress += "ttf"
     }
     sourceSets {
         getByName("debug") {

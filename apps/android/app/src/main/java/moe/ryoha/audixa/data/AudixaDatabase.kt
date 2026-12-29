@@ -4,12 +4,14 @@ import android.content.Context
 import androidx.room.Embedded
 import androidx.room.Dao
 import androidx.room.Database
+import androidx.room.Ignore
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -35,7 +37,26 @@ data class TrackLibraryRow(
     val lastPlayedAt: Long?,
     val favorite: Boolean,
     val inProgress: Boolean
-)
+) {
+    // Only build the index for rows that participate in a search. Never persist this UI cache.
+    @delegate:Ignore
+    internal val expandedSearchText by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val titles = "${track.title} $workTitle"
+        SearchNormalizer.expand(if (searchText == null || searchText == titles) titles else "$titles $searchText")
+    }
+
+    @delegate:Ignore
+    internal val sortTitle by lazy(LazyThreadSafetyMode.PUBLICATION) { track.title.lowercase() }
+}
+
+internal fun String?.displayCreatorName(): String {
+    val trimmed = this?.trim()
+    return if (trimmed.isNullOrBlank() || trimmed.equals("Unknown creator", ignoreCase = true)) {
+        "不明なクリエイター"
+    } else {
+        trimmed
+    }
+}
 
 data class CreatorLibraryRow(
     val id: String,
@@ -51,13 +72,94 @@ data class CreatorLibraryRow(
     val favorite: Boolean,
     val inProgress: Boolean,
     val hasStoreWork: Boolean
-)
+) {
+    @delegate:Ignore
+    internal val expandedSearchText by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val original = SearchNormalizer.expand(name)
+        val display = name.displayCreatorName()
+        val extra = if (display == name) "" else SearchNormalizer.expand(display)
+        "$original $extra ${searchText.orEmpty()}"
+    }
+}
 
 data class BookmarkRow(
     @Embedded val bookmark: BookmarkEntity,
     val trackTitle: String,
     val workTitle: String
 )
+
+data class WorkCreatorName(val workId: String, val name: String)
+
+// Aggregate each sparse history table once per work. Joining them before grouping would
+// multiply the counts for works with several favorites or saved positions.
+private const val WORK_HISTORY_JOINS = """
+    LEFT JOIN (
+        SELECT workId, SUM(playCount) AS playCount, MAX(lastPlayedAt) AS lastPlayedAt
+        FROM track_playback_stats GROUP BY workId
+    ) AS history ON history.workId = works.id
+    LEFT JOIN (
+        SELECT DISTINCT workId FROM track_user_marks WHERE favorite
+    ) AS favorites ON favorites.workId = works.id
+    LEFT JOIN (
+        SELECT DISTINCT workId FROM track_playback_resume
+        WHERE positionMs > 0 AND (durationMs <= 0 OR positionMs < durationMs - 30000)
+    ) AS active ON active.workId = works.id
+"""
+private const val WORK_SEARCH_SELECT = """
+    SELECT works.*, SUBSTR(work_search_index.searchText, 1, 8192) AS searchText,
+           COALESCE(history.playCount, 0) AS playCount, history.lastPlayedAt AS lastPlayedAt,
+           favorites.workId IS NOT NULL AS favorite, active.workId IS NOT NULL AS inProgress
+    FROM works
+    LEFT JOIN work_search_index ON work_search_index.workId = works.id
+""" + WORK_HISTORY_JOINS
+private const val WORK_ORDER = " ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE"
+private const val WORK_SEARCH_QUERY = WORK_SEARCH_SELECT + WORK_ORDER
+private const val CREATOR_WORK_QUERY = WORK_SEARCH_SELECT + """
+    INNER JOIN work_creators ON work_creators.workId = works.id
+    WHERE work_creators.creatorId = :creatorId
+""" + WORK_ORDER
+
+private const val CREATOR_LIBRARY_QUERY = """
+    SELECT creators.id AS id, creators.name AS name, MIN(works.id) AS coverWorkId,
+           GROUP_CONCAT(works.title, ' ') AS searchText,
+           COUNT(*) AS workCount, SUM(works.trackCount) AS trackCount,
+           MIN(works.importedAt) AS createdAt, MAX(works.updatedAt) AS updatedAt,
+           COALESCE(SUM(history.playCount), 0) AS playCount, MAX(history.lastPlayedAt) AS lastPlayedAt,
+           MAX(favorites.workId IS NOT NULL) AS favorite, MAX(active.workId IS NOT NULL) AS inProgress,
+           MAX(works.sourceKind COLLATE NOCASE IN ('dlsite', 'dmm')) AS hasStoreWork
+    FROM creators
+    INNER JOIN work_creators ON work_creators.creatorId = creators.id
+    INNER JOIN works ON works.id = work_creators.workId
+""" + WORK_HISTORY_JOINS + """
+    GROUP BY creators.id
+    ORDER BY creators.name COLLATE NOCASE
+"""
+
+// Joining the individual tables avoids materializing playback_states (which itself scans tracks)
+// for every library or creator query. Keep the in-progress threshold in sync with the work list.
+private const val TRACK_LIBRARY_SELECT = """
+    SELECT tracks.*, works.title AS workTitle, works.sourceKind AS workSourceKind,
+           (tracks.title || ' ' || works.title) AS searchText,
+           works.importedAt AS createdAt, works.updatedAt AS updatedAt,
+           COALESCE(stats.playCount, 0) AS playCount, stats.lastPlayedAt AS lastPlayedAt,
+           COALESCE(marks.favorite, 0) AS favorite,
+           CASE WHEN resume.positionMs > 0 AND
+                     (resume.durationMs <= 0 OR resume.positionMs < resume.durationMs - 30000)
+                THEN 1 ELSE 0 END AS inProgress
+    FROM works
+    INNER JOIN tracks ON tracks.workId = works.id
+    LEFT JOIN track_playback_stats AS stats ON stats.trackId = tracks.id
+    LEFT JOIN track_user_marks AS marks ON marks.trackId = tracks.id
+    LEFT JOIN track_playback_resume AS resume ON resume.trackId = tracks.id
+"""
+private const val TRACK_LIBRARY_ORDER = """
+    ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.discNumber, tracks.trackIndex, tracks.id
+"""
+private const val TRACK_LIBRARY_QUERY = TRACK_LIBRARY_SELECT +
+    " WHERE :showStoreWorks OR works.sourceKind COLLATE NOCASE NOT IN ('dlsite', 'dmm') " + TRACK_LIBRARY_ORDER
+private const val CREATOR_TRACK_QUERY = TRACK_LIBRARY_SELECT +
+    " INNER JOIN work_creators ON work_creators.workId = works.id WHERE work_creators.creatorId = :creatorId " +
+    TRACK_LIBRARY_ORDER
 
 @Dao
 interface CatalogDao {
@@ -85,320 +187,37 @@ interface CatalogDao {
     @Query("SELECT * FROM works WHERE id = :workId")
     suspend fun getWork(workId: String): WorkEntity?
 
-    @Query(
-        """
-        SELECT
-            works.*,
-            SUBSTR(work_search_index.searchText, 1, 8192) AS searchText,
-            COALESCE(SUM(playback_states.playCount), 0) AS playCount,
-            MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
-            COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
-            COALESCE(MAX(
-                CASE
-                    WHEN playback_states.positionMs > 0
-                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
-                    THEN 1 ELSE 0
-                END
-            ), 0) AS inProgress
-        FROM works
-        LEFT JOIN work_search_index ON work_search_index.workId = works.id
-        LEFT JOIN playback_states ON playback_states.workId = works.id
-        GROUP BY works.id
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE
-        """
-    )
+    @Query("SELECT * FROM works WHERE id = :workId")
+    fun observeWork(workId: String): Flow<WorkEntity?>
+
+    @Query(WORK_SEARCH_QUERY)
     suspend fun getWorkSearchRows(): List<WorkSearchRow>
 
-    @Query(
-        """
-        SELECT
-            works.*,
-            SUBSTR(work_search_index.searchText, 1, 8192) AS searchText,
-            COALESCE(SUM(playback_states.playCount), 0) AS playCount,
-            MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
-            COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
-            COALESCE(MAX(
-                CASE
-                    WHEN playback_states.positionMs > 0
-                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
-                    THEN 1 ELSE 0
-                END
-            ), 0) AS inProgress
-        FROM works
-        LEFT JOIN work_search_index ON work_search_index.workId = works.id
-        LEFT JOIN playback_states ON playback_states.workId = works.id
-        GROUP BY works.id
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE
-        """
-    )
+    @Query(WORK_SEARCH_QUERY)
     fun observeWorkSearchRows(): Flow<List<WorkSearchRow>>
 
-    @Query(
-        """
-        SELECT
-            tracks.*,
-            works.title AS workTitle,
-            works.sourceKind AS workSourceKind,
-            (tracks.title || ' ' || works.title) AS searchText,
-            works.importedAt AS createdAt,
-            works.updatedAt AS updatedAt,
-            COALESCE(playback_states.playCount, 0) AS playCount,
-            playback_states.lastPlayedAt AS lastPlayedAt,
-            COALESCE(playback_states.favorite, 0) AS favorite,
-            COALESCE(
-                CASE
-                    WHEN playback_states.positionMs > 0
-                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
-                    THEN 1 ELSE 0
-                END,
-                0
-            ) AS inProgress
-        FROM tracks
-        INNER JOIN works ON works.id = tracks.workId
-        LEFT JOIN playback_states ON playback_states.trackId = tracks.id
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.discNumber, tracks.trackIndex, tracks.id
-        """
-    )
-    suspend fun getTrackLibraryRows(): List<TrackLibraryRow>
+    @Query(TRACK_LIBRARY_QUERY)
+    suspend fun getTrackLibraryRows(showStoreWorks: Boolean = true): List<TrackLibraryRow>
 
-    @Query(
-        """
-        SELECT
-            tracks.*,
-            works.title AS workTitle,
-            works.sourceKind AS workSourceKind,
-            (tracks.title || ' ' || works.title) AS searchText,
-            works.importedAt AS createdAt,
-            works.updatedAt AS updatedAt,
-            COALESCE(playback_states.playCount, 0) AS playCount,
-            playback_states.lastPlayedAt AS lastPlayedAt,
-            COALESCE(playback_states.favorite, 0) AS favorite,
-            COALESCE(
-                CASE
-                    WHEN playback_states.positionMs > 0
-                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
-                    THEN 1 ELSE 0
-                END,
-                0
-            ) AS inProgress
-        FROM tracks
-        INNER JOIN works ON works.id = tracks.workId
-        LEFT JOIN playback_states ON playback_states.trackId = tracks.id
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.discNumber, tracks.trackIndex, tracks.id
-        """
-    )
-    fun observeTrackLibraryRows(): Flow<List<TrackLibraryRow>>
+    @Query(TRACK_LIBRARY_QUERY)
+    fun observeTrackLibraryRows(showStoreWorks: Boolean = true): Flow<List<TrackLibraryRow>>
 
-    @Query(
-        """
-        SELECT
-            creators.id AS id,
-            creators.name AS name,
-            MIN(works.id) AS coverWorkId,
-            creator_search.searchText AS searchText,
-            COUNT(DISTINCT works.id) AS workCount,
-            COALESCE(SUM(works.trackCount), 0) AS trackCount,
-            MIN(works.importedAt) AS createdAt,
-            MAX(works.updatedAt) AS updatedAt,
-            COALESCE(creator_playback.playCount, 0) AS playCount,
-            creator_playback.lastPlayedAt AS lastPlayedAt,
-            COALESCE(creator_playback.favorite, 0) AS favorite,
-            COALESCE(creator_playback.inProgress, 0) AS inProgress,
-            COALESCE(MAX(CASE WHEN works.sourceKind IN ('dlsite', 'dmm') THEN 1 ELSE 0 END), 0) AS hasStoreWork
-        FROM creators
-        INNER JOIN work_creators ON work_creators.creatorId = creators.id
-        INNER JOIN works ON works.id = work_creators.workId
-        LEFT JOIN (
-            SELECT
-                work_creators.creatorId AS creatorId,
-                GROUP_CONCAT(works.title, ' ') AS searchText
-            FROM work_creators
-            INNER JOIN works ON works.id = work_creators.workId
-            GROUP BY work_creators.creatorId
-        ) AS creator_search ON creator_search.creatorId = creators.id
-        LEFT JOIN (
-            SELECT
-                work_creators.creatorId AS creatorId,
-                COALESCE(SUM(playback_states.playCount), 0) AS playCount,
-                MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
-                COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
-                COALESCE(MAX(
-                    CASE
-                        WHEN playback_states.positionMs > 0
-                         AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
-                        THEN 1 ELSE 0
-                    END
-                ), 0) AS inProgress
-            FROM work_creators
-            LEFT JOIN playback_states ON playback_states.workId = work_creators.workId
-            GROUP BY work_creators.creatorId
-        ) AS creator_playback ON creator_playback.creatorId = creators.id
-        GROUP BY creators.id
-        ORDER BY creators.name COLLATE NOCASE
-        """
-    )
+    @Query(CREATOR_LIBRARY_QUERY)
     suspend fun getCreatorLibraryRows(): List<CreatorLibraryRow>
 
-    @Query(
-        """
-        SELECT
-            creators.id AS id,
-            creators.name AS name,
-            MIN(works.id) AS coverWorkId,
-            creator_search.searchText AS searchText,
-            COUNT(DISTINCT works.id) AS workCount,
-            COALESCE(SUM(works.trackCount), 0) AS trackCount,
-            MIN(works.importedAt) AS createdAt,
-            MAX(works.updatedAt) AS updatedAt,
-            COALESCE(creator_playback.playCount, 0) AS playCount,
-            creator_playback.lastPlayedAt AS lastPlayedAt,
-            COALESCE(creator_playback.favorite, 0) AS favorite,
-            COALESCE(creator_playback.inProgress, 0) AS inProgress,
-            COALESCE(MAX(CASE WHEN works.sourceKind IN ('dlsite', 'dmm') THEN 1 ELSE 0 END), 0) AS hasStoreWork
-        FROM creators
-        INNER JOIN work_creators ON work_creators.creatorId = creators.id
-        INNER JOIN works ON works.id = work_creators.workId
-        LEFT JOIN (
-            SELECT
-                work_creators.creatorId AS creatorId,
-                GROUP_CONCAT(works.title, ' ') AS searchText
-            FROM work_creators
-            INNER JOIN works ON works.id = work_creators.workId
-            GROUP BY work_creators.creatorId
-        ) AS creator_search ON creator_search.creatorId = creators.id
-        LEFT JOIN (
-            SELECT
-                work_creators.creatorId AS creatorId,
-                COALESCE(SUM(playback_states.playCount), 0) AS playCount,
-                MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
-                COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
-                COALESCE(MAX(
-                    CASE
-                        WHEN playback_states.positionMs > 0
-                         AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
-                        THEN 1 ELSE 0
-                    END
-                ), 0) AS inProgress
-            FROM work_creators
-            LEFT JOIN playback_states ON playback_states.workId = work_creators.workId
-            GROUP BY work_creators.creatorId
-        ) AS creator_playback ON creator_playback.creatorId = creators.id
-        GROUP BY creators.id
-        ORDER BY creators.name COLLATE NOCASE
-        """
-    )
+    @Query(CREATOR_LIBRARY_QUERY)
     fun observeCreatorLibraryRows(): Flow<List<CreatorLibraryRow>>
 
-    @Query(
-        """
-        SELECT
-            works.*,
-            SUBSTR(work_search_index.searchText, 1, 8192) AS searchText,
-            COALESCE(SUM(playback_states.playCount), 0) AS playCount,
-            MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
-            COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
-            COALESCE(MAX(
-                CASE
-                    WHEN playback_states.positionMs > 0
-                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
-                    THEN 1 ELSE 0
-                END
-            ), 0) AS inProgress
-        FROM works
-        INNER JOIN work_creators ON work_creators.workId = works.id
-        LEFT JOIN work_search_index ON work_search_index.workId = works.id
-        LEFT JOIN playback_states ON playback_states.workId = works.id
-        WHERE work_creators.creatorId = :creatorId
-        GROUP BY works.id
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE
-        """
-    )
+    @Query(CREATOR_WORK_QUERY)
     suspend fun getCreatorWorkRows(creatorId: String): List<WorkSearchRow>
 
-    @Query(
-        """
-        SELECT
-            works.*,
-            SUBSTR(work_search_index.searchText, 1, 8192) AS searchText,
-            COALESCE(SUM(playback_states.playCount), 0) AS playCount,
-            MAX(playback_states.lastPlayedAt) AS lastPlayedAt,
-            COALESCE(MAX(CASE WHEN playback_states.favorite THEN 1 ELSE 0 END), 0) AS favorite,
-            COALESCE(MAX(
-                CASE
-                    WHEN playback_states.positionMs > 0
-                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
-                    THEN 1 ELSE 0
-                END
-            ), 0) AS inProgress
-        FROM works
-        INNER JOIN work_creators ON work_creators.workId = works.id
-        LEFT JOIN work_search_index ON work_search_index.workId = works.id
-        LEFT JOIN playback_states ON playback_states.workId = works.id
-        WHERE work_creators.creatorId = :creatorId
-        GROUP BY works.id
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE
-        """
-    )
+    @Query(CREATOR_WORK_QUERY)
     fun observeCreatorWorkRows(creatorId: String): Flow<List<WorkSearchRow>>
 
-    @Query(
-        """
-        SELECT
-            tracks.*,
-            works.title AS workTitle,
-            works.sourceKind AS workSourceKind,
-            (tracks.title || ' ' || works.title) AS searchText,
-            works.importedAt AS createdAt,
-            works.updatedAt AS updatedAt,
-            COALESCE(playback_states.playCount, 0) AS playCount,
-            playback_states.lastPlayedAt AS lastPlayedAt,
-            COALESCE(playback_states.favorite, 0) AS favorite,
-            COALESCE(
-                CASE
-                    WHEN playback_states.positionMs > 0
-                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
-                    THEN 1 ELSE 0
-                END,
-                0
-            ) AS inProgress
-        FROM tracks
-        INNER JOIN works ON works.id = tracks.workId
-        INNER JOIN work_creators ON work_creators.workId = works.id
-        LEFT JOIN playback_states ON playback_states.trackId = tracks.id
-        WHERE work_creators.creatorId = :creatorId
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.discNumber, tracks.trackIndex, tracks.id
-        """
-    )
+    @Query(CREATOR_TRACK_QUERY)
     suspend fun getCreatorTrackRows(creatorId: String): List<TrackLibraryRow>
 
-    @Query(
-        """
-        SELECT
-            tracks.*,
-            works.title AS workTitle,
-            works.sourceKind AS workSourceKind,
-            (tracks.title || ' ' || works.title) AS searchText,
-            works.importedAt AS createdAt,
-            works.updatedAt AS updatedAt,
-            COALESCE(playback_states.playCount, 0) AS playCount,
-            playback_states.lastPlayedAt AS lastPlayedAt,
-            COALESCE(playback_states.favorite, 0) AS favorite,
-            COALESCE(
-                CASE
-                    WHEN playback_states.positionMs > 0
-                     AND (playback_states.durationMs <= 0 OR playback_states.positionMs < playback_states.durationMs - 30000)
-                    THEN 1 ELSE 0
-                END,
-                0
-            ) AS inProgress
-        FROM tracks
-        INNER JOIN works ON works.id = tracks.workId
-        INNER JOIN work_creators ON work_creators.workId = works.id
-        LEFT JOIN playback_states ON playback_states.trackId = tracks.id
-        WHERE work_creators.creatorId = :creatorId
-        ORDER BY works.updatedAt DESC, works.title COLLATE NOCASE, tracks.discNumber, tracks.trackIndex, tracks.id
-        """
-    )
+    @Query(CREATOR_TRACK_QUERY)
     fun observeCreatorTrackRows(creatorId: String): Flow<List<TrackLibraryRow>>
 
     @Query(
@@ -422,6 +241,19 @@ interface CatalogDao {
         """
     )
     fun observeWorkCreators(workId: String): Flow<List<CreatorEntity>>
+
+    @Query(
+        """
+        SELECT work_creators.workId, creators.name
+        FROM work_creators
+        INNER JOIN creators ON creators.id = work_creators.creatorId
+        ORDER BY work_creators.workId, creators.name COLLATE NOCASE
+        """
+    )
+    fun observeWorkCreatorNames(): Flow<List<WorkCreatorName>>
+
+    @Query("SELECT * FROM tracks WHERE workId IN (:workIds) ORDER BY workId, discNumber, trackIndex, id")
+    suspend fun getTracksForWorks(workIds: List<String>): List<TrackEntity>
 
     @Query("SELECT * FROM tracks WHERE workId = :workId ORDER BY discNumber, trackIndex, id")
     suspend fun getTracks(workId: String): List<TrackEntity>
@@ -532,19 +364,23 @@ interface CatalogDao {
     @Query("SELECT * FROM assets WHERE id = :assetId")
     suspend fun getAsset(assetId: String): AssetEntity?
 
-    @Query("SELECT * FROM assets ORDER BY CASE WHEN kind = 'cover_image' THEN 0 ELSE 1 END, workId, id")
-    suspend fun getAllAssets(): List<AssetEntity>
+    @Query("SELECT * FROM assets WHERE id IN (:assetIds)")
+    suspend fun getAssetsById(assetIds: List<String>): List<AssetEntity>
+
+    @Query("SELECT * FROM assets WHERE kind = 'cover_image' ORDER BY workId, id")
+    suspend fun getCoverAssets(): List<AssetEntity>
 
     @Query("SELECT * FROM assets WHERE localPath IS NOT NULL ORDER BY lastAccessedAt ASC")
     suspend fun getCachedAssetsOldestFirst(): List<AssetEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // REPLACE deletes the old parent, cascading into local history, cache paths and creator links.
+    @Upsert
     suspend fun upsertWorks(items: List<WorkEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertTracks(items: List<TrackEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertCreators(items: List<CreatorEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -555,6 +391,12 @@ interface CatalogDao {
 
     @Query("DELETE FROM works WHERE id = :id")
     suspend fun deleteWork(id: String)
+
+    @Query("SELECT id FROM tracks WHERE workId = :workId")
+    suspend fun getTrackIds(workId: String): List<String>
+
+    @Query("DELETE FROM tracks WHERE workId = :workId AND id IN (:trackIds)")
+    suspend fun deleteTracks(workId: String, trackIds: List<String>)
 
     @Query("DELETE FROM tracks WHERE id = :id")
     suspend fun deleteTrack(id: String)
@@ -702,14 +544,17 @@ abstract class AudixaDatabase : RoomDatabase() {
 suspend fun AudixaDatabase.applySyncChanges(response: SyncChangesResponse, startedAt: Long) {
     withTransaction {
         val now = System.currentTimeMillis()
+        val tagNames = response.entities.tags.distinctBy { it.id }.associate { it.id to it.name }
+        val creatorNames = response.entities.creators.distinctBy { it.id }.associate { it.id to it.name }
+        val creatorsByWork = response.entities.workCreators.groupBy { it.workId }
+        val tracksByWork = response.entities.tracks.groupBy { it.workId }
         val tagsByWork = response.entities.workTags
             .groupBy { it.workId }
             .mapValues { entry ->
-                entry.value.mapNotNull { workTag -> response.entities.tags.firstOrNull { it.id == workTag.tagId }?.name }
+                entry.value.mapNotNull { tagNames[it.tagId] }
                     .distinct()
                     .joinToString(", ")
             }
-        val trackCountByWork = response.entities.tracks.groupingBy { it.workId }.eachCount()
         val coverAssetByWork = response.entities.assets
             .filter { it.kind == "cover_image" }
             .associate { it.workId to it.id }
@@ -725,11 +570,11 @@ suspend fun AudixaDatabase.applySyncChanges(response: SyncChangesResponse, start
                 tags = tagsByWork[work.id].orEmpty(),
                 importedAt = work.importedAt,
                 updatedAt = work.updatedAt,
-                trackCount = trackCountByWork[work.id] ?: 0,
+                trackCount = tracksByWork[work.id].orEmpty().size,
                 coverAssetId = coverAssetByWork[work.id]
             )
         })
-        catalogDao().upsertCreators(response.entities.creators.map { CreatorEntity(it.id, it.name) }.distinctBy { it.id })
+        catalogDao().upsertCreators(creatorNames.map { (id, name) -> CreatorEntity(id, name) })
         catalogDao().upsertWorkCreators(response.entities.workCreators.map { WorkCreatorCrossRef(it.workId, it.creatorId, it.displayOrder) })
         catalogDao().upsertTracks(response.entities.tracks.map {
             TrackEntity(
@@ -742,10 +587,14 @@ suspend fun AudixaDatabase.applySyncChanges(response: SyncChangesResponse, start
                 audioAssetId = it.audioAssetId
             )
         })
-        val assetWorkIds = response.entities.assets.map { it.workId }.distinct()
-        val existingAssets = assetWorkIds.flatMap { catalogDao().getAssets(it) }.associateBy { it.id }
+        val existingAssets = response.entities.assets.map { it.id }.chunked(900)
+            .flatMap { catalogDao().getAssetsById(it) }
+            .associateBy { it.id }
         catalogDao().upsertAssets(response.entities.assets.map {
-            val existing = existingAssets[it.id]
+            val existing = existingAssets[it.id]?.takeIf { saved ->
+                saved.workId == it.workId && saved.trackId == it.trackId &&
+                    saved.kind == it.kind && saved.driveFileId == it.driveFileId
+            }
             AssetEntity(
                 id = it.id,
                 workId = it.workId,
@@ -768,11 +617,8 @@ suspend fun AudixaDatabase.applySyncChanges(response: SyncChangesResponse, start
                         work.originalTitle.orEmpty(),
                         work.kind,
                         tagsByWork[work.id].orEmpty(),
-                        response.entities.workCreators
-                            .filter { it.workId == work.id }
-                            .mapNotNull { row -> response.entities.creators.firstOrNull { it.id == row.creatorId }?.name }
-                            .joinToString(" "),
-                        response.entities.tracks.filter { it.workId == work.id }.joinToString(" ") { it.title }
+                        creatorsByWork[work.id].orEmpty().mapNotNull { creatorNames[it.creatorId] }.joinToString(" "),
+                        tracksByWork[work.id].orEmpty().joinToString(" ") { it.title }
                     ).joinToString(" ")
                 )
             )
@@ -805,6 +651,11 @@ suspend fun AudixaDatabase.replaceWork(work: Work) {
         catalogDao().upsertCreators(work.creators.map { CreatorEntity(it.id, it.name) }.distinctBy { it.id })
         catalogDao().deleteWorkCreators(work.id)
         catalogDao().upsertWorkCreators(work.creators.mapIndexed { index, creator -> WorkCreatorCrossRef(work.id, creator.id, index) })
+        // This is a full editor snapshot. Incremental sync instead uses explicit deletion records.
+        val nextTrackIds = work.tracks.mapTo(hashSetOf()) { it.id }
+        catalogDao().getTrackIds(work.id).filterNot { it in nextTrackIds }.chunked(900).forEach {
+            catalogDao().deleteTracks(work.id, it)
+        }
         catalogDao().upsertTracks(work.tracks.map {
             TrackEntity(
                 id = it.id,
@@ -819,7 +670,10 @@ suspend fun AudixaDatabase.replaceWork(work: Work) {
         val existingAssets = catalogDao().getAssets(work.id).associateBy { it.id }
         val nextAssetIds = work.assets.map { it.id }.toSet()
         catalogDao().upsertAssets(work.assets.map {
-            val existing = existingAssets[it.id]
+            val existing = existingAssets[it.id]?.takeIf { saved ->
+                saved.workId == it.workId && saved.trackId == it.trackId &&
+                    saved.kind == it.kind && saved.driveFileId == it.driveFileId
+            }
             AssetEntity(
                 id = it.id,
                 workId = it.workId,
