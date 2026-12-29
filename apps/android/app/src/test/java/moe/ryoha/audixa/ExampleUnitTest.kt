@@ -14,6 +14,20 @@ import org.junit.Assert.*
 
 class ExampleUnitTest {
     @Test
+    fun sonosCompletion_doesNotFinishOrAdvanceWhenConnectionIsLostAtEnd() {
+        for (state in listOf(null, SonosTransportState.Unknown)) {
+            assertFalse(shouldAdvanceSonosQueue(
+                transportState = state,
+                wasPlayingLocally = true,
+                hasObservedActiveTransport = true,
+                reportedPositionMs = null,
+                estimatedPositionMs = 180_000L,
+                durationMs = 180_000L
+            ))
+        }
+    }
+
+    @Test
     fun trackOrdering_sortsByDiscThenTrackAndId() {
         val tracks = listOf(
             track("d2t1", discNumber = 2, trackNumber = 1),

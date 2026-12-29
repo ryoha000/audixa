@@ -4,6 +4,12 @@ using Audixa.Desktop.Models;
 
 namespace Audixa.Desktop.Services;
 
+public enum MergeNumberingPolicy
+{
+    KeepNumbers,
+    RenumberDiscs
+}
+
 public static class WorkMergeService
 {
     private static readonly JsonSerializerOptions CloneJsonOptions = new()
@@ -14,7 +20,8 @@ public static class WorkMergeService
 
     public static LibraryWork CreateMergedWork(
         LibraryWork target,
-        IReadOnlyList<LibraryWork> sources)
+        IReadOnlyList<LibraryWork> sources,
+        MergeNumberingPolicy numberingPolicy = MergeNumberingPolicy.KeepNumbers)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(sources);
@@ -44,15 +51,47 @@ public static class WorkMergeService
                 $"Track IDが重複しているため結合できません。{string.Join(", ", duplicateTrackIds)}");
         }
 
-        var duplicateSlots = allTracks
-            .GroupBy(track => (track.DiscNumber, track.TrackNumber))
-            .Where(group => group.Count() > 1)
-            .Select(group => $"DISC {group.Key.DiscNumber}-{group.Key.TrackNumber:00}")
-            .ToList();
+        foreach (var work in clonedWorks)
+        {
+            var duplicateSlotsInWork = work.Tracks
+                .GroupBy(track => (track.DiscNumber, track.TrackNumber))
+                .Where(group => group.Count() > 1)
+                .Select(group => $"DISC {group.Key.DiscNumber}-{group.Key.TrackNumber:00}")
+                .ToList();
+            if (duplicateSlotsInWork.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    $"Work「{work.WorkTitle}」の中でDISC番号とTrack番号が重複しているため結合できません: {string.Join(", ", duplicateSlotsInWork.Take(8))}");
+            }
+        }
+
+        var usedSlots = new HashSet<(int DiscNumber, int TrackNumber)>();
+        var duplicateSlots = new List<string>();
+        foreach (var (work, workIndex) in clonedWorks.Select((item, index) => (item, index)))
+        {
+            var discOffset = 0;
+            if (workIndex > 0 && numberingPolicy == MergeNumberingPolicy.RenumberDiscs)
+            {
+                while (work.Tracks.Any(track => usedSlots.Contains((track.DiscNumber + discOffset, track.TrackNumber))))
+                {
+                    discOffset++;
+                }
+            }
+
+            foreach (var track in work.Tracks)
+            {
+                track.DiscNumber += discOffset;
+                if (!usedSlots.Add((track.DiscNumber, track.TrackNumber)))
+                {
+                    duplicateSlots.Add($"DISC {track.DiscNumber}-{track.TrackNumber:00}");
+                }
+            }
+        }
+
         if (duplicateSlots.Count > 0)
         {
             throw new InvalidOperationException(
-                $"DISC番号とTrack番号が重複しているため結合できません: {string.Join(", ", duplicateSlots.Take(8))}");
+                $"DISC番号とTrack番号が重複しているため結合できません: {string.Join(", ", duplicateSlots.Distinct().Take(8))}");
         }
 
         merged.Tracks = new ObservableCollection<LibraryTrack>(

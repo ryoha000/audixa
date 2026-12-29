@@ -19,6 +19,7 @@
     <Compile Include="..\desktop\Services\LocalAssetFactory.cs" Link="Services\LocalAssetFactory.cs" />
     <Compile Include="..\desktop\Services\LocalFileImportPlanner.cs" Link="Services\LocalFileImportPlanner.cs" />
     <Compile Include="..\desktop\Models\LibraryModels.cs" Link="Models\LibraryModels.cs" />
+    <Compile Include="..\desktop\Services\NaturalStringComparer.cs" Link="Services\NaturalStringComparer.cs" />
     <Compile Include="..\desktop\Services\StoreAudioImportClassifier.cs" Link="Services\StoreAudioImportClassifier.cs" />
     <Compile Include="..\desktop\Services\StoreImportService.cs" Link="Services\StoreImportService.cs" />
     <Compile Include="..\desktop\Services\WorkMergeService.cs" Link="Services\WorkMergeService.cs" />

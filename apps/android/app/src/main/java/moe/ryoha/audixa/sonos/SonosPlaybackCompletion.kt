@@ -12,6 +12,8 @@ internal fun shouldAdvanceSonosQueue(
     estimatedPositionMs: Long,
     durationMs: Long?
 ): Boolean {
+    // A local clock reaching the end is not evidence of remote playback completion.
+    if (transportState == null || transportState == SonosTransportState.Unknown) return false
     val duration = durationMs?.takeIf { it > 0L } ?: return false
     val effectivePosition = effectiveSonosProgressPosition(
         transportState = transportState,

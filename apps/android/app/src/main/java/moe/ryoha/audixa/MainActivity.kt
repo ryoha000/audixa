@@ -366,6 +366,16 @@ fun AudixaHome(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playerUiState by viewModel.playerUiState.collectAsStateWithLifecycle()
+    uiState.playbackOutputNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissPlaybackOutputNotice,
+            title = { Text("再生先のお知らせ") },
+            text = { Text(notice) },
+            confirmButton = {
+                TextButton(onClick = viewModel::dismissPlaybackOutputNotice) { Text("閉じる") }
+            }
+        )
+    }
     val context = LocalContext.current
     var pendingLocalNetworkAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val localNetworkPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -651,7 +661,6 @@ private fun AudixaHomeContent(
         showPlayer = true
     }
     val openSonosOutputSheet = {
-        onDiscoverSonosDevices()
         activeDialogName = ActiveDialog.None.name
         showSonosOutputSheet = true
     }

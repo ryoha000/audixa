@@ -12,7 +12,7 @@ public static partial class LocalFileImportPlanner
     public static IReadOnlyList<LocalFileImportTrack> CreateTrackPlan(string sourcePath, IEnumerable<string> audioFiles)
     {
         var orderedFiles = audioFiles
-            .OrderBy(path => path, StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(path => path, NaturalStringComparer.Instance)
             .ToList();
 
         var folderIndexes = new Dictionary<string, int>(StringComparer.CurrentCultureIgnoreCase);

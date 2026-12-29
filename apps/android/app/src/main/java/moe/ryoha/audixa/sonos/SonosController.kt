@@ -114,13 +114,17 @@ class SonosController {
 
     suspend fun getPlaybackSnapshot(device: SonosDevice): SonosPlaybackSnapshot = withContext(Dispatchers.IO) {
         val transportInfo = getTransportInfo(device)
-        val positionInfo = runCatching { getPositionInfo(device) }.getOrNull()
+        val transportState = SonosTransportState.from(transportInfo.state)
+        check(transportState != SonosTransportState.Unknown) {
+            "Sonosの再生状態を確認できません: ${device.host} state=${transportInfo.state}"
+        }
+        val positionInfo = getPositionInfo(device)
         SonosPlaybackSnapshot(
-            transportState = SonosTransportState.from(transportInfo.state),
+            transportState = transportState,
             transportStatus = transportInfo.status,
-            trackUri = positionInfo?.trackUri,
-            positionMs = positionInfo?.relativeTime.toSonosTimeMillisOrNull(),
-            durationMs = positionInfo?.trackDuration.toSonosTimeMillisOrNull()
+            trackUri = positionInfo.trackUri,
+            positionMs = positionInfo.relativeTime.toSonosTimeMillisOrNull(),
+            durationMs = positionInfo.trackDuration.toSonosTimeMillisOrNull()
         )
     }
 

@@ -34,6 +34,9 @@ var tests = new (string Name, Func<Task> Body)[]
     ("Local file import uses source folder for root files", () => RunSync(LocalFileImportUsesSourceFolderForRootFiles)),
     ("Work merge combines tracks in disc and track order", () => RunSync(WorkMergeCombinesTracksInDiscAndTrackOrder)),
     ("Work merge rejects duplicate disc track positions", () => RunSync(WorkMergeRejectsDuplicateDiscTrackPositions)),
+    ("Work merge renumbers conflicting disc numbers when policy selected", () => RunSync(WorkMergeRenumberDiscsShiftsConflictingDiscNumbers)),
+    ("Work merge renumbering keeps non-conflicting disc numbers", () => RunSync(WorkMergeRenumberDiscsKeepsNonConflictingDiscNumbers)),
+    ("Work merge rejects intra-work duplicates even when renumbering", () => RunSync(WorkMergeRejectsIntraWorkDuplicatesWhenRenumbering)),
     ("Store import classifier recognizes DLsite work URLs", () => RunSync(StoreImportClassifierRecognizesDlsiteWorkUrls)),
     ("Store import classifier recognizes DMM work URLs", () => RunSync(StoreImportClassifierRecognizesDmmWorkUrls)),
     ("DLsite audio export parser maps synthetic works to library metadata", () => RunSync(DlsiteAudioExportParserMapsSyntheticWorksToLibraryMetadata)),
@@ -44,6 +47,9 @@ var tests = new (string Name, Func<Task> Body)[]
     ("Store audio import classifier deduplicates numbered effect folders", () => RunSync(StoreAudioImportClassifierDeduplicatesNumberedEffectFolders)),
     ("Store audio import classifier deduplicates repeated track leaves", () => RunSync(StoreAudioImportClassifierDeduplicatesRepeatedTrackLeaves)),
     ("Store audio import classifier keeps bonus content separate", () => RunSync(StoreAudioImportClassifierKeepsBonusContentSeparate)),
+    ("Natural string comparer orders numeric runs by value", () => RunSync(NaturalStringComparerOrdersNumericRunsByValue)),
+    ("Store audio import classifier orders tracks naturally across digit widths", () => RunSync(StoreAudioImportClassifierOrdersTracksNaturallyAcrossDigitWidths)),
+    ("Local file import orders files naturally across digit widths", () => RunSync(LocalFileImportOrdersFilesNaturallyAcrossDigitWidths)),
     ("Encrypted Drive blob codec round trips chunked data", EncryptedDriveBlobCodecRoundTripsChunkedData),
     ("Encrypted Drive blob codec rejects tampered data", EncryptedDriveBlobCodecRejectsTamperedData)
 };
@@ -969,6 +975,105 @@ static void WorkMergeRejectsDuplicateDiscTrackPositions()
     throw new InvalidOperationException("Expected duplicate disc track positions to be rejected.");
 }
 
+static void WorkMergeRenumberDiscsShiftsConflictingDiscNumbers()
+{
+    var target = new LibraryWork
+    {
+        Id = "work_target",
+        WorkTitle = "Volume one",
+        Tracks =
+        [
+            new LibraryTrack { Id = "track_a1", DiscNumber = 1, TrackNumber = 1 },
+            new LibraryTrack { Id = "track_a2", DiscNumber = 1, TrackNumber = 2 }
+        ]
+    };
+    var firstSource = new LibraryWork
+    {
+        Id = "work_source_one",
+        WorkTitle = "Volume two",
+        Tracks =
+        [
+            new LibraryTrack { Id = "track_b1", DiscNumber = 1, TrackNumber = 1 },
+            new LibraryTrack { Id = "track_b2", DiscNumber = 2, TrackNumber = 1 }
+        ]
+    };
+    var secondSource = new LibraryWork
+    {
+        Id = "work_source_two",
+        WorkTitle = "Volume three",
+        Tracks = [new LibraryTrack { Id = "track_c1", DiscNumber = 1, TrackNumber = 1 }]
+    };
+
+    var merged = WorkMergeService.CreateMergedWork(
+        target,
+        [firstSource, secondSource],
+        MergeNumberingPolicy.RenumberDiscs);
+
+    AssertEqual(5, merged.Tracks.Count);
+    AssertEqual("track_a1", merged.Tracks[0].Id);
+    AssertEqual(1, merged.Tracks[0].DiscNumber);
+    AssertEqual("track_a2", merged.Tracks[1].Id);
+    AssertEqual(1, merged.Tracks[1].DiscNumber);
+    AssertEqual("track_b1", merged.Tracks[2].Id);
+    AssertEqual(2, merged.Tracks[2].DiscNumber);
+    AssertEqual("track_b2", merged.Tracks[3].Id);
+    AssertEqual(3, merged.Tracks[3].DiscNumber);
+    AssertEqual("track_c1", merged.Tracks[4].Id);
+    AssertEqual(4, merged.Tracks[4].DiscNumber);
+}
+
+static void WorkMergeRenumberDiscsKeepsNonConflictingDiscNumbers()
+{
+    var target = new LibraryWork
+    {
+        Id = "work_target",
+        WorkTitle = "Disc one",
+        Tracks = [new LibraryTrack { Id = "track_a", DiscNumber = 1, TrackNumber = 1 }]
+    };
+    var source = new LibraryWork
+    {
+        Id = "work_source",
+        WorkTitle = "Disc two",
+        Tracks = [new LibraryTrack { Id = "track_b", DiscNumber = 2, TrackNumber = 1 }]
+    };
+
+    var merged = WorkMergeService.CreateMergedWork(target, [source], MergeNumberingPolicy.RenumberDiscs);
+
+    AssertEqual(1, merged.Tracks[0].DiscNumber);
+    AssertEqual(2, merged.Tracks[1].DiscNumber);
+}
+
+static void WorkMergeRejectsIntraWorkDuplicatesWhenRenumbering()
+{
+    var target = new LibraryWork
+    {
+        Id = "work_target",
+        WorkTitle = "Broken work",
+        Tracks =
+        [
+            new LibraryTrack { Id = "track_a", DiscNumber = 1, TrackNumber = 1 },
+            new LibraryTrack { Id = "track_b", DiscNumber = 1, TrackNumber = 1 }
+        ]
+    };
+    var source = new LibraryWork
+    {
+        Id = "work_source",
+        WorkTitle = "Other work",
+        Tracks = [new LibraryTrack { Id = "track_c", DiscNumber = 1, TrackNumber = 2 }]
+    };
+
+    try
+    {
+        WorkMergeService.CreateMergedWork(target, [source], MergeNumberingPolicy.RenumberDiscs);
+    }
+    catch (InvalidOperationException ex) when (ex.Message.Contains("Broken work", StringComparison.Ordinal))
+    {
+        return;
+    }
+
+    throw new InvalidOperationException("Expected intra-work duplicate disc track positions to be rejected.");
+}
+
 static void StoreImportClassifierRecognizesDlsiteWorkUrls()
 {
     var classified = StoreImportUrlClassifier.TryClassify(
@@ -1171,6 +1276,65 @@ static void StoreAudioImportClassifierKeepsBonusContentSeparate()
     AssertEqual(2, selected.Count);
     AssertEqual("mp3/本編/01.mp3", selected[0].ZipEntryName);
     AssertEqual("mp3/特典/01.mp3", selected[1].ZipEntryName);
+}
+
+static void NaturalStringComparerOrdersNumericRunsByValue()
+{
+    var values = new List<string> { "10", "2", "1", "20", "9" };
+    values.Sort(NaturalStringComparer.Instance);
+    AssertEqual("1", values[0]);
+    AssertEqual("2", values[1]);
+    AssertEqual("9", values[2]);
+    AssertEqual("10", values[3]);
+    AssertEqual("20", values[4]);
+    AssertEqual(true, NaturalStringComparer.CompareNatural("01.花より妃愛", "10.子守唄ループ") < 0);
+    AssertEqual(true, NaturalStringComparer.CompareNatural("track2", "track10") < 0);
+}
+
+static void StoreAudioImportClassifierOrdersTracksNaturallyAcrossDigitWidths()
+{
+    var selected = StoreAudioImportClassifier.SelectDistinctAudioSources([
+        StoreTrackImportSource.FromZipEntry("work.zip", "10 juliet.mp3", "10 juliet.mp3", 10_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "11 kilo.mp3", "11 kilo.mp3", 11_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "12 lima.mp3", "12 lima.mp3", 12_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "01 alpha.mp3", "01 alpha.mp3", 1_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "02 bravo.mp3", "02 bravo.mp3", 2_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "03 charlie.mp3", "03 charlie.mp3", 3_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "04 delta.mp3", "04 delta.mp3", 4_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "05 echo.mp3", "05 echo.mp3", 5_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "06 foxtrot.mp3", "06 foxtrot.mp3", 6_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "07 golf.mp3", "07 golf.mp3", 7_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "08 hotel.mp3", "08 hotel.mp3", 8_000_000),
+        StoreTrackImportSource.FromZipEntry("work.zip", "09 india.mp3", "09 india.mp3", 9_000_000)
+    ]);
+
+    AssertEqual(12, selected.Count);
+    AssertEqual("01 alpha.mp3", selected[0].DisplayName);
+    AssertEqual("09 india.mp3", selected[8].DisplayName);
+    AssertEqual("10 juliet.mp3", selected[9].DisplayName);
+    AssertEqual("11 kilo.mp3", selected[10].DisplayName);
+    AssertEqual("12 lima.mp3", selected[11].DisplayName);
+}
+
+static void LocalFileImportOrdersFilesNaturallyAcrossDigitWidths()
+{
+    var plan = LocalFileImportPlanner.CreateTrackPlan(
+        "src",
+        [
+            Path.Combine("src", "10.mp3"),
+            Path.Combine("src", "11.mp3"),
+            Path.Combine("src", "2.mp3"),
+            Path.Combine("src", "1.mp3"),
+            Path.Combine("src", "9.mp3")
+        ]);
+
+    AssertEqual("1.mp3", Path.GetFileName(plan[0].Path));
+    AssertEqual(1, plan[0].TrackNumber);
+    AssertEqual("2.mp3", Path.GetFileName(plan[1].Path));
+    AssertEqual("9.mp3", Path.GetFileName(plan[2].Path));
+    AssertEqual("10.mp3", Path.GetFileName(plan[3].Path));
+    AssertEqual(4, plan[3].TrackNumber);
+    AssertEqual("11.mp3", Path.GetFileName(plan[4].Path));
 }
 
 static async Task EncryptedDriveBlobCodecRoundTripsChunkedData()

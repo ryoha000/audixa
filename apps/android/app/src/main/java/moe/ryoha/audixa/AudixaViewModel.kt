@@ -16,7 +16,9 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -388,6 +390,8 @@ data class AudixaUiState(
     val sonosDevices: List<SonosDevice> = emptyList(),
     val selectedSonosDevice: SonosDevice? = null,
     val isSonosDiscovering: Boolean = false,
+    // Local playback routing feedback; never part of the synced catalog.
+    val playbackOutputNotice: String? = null,
     val playbackVolumePercent: Int = 50
 ) {
     val filteredLibraryItems: List<LibraryItemUi>
@@ -664,6 +668,12 @@ class AudixaViewModel internal constructor(
     private var resumeSyncAfterCancellation = false
     private var sleepTimerJob: Job? = null
     private var sonosPlaybackJob: Job? = null
+    private var sonosControlJob: Job? = null
+    private var sonosStopJob: Job? = null
+    private var sonosSession = 0L
+    private var sonosControlRevision = 0L
+    private var sonosPlaybackFile: File? = null
+    private var sonosPlaybackTrackId: String? = null
     private var playbackOutputSwitchJob: Job? = null
     private var playbackStartJob: Job? = null
     private var playbackForegroundServiceRunning = false
@@ -683,18 +693,35 @@ class AudixaViewModel internal constructor(
     }
 
     fun playTrackFile(file: File, track: TrackEntity, startAtMs: Long) {
+        detachSonosPlayback()
+        prepareDevicePlayback(file, track, startAtMs, playWhenReady = true)
+    }
+
+    private fun detachSonosPlayback(): SonosDevice? {
+        val device = sonosControlDevice
+        sonosSession++
         sonosActive = false
         sonosIsPlaying = false
         sonosControlDevice = null
         sonosCurrentUri = null
+        sonosPlaybackFile = null
+        sonosPlaybackTrackId = null
         sonosPlaybackJob?.cancel()
+        sonosControlJob?.cancel()
+        sonosMediaServer.close()
+        return device
+    }
+
+    private fun prepareDevicePlayback(file: File, track: TrackEntity, startAtMs: Long, playWhenReady: Boolean) {
+        check(file.isFile && file.canRead()) { "音源ファイルを読み込めません: ${file.absolutePath}" }
+        player.pause()
         player.volume = userPreferencesStore.loadDevicePlaybackVolumePercent().toFloat() / 100f
-        startPlaybackForegroundService()
         val item = playbackMediaItem(file, track)
         player.setMediaItem(item, startAtMs.coerceAtLeast(0))
+        player.playWhenReady = playWhenReady
         player.prepare()
         updateMediaArtwork(item, track.workId)
-        player.play()
+        if (playWhenReady) startPlaybackForegroundService() else stopPlaybackForegroundService()
     }
 
     fun currentPlaybackPosition(): Long =
@@ -714,11 +741,12 @@ class AudixaViewModel internal constructor(
     }
 
     fun resumePlayback(): Boolean {
+        if (_playerUiState.value.isPreparingPlayback) return false
         if (sonosActive) {
             resumeSonosPlayback()
             return true
         }
-        return if (player.mediaItemCount == 0) {
+        return if (_playerUiState.value.playbackOutput == PlaybackOutput.Sonos || player.mediaItemCount == 0) {
             false
         } else {
             startPlaybackForegroundService()
@@ -809,6 +837,8 @@ class AudixaViewModel internal constructor(
     override fun onCleared() {
         playbackOutputSwitchJob?.cancel()
         sonosPlaybackJob?.cancel()
+        sonosControlJob?.cancel()
+        sonosStopJob?.cancel()
         sonosMediaServer.close()
         stopPlaybackForegroundService()
         mediaSession?.release()
@@ -1344,6 +1374,10 @@ class AudixaViewModel internal constructor(
         }
     }
 
+    fun dismissPlaybackOutputNotice() {
+        updateAppAndPlayer { it.copy(playbackOutputNotice = null) }
+    }
+
     fun setLibraryDisplayUnit(unit: LibraryDisplayUnit) {
         _uiState.update { it.copy(libraryDisplayUnit = unit, status = "表示単位: ${unit.label}") }
     }
@@ -1357,9 +1391,10 @@ class AudixaViewModel internal constructor(
     }
 
     fun resumeCurrent(resume: () -> Boolean, playFile: (File, TrackEntity, Long) -> Unit) {
+        if (_playerUiState.value.isPreparingPlayback) return
         val current = _playerUiState.value.nowPlayingTrack ?: return
         if (resume()) {
-            updateAppAndPlayer { it.copy(isPlaying = true, status = "再生中") }
+            if (!sonosActive) updateAppAndPlayer { it.copy(isPlaying = true, status = "再生中") }
         } else {
             playTrack(current, playFile)
         }
@@ -1655,6 +1690,7 @@ class AudixaViewModel internal constructor(
     }
 
     fun setPlayerIsPlaying(isPlaying: Boolean) {
+        if (sonosActive) return
         if (isPlaying) {
             startPlaybackForegroundService()
         } else if (!player.playWhenReady) {
@@ -1984,6 +2020,7 @@ class AudixaViewModel internal constructor(
     }
 
     private fun launchPlaybackStart(block: suspend () -> Unit) {
+        playbackOutputSwitchJob?.cancel()
         playbackStartJob?.cancel()
         playbackStartJob = viewModelScope.launch { block() }
     }
@@ -2026,7 +2063,14 @@ class AudixaViewModel internal constructor(
         try {
             val file = repository.downloadAsset(track.audioAssetId)
             if (_uiState.value.playbackOutput == PlaybackOutput.Sonos) {
-                playTrackOnSonos(file, track, startAt)
+                try {
+                    playTrackOnSonos(file, track, startAt)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    recoverFromSonosFailure(error, file, startAt)
+                    return
+                }
             } else {
                 playFile(file, track, startAt)
             }
@@ -2082,6 +2126,12 @@ class AudixaViewModel internal constructor(
     }
 
     private fun switchCurrentPlaybackOutput(output: PlaybackOutput, previousOutput: PlaybackOutput) {
+        playbackOutputSwitchJob?.cancel()
+        playbackStartJob?.cancel()
+        if (output == PlaybackOutput.Device) {
+            returnToDevicePlayback(playWhenReady = sonosIsPlaying)
+            return
+        }
         val state = _playerUiState.value
         val track = state.nowPlayingTrack ?: return
         val wasPlaying = if (sonosActive) sonosIsPlaying else devicePlayer.isInitialized() && player.isPlaying
@@ -2103,10 +2153,7 @@ class AudixaViewModel internal constructor(
             try {
                 val file = repository.downloadAsset(track.audioAssetId)
                 handoffFile = file
-                when (output) {
-                    PlaybackOutput.Device -> switchCurrentPlaybackToDevice(file, track, position)
-                    PlaybackOutput.Sonos -> switchCurrentPlaybackToSonos(file, track, position)
-                }
+                switchCurrentPlaybackToSonos(file, track, position)
                 val playbackState = repository.getPlaybackState(track.id)
                 updateAppAndPlayer {
                     it.copy(
@@ -2125,7 +2172,13 @@ class AudixaViewModel internal constructor(
                 updateAppAndPlayer {
                     it.copy(
                         playbackOutput = previousOutput,
+                        playbackVolumePercent = if (previousOutput == PlaybackOutput.Device) {
+                            userPreferencesStore.loadDevicePlaybackVolumePercent()
+                        } else {
+                            userPreferencesStore.loadSonosPlaybackVolumePercent()
+                        },
                         isPreparingPlayback = false,
+                        playbackOutputNotice = error.message ?: "出力を切り替えられませんでした",
                         status = error.message ?: "出力を切り替えられませんでした"
                     )
                 }
@@ -2136,18 +2189,98 @@ class AudixaViewModel internal constructor(
         }
     }
 
-    private suspend fun switchCurrentPlaybackToDevice(file: File, track: TrackEntity, positionMs: Long) {
-        val device = sonosControlDevice
-        sonosActive = false
-        sonosIsPlaying = false
-        sonosControlDevice = null
-        sonosCurrentUri = null
-        sonosPlaybackJob?.cancel()
-        if (device != null) {
-            runCatching { sonosController.stop(device) }
-                .onFailure { Log.w("AudixaSonos", "Could not stop Sonos during output switch", it) }
+    private fun returnToDevicePlayback(
+        playWhenReady: Boolean,
+        file: File? = sonosPlaybackFile?.takeIf { sonosPlaybackTrackId == _playerUiState.value.nowPlayingTrackId },
+        positionMs: Long = if (sonosActive && sonosPlaybackTrackId != _playerUiState.value.nowPlayingTrackId) {
+            0L
+        } else {
+            currentPlaybackPosition()
+        },
+        notice: String? = null
+    ) {
+        val track = _playerUiState.value.nowPlayingTrack
+        playbackOutputSwitchJob?.cancel()
+        playbackStartJob?.cancel()
+        val device = detachSonosPlayback()
+        val session = sonosSession
+        artworkJob?.cancel()
+        if (devicePlayer.isInitialized()) {
+            player.pause()
+            player.clearMediaItems()
         }
-        playTrackFile(file, track, positionMs)
+        stopPlaybackForegroundService()
+        userPreferencesStore.savePlaybackOutput(PlaybackOutput.Device)
+        updateAppAndPlayer {
+            it.copy(
+                playbackOutput = PlaybackOutput.Device,
+                playbackVolumePercent = userPreferencesStore.loadDevicePlaybackVolumePercent(),
+                isPlaying = false,
+                isPreparingPlayback = track != null,
+                playbackOutputNotice = notice,
+                status = notice ?: "出力: この端末"
+            )
+        }
+        updateCurrentPlaybackPosition(positionMs)
+        // Leaving the LAN must never block local playback on a remote Stop response.
+        if (device != null) {
+            sonosStopJob?.cancel()
+            sonosStopJob = viewModelScope.launch {
+                try {
+                    sonosController.stop(device)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w("AudixaSonos", "Could not stop Sonos ${device.host} during output switch", error)
+                    if (sonosSession == session && notice == null) {
+                        updateAppAndPlayer {
+                            it.copy(playbackOutputNotice = "端末に切り替えましたが、Sonosの停止は確認できませんでした。${error.message}")
+                        }
+                    }
+                }
+            }
+        }
+        if (track == null) return
+        playbackOutputSwitchJob = viewModelScope.launch {
+            try {
+                val localFile = file ?: repository.downloadAsset(track.audioAssetId)
+                currentCoroutineContext().ensureActive()
+                prepareDevicePlayback(localFile, track, positionMs, playWhenReady)
+                updateAppAndPlayer {
+                    it.copy(
+                        isPreparingPlayback = false,
+                        status = notice ?: if (playWhenReady) "再生中" else "この端末で再開できます"
+                    )
+                }
+                repository.savePlaybackPosition(track, positionMs)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.e("AudixaSonos", "Could not prepare device playback for track=${track.id}", error)
+                // Keep Device selected even if loading the local asset fails.
+                updateAppAndPlayer {
+                    it.copy(
+                        isPreparingPlayback = false,
+                        playbackOutputNotice = "端末での再生準備に失敗しました: ${error.message}",
+                        status = "端末での再生準備に失敗しました: ${error.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun recoverFromSonosFailure(
+        error: Exception,
+        file: File? = sonosPlaybackFile,
+        positionMs: Long = sonosBasePositionMs
+    ) {
+        Log.e("AudixaSonos", "Sonos unavailable; returning to paused device playback", error)
+        returnToDevicePlayback(
+            playWhenReady = false,
+            file = file,
+            positionMs = positionMs,
+            notice = "Sonosでの再生を継続できないため、再生先をこの端末に戻しました。再生ボタンで再開できます。\n${error.message ?: error.javaClass.simpleName}"
+        )
     }
 
     private suspend fun switchCurrentPlaybackToSonos(file: File, track: TrackEntity, positionMs: Long) {
@@ -2161,6 +2294,7 @@ class AudixaViewModel internal constructor(
     }
 
     private suspend fun playTrackOnSonos(file: File, track: TrackEntity, startAtMs: Long) {
+        sonosStopJob?.join()
         val device = selectedOrDiscoveredSonosDevice()
         val coordinator = sonosController.resolveCoordinator(device)
         val served = withContext(Dispatchers.IO) { sonosMediaServer.serve(file, coordinator.host) }
@@ -2177,6 +2311,8 @@ class AudixaViewModel internal constructor(
         Log.i("AudixaSonos", "Starting Sonos playback track=${track.id} room=${coordinator.roomName} host=${coordinator.host} url=${served.url}")
         try {
             sonosController.playUri(coordinator, served.url, metadata)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             stopPlaybackForegroundService()
             throw error
@@ -2187,9 +2323,14 @@ class AudixaViewModel internal constructor(
                 updateAppAndPlayer { it.copy(playbackVolumePercent = volume) }
             }
             .onFailure { Log.w("AudixaSonos", "Could not read Sonos volume", it) }
+        currentCoroutineContext().ensureActive()
         if (startAtMs > 0L) {
-            runCatching { sonosController.seekTo(coordinator, startAtMs) }
+            sonosController.seekTo(coordinator, startAtMs)
         }
+        sonosSession++
+        sonosControlJob?.cancel()
+        sonosPlaybackFile = file
+        sonosPlaybackTrackId = track.id
         sonosActive = true
         sonosIsPlaying = true
         sonosControlDevice = coordinator
@@ -2222,11 +2363,10 @@ class AudixaViewModel internal constructor(
 
     private fun pauseSonosPlayback() {
         val device = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice ?: return
-        val position = currentSonosPosition()
-        sonosBasePositionMs = position
-        sonosIsPlaying = false
-        viewModelScope.launch {
-            runCatching { sonosController.pause(device) }
+        launchSonosControl {
+            sonosController.pause(device)
+            sonosBasePositionMs = currentSonosPosition()
+            sonosIsPlaying = false
             stopPlaybackForegroundService()
             updateAppAndPlayer { it.copy(isPlaying = false, status = "Sonosを停止") }
         }
@@ -2234,11 +2374,11 @@ class AudixaViewModel internal constructor(
 
     private fun resumeSonosPlayback() {
         val device = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice ?: return
-        sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
-        sonosIsPlaying = true
-        startPlaybackForegroundService()
-        viewModelScope.launch {
-            runCatching { sonosController.play(device) }
+        launchSonosControl {
+            sonosController.play(device)
+            sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
+            sonosIsPlaying = true
+            startPlaybackForegroundService()
             updateAppAndPlayer { it.copy(isPlaying = true, status = "Sonosで再生中") }
         }
     }
@@ -2247,11 +2387,11 @@ class AudixaViewModel internal constructor(
         val device = sonosControlDevice ?: _playerUiState.value.selectedSonosDevice ?: return
         val track = _playerUiState.value.nowPlayingTrack
         val clamped = positionMs.coerceIn(0L, track?.durationMs ?: Long.MAX_VALUE)
-        sonosBasePositionMs = clamped
-        sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
-        updateCurrentPlaybackPosition(clamped)
-        viewModelScope.launch {
-            runCatching { sonosController.seekTo(device, clamped) }
+        launchSonosControl {
+            sonosController.seekTo(device, clamped)
+            sonosBasePositionMs = clamped
+            sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
+            updateCurrentPlaybackPosition(clamped)
             track?.let { repository.savePlaybackPosition(it, clamped) }
         }
     }
@@ -2261,26 +2401,50 @@ class AudixaViewModel internal constructor(
         val target = currentSonosPosition() + deltaMs
         val track = _playerUiState.value.nowPlayingTrack
         val clamped = target.coerceIn(0L, track?.durationMs ?: Long.MAX_VALUE)
-        sonosBasePositionMs = clamped
-        sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
-        updateCurrentPlaybackPosition(clamped)
-        viewModelScope.launch {
-            runCatching { sonosController.seekRelative(device, deltaMs) }
+        launchSonosControl {
+            sonosController.seekRelative(device, deltaMs)
+            sonosBasePositionMs = clamped
+            sonosBaseElapsedRealtimeMs = SystemClock.elapsedRealtime()
+            updateCurrentPlaybackPosition(clamped)
             track?.let { repository.savePlaybackPosition(it, clamped) }
+        }
+    }
+
+    private fun launchSonosControl(block: suspend () -> Unit) {
+        sonosControlJob?.cancel()
+        sonosControlRevision++
+        val session = sonosSession
+        sonosControlJob = viewModelScope.launch {
+            try {
+                block()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (sonosActive && sonosSession == session) recoverFromSonosFailure(error)
+            }
         }
     }
 
     private fun startSonosProgressLoop(track: TrackEntity) {
         sonosPlaybackJob?.cancel()
+        val session = sonosSession
         sonosPlaybackJob = viewModelScope.launch {
             var hasObservedActiveTransport = false
-            while (sonosActive && _playerUiState.value.nowPlayingTrackId == track.id) {
+            while (sonosActive && sonosSession == session && _playerUiState.value.nowPlayingTrackId == track.id) {
                 delay(1_000)
-                val snapshot = sonosControlDevice?.let { device ->
-                    runCatching { sonosController.getPlaybackSnapshot(device) }
-                        .onFailure { Log.w("AudixaSonos", "Could not poll Sonos playback state", it) }
-                        .getOrNull()
+                if (sonosControlJob?.isActive == true) continue
+                val device = sonosControlDevice ?: break
+                val controlRevision = sonosControlRevision
+                val snapshot = try {
+                    sonosController.getPlaybackSnapshot(device)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    if (sonosActive && sonosSession == session) recoverFromSonosFailure(error)
+                    break
                 }
+                currentCoroutineContext().ensureActive()
+                if (sonosSession != session || sonosControlRevision != controlRevision) continue
                 val estimatedPosition = currentSonosPosition()
                 val wasPlayingLocally = sonosIsPlaying
                 if (snapshot?.transportState?.isActive == true) {
@@ -2296,7 +2460,7 @@ class AudixaViewModel internal constructor(
                     estimatedPositionMs = estimatedPosition,
                     durationMs = duration
                 )
-                if (snapshot != null && !shouldAdvance) {
+                if (!shouldAdvance) {
                     applySonosPlaybackSnapshot(snapshot.transportState, snapshot.positionMs)
                 }
                 val position = effectiveSonosProgressPosition(

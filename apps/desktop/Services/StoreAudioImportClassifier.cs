@@ -108,7 +108,7 @@ public static partial class StoreAudioImportClassifier
         return sources
             .Select(source => new CandidateStoreAudioSource(source, CreateContentKey(source), EffectRank(source), VariantRank(source), FormatRank(source), source.ByteLength))
             .GroupBy(item => item.ContentKey, StringComparer.OrdinalIgnoreCase)
-            .OrderBy(group => group.Key, StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(group => group.Key, NaturalStringComparer.Instance)
             .SelectMany(CreateClassifiedGroup)
             .ToList();
     }

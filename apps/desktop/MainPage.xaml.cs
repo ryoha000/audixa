@@ -5210,13 +5210,34 @@ public sealed partial class MainPage : Page
             .ThenBy(work => _works.IndexOf(work))
             .ToList();
         var target = orderedWorks[0];
+
+        var duplicateSlots = orderedWorks
+            .SelectMany(work => work.Tracks)
+            .GroupBy(track => (track.DiscNumber, track.TrackNumber))
+            .Where(group => group.Count() > 1)
+            .Select(group => $"DISC {group.Key.DiscNumber}-{group.Key.TrackNumber:00}")
+            .ToList();
+        var intraWorkDuplicateTitles = orderedWorks
+            .Where(work => work.Tracks
+                .GroupBy(track => (track.DiscNumber, track.TrackNumber))
+                .Any(group => group.Count() > 1))
+            .Select(work => work.WorkTitle)
+            .ToList();
+        if (intraWorkDuplicateTitles.Count > 0)
+        {
+            await ShowMessageAsync(
+                "Workを結合できません",
+                $"Workの中でDISC番号とTrack番号が重複しているため、先に番号を修正してください: {string.Join(", ", intraWorkDuplicateTitles.Distinct().Take(8))}");
+            return;
+        }
+
         var content = new StackPanel
         {
             Spacing = 12
         };
         content.Children.Add(new TextBlock
         {
-            Text = $"{orderedWorks.Count}件のWorkを1件に結合します。代表Workには最初に取り込まれたWorkを使用します。曲番号が重複する場合は結合できません。",
+            Text = $"{orderedWorks.Count}件のWorkを1件に結合します。代表Workには最初に取り込まれたWorkを使用します。",
             TextWrapping = TextWrapping.WrapWholeWords
         });
 
@@ -5242,6 +5263,38 @@ public sealed partial class MainPage : Page
             content.Children.Add(candidateContent);
         }
 
+        RadioButton? renumberRadio = null;
+        if (duplicateSlots.Count > 0)
+        {
+            content.Children.Add(new TextBlock
+            {
+                Text = $"曲番号が重複しています: {string.Join(", ", duplicateSlots.Take(8))}",
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["SystemFillColorCautionBrush"],
+                TextWrapping = TextWrapping.WrapWholeWords
+            });
+            renumberRadio = new RadioButton
+            {
+                Content = "DISC番号を振り直して結合する (推奨)",
+                GroupName = "MergeNumberingPolicy",
+                IsChecked = true
+            };
+            content.Children.Add(renumberRadio);
+            content.Children.Add(new TextBlock
+            {
+                Text = "取り込み順にDISC番号を後ろへずらして重複を解消します。Track番号は変わりません。",
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                Margin = new Thickness(28, 0, 0, 0),
+                TextWrapping = TextWrapping.WrapWholeWords
+            });
+            content.Children.Add(new RadioButton
+            {
+                Content = "番号をそのまま維持する (重複があると結合できません)",
+                GroupName = "MergeNumberingPolicy"
+            });
+        }
+
         var result = await ShowAppDialogAsync(
             "選択したWorkを結合",
             new ScrollViewer
@@ -5260,7 +5313,10 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        await MergeWorksAsync(target, orderedWorks.Skip(1).ToList());
+        var numberingPolicy = renumberRadio?.IsChecked == true
+            ? MergeNumberingPolicy.RenumberDiscs
+            : MergeNumberingPolicy.KeepNumbers;
+        await MergeWorksAsync(target, orderedWorks.Skip(1).ToList(), numberingPolicy);
     }
 
     private static string CreateMergeWorkSummary(LibraryWork work)
@@ -5272,7 +5328,10 @@ public sealed partial class MainPage : Page
         return $"{string.Join(" · ", discSummary)} · {work.CreatorLine} · {work.ImportedAt:yyyy/MM/dd HH:mm}";
     }
 
-    private async Task MergeWorksAsync(LibraryWork target, IReadOnlyList<LibraryWork> sources)
+    private async Task MergeWorksAsync(
+        LibraryWork target,
+        IReadOnlyList<LibraryWork> sources,
+        MergeNumberingPolicy numberingPolicy)
     {
         var sourceList = sources
             .Where(work => !ReferenceEquals(work, target))
@@ -5296,7 +5355,7 @@ public sealed partial class MainPage : Page
         }
 
         var originalWorks = _works.ToList();
-        var merged = WorkMergeService.CreateMergedWork(target, sourceList);
+        var merged = WorkMergeService.CreateMergedWork(target, sourceList, numberingPolicy);
         var targetIndex = _works.IndexOf(target);
         if (targetIndex < 0)
         {
@@ -5330,7 +5389,8 @@ public sealed partial class MainPage : Page
                 ["sourceWorkIds"] = string.Join(",", sourceList.Select(work => work.Id)),
                 ["workTitle"] = merged.WorkTitle,
                 ["trackCount"] = merged.Tracks.Count,
-                ["discCount"] = merged.Tracks.Select(track => track.DiscNumber).Distinct().Count()
+                ["discCount"] = merged.Tracks.Select(track => track.DiscNumber).Distinct().Count(),
+                ["numberingPolicy"] = numberingPolicy.ToString()
             });
         }
         catch (Exception ex)
